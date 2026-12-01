@@ -19,18 +19,18 @@ Verification columns: **Behavioral** = differential/property tested vs upstream;
 | Shape cut (quadrant filter) | `cloneFilteredByQuadrants` | `sim/shape.rs::clone_filtered_by_quadrants` | ✅ | ✅ | ⬜ | oracle (12000 cases) |
 | Shape paint (1 & 4 color) | `cloneAndPaintWith*` | `sim/shape.rs::clone_and_paint_with*` | ✅ | ✅ | ⬜ | oracle (8000 cases) |
 | Shape stack | `cloneAndStackWith` | `sim/shape.rs::clone_and_stack_with` | ✅ | ✅ | ⬜ | oracle (3000 cases) |
-| Items (shape/color/boolean) | `game/items/*`, `base_item.js` | — | ⬜ | ⬜ | ⬜ | next |
+| Items (shape/color/boolean) + resolver | `game/items/*`, `base_item.js`, `item_resolver.js` | `sim/item.rs` | ✅ | ✅ | ⬜ | unit tests; exercised by belt oracle (6 item kinds) |
 | RNG (Alea PRNG) | `core/rng.ts` | `sim/rng.rs` | ✅ | ✅ | n/a | bit-exact: 20000 draws, 10 seeds (`differential_rng`) |
 | World generation (lower/resource layer) | `game/map_chunk.js` | `sim/worldgen.rs` | ✅ | ✅ | ⬜ | 430 chunks / 110k tiles, 5 seeds (`differential_worldgen`); color+shape patches, predefined chunks |
-| World map (seed, chunk storage, entity layer) | `game/map.js` | — | ⬜ | ⬜ | ⬜ | upper/wire layers + chunk container next |
-| Chunk/entity storage | `game/map.js`, `entity*.js` | — | ⬜ | ⬜ | ⬜ | — |
-| Building placement | `game/static_map_entity.js`, `meta_building*.js` | — | ⬜ | ⬜ | ⬜ | — |
-| Conveyor belts | `game/belt_path.js`, `systems/belt.js` | — | ⬜ | ⬜ | ⬜ | reference impl first |
+| World map (seed, chunk storage, entity layer) | `game/map.js`, `map_chunk.js` | `sim/map.rs` | ✅ | ✅ | n/a | 601 chunks' contents + 640 lower-layer probes vs upstream (`differential_belts`); render-only aggregates omitted |
+| Chunk/entity storage | `game/map.js`, `entity*.js` | `sim/map.rs`, `sim/entity.rs` | ✅ | ✅ | n/a | uids, contained lists and order compared per op |
+| Building placement | `game/static_map_entity.js`, `meta_building*.js`, `logic.js` | `sim/building.rs`, `sim/world.rs` | 🟡 | ✅ | ⬜ | belt + storage only; auto-orientation, replace, delete verified (2,005 places / 536 removes); WiredPins/prePlacementCheck not ported |
+| Conveyor belts | `game/belt_path.js`, `systems/belt.js` | `sim/belt.rs` | 🟡 | ✅ | ⬜ | reference impl, 5,318 ops / 32,399 ticks exact vs upstream; pass-over to processors/underground/filter not ported; not yet optimized |
 | Underground belts | `systems/underground_belt.js` | — | ⬜ | ⬜ | ⬜ | — |
 | Miners | `systems/miner.js` | — | ⬜ | ⬜ | ⬜ | — |
 | Cutter/Rotator/Stacker/Painter/Mixer | `systems/item_processor.js`, `buildings/*` | — | ⬜ | ⬜ | ⬜ | shape ops ready |
 | Balancer (splitter/merger) | `buildings/balancer.js` | — | ⬜ | ⬜ | ⬜ | — |
-| Storage / Trash | `systems/storage.js`, `buildings/trash.js` | — | ⬜ | ⬜ | ⬜ | — |
+| Storage / Trash | `systems/storage.js`, `buildings/trash.js` | `sim/entity.rs` (Storage) | 🟡 | 🟡 | ⬜ | storage accept/take as belt acceptor only; no output system, no trash |
 | Hub + goals + progression | `game/hub_goals.js`, `systems/hub.js` | — | ⬜ | ⬜ | ⬜ | — |
 | Blueprints | `game/blueprint.ts` | — | ⬜ | ⬜ | ⬜ | — |
 | Wires + logic gates | `systems/wire.js`, `logic_gate.js`, etc. | — | ⬜ | ⬜ | ⬜ | — |

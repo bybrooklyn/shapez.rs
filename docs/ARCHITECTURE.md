@@ -14,9 +14,9 @@ is first-class and is where most differential testing happens.
 ## Crates
 
 - **`crates/sim`** — the simulation core and data model. No GPU/audio/windowing/
-  platform dependencies; `unsafe` is forbidden. Contains the shape/color model
-  today; will grow to world gen, chunks, entities, buildings, belts, processors,
-  wires and the save pipeline. Deterministic and portable (native + WASM).
+  platform dependencies; `unsafe` is forbidden. Contains shapes/colors, RNG,
+  world gen, map/chunks, entities, placement and belts today; will grow to
+  processors, wires and the save pipeline. Deterministic and portable (native + WASM).
 - *(planned)* `crates/render` — wgpu + WESL 2D renderer, consuming read-only
   views of simulation state.
 - *(planned)* `crates/app` — the binary: window (winit), input, audio, and the
@@ -47,6 +47,24 @@ upstream **short key** string, produced bit-identically by `to_short_key()`.
 Colors (`sim/color.rs`) are the upstream additive RGB bitfield (red=001,
 green=010, blue=100), so mixing is a bitwise OR.
 
+## World, entities and belts (implemented)
+
+`sim/world.rs` owns `BaseMap` (chunks in insertion order plus a coordinate
+index), `EntityManager` and `BeltSystem`. Entities are plain structs with one
+`Option` per component (static map entity, belt, acceptor, ejector, storage)
+in a `BTreeMap` keyed by uid, so iteration order matches upstream's insertion
+order of increasing uids. This is the simplest faithful layout; switching to
+specialized arrays is a later perf decision, made by measurement.
+
+Belt paths live in a generational slab (`PathId { index, generation }`) plus an
+`order` list that mirrors upstream's `beltPaths` array, including its
+swap-remove on delete, so update order is identical. A stale `PathId` can never
+alias a new path. Each path's bound acceptor is computed once, like upstream
+(`BoundAcceptor::{Belt, Storage}`); a belt target resolves its current path
+when items are handed over. Placement and deletion go through
+`World::register_entity` / `on_entity_destroyed`, which dispatch in upstream's
+signal order (belt system first, then surrounding re-placement).
+
 ## Differential oracle (SPEC §28)
 
 `tools/oracle/` runs the **real upstream JavaScript** under Node via a loader
@@ -56,7 +74,21 @@ imports. `gen_shape_fixture.mjs` emits a committed, seed-reproducible fixture
 (`tests/fixtures/shape_oracle.json`) of input→expected pairs. Rust integration
 tests replay those inputs and assert identical output. This keeps CI Rust-only
 while the fixtures encode upstream truth; regenerate when the ported surface
-grows or the upstream pin moves. Running JS here is a test oracle only — the
+grows or the upstream pin moves.
+
+For whole-world behaviour, `world_loader.mjs` + `world_register.mjs` load the
+real upstream `.js`/`.ts` modules (map, chunks, entity manager, logic, belt
+system, buildings) and stub only render, audio, i18n, serialization and wire
+modules. `world_harness.mjs` builds a real `GameRoot` with faked hub goals and
+tick rate; `gen_belt_fixture.mjs` scripts and fuzzes place/remove/insert/tick
+ops and records the full state after each. Run it with:
+
+    SHAPEZ_UPSTREAM=/path/to/upstream-checkout node --experimental-transform-types \
+      --no-warnings --import ./tools/oracle/world_register.mjs \
+      tools/oracle/gen_belt_fixture.mjs
+
+(The upstream checkout must be at the pinned commit; the submodule works if
+it is checked out.) Running JS here is a test oracle only — the
 shipped game contains no JavaScript (SPEC §28).
 
 ## Save pipeline (planned, SPEC §19)

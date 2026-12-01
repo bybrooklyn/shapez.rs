@@ -5,7 +5,7 @@ Update this at the end of every session. Phases follow `SPEC.md` §34.
 
 ## Current status — Phase 0 ↔ Phase 1
 
-Last updated: 2026-11-29.
+Last updated: 2026-12-01.
 
 ### Done
 
@@ -52,25 +52,63 @@ Last updated: 2026-11-29.
     upstream tile-for-tile (`differential_worldgen`), covering predefined,
     near, mid, far and mixed-shape chunks. 3 unit tests.
 
+- **Phase 1 — world map, items, entities, placement, belts** (2026-12-01)
+  - `geometry.rs`: `Direction`/`Rotation`/`TileVec`/`Vec2`/`TileRect` matching
+    `core/vector.js` + `rectangle.js` semantics used by placement.
+  - `item.rs`: `Item` (`Copy`) = shape / color / boolean, `as_copyable_key`,
+    `Item::resolve` (`item_resolver.js`).
+  - `map.rs`: `BaseMap` + `MapChunk` (`map.js`, `map_chunk.js`): seed, chunk
+    lookup in insertion order, regular + wire layer grids, contained-entity
+    lists with swap-remove, lower-layer queries (uses `worldgen.rs`).
+  - `entity.rs`: `EntityId` (uids from 10000 like upstream),
+    `StaticMapEntity` transforms, `Belt`, `ItemAcceptor`, `ItemEjector`,
+    `Storage` (accept/take only) components, `EntityManager`.
+  - `building.rs`: building codes + `MetaBuilding` for belt (3 variants) and
+    storage; belt `computeOptimalDirectionAndRotationVariantAtTile` ported
+    verbatim (including upstream quirks).
+  - `world.rs`: `tryPlaceBuilding`, `freeEntityAreaBeforeBuild`,
+    `tryDeleteBuilding`, signal ordering (entityAdded → belt system →
+    surrounding re-placement; destroyed likewise).
+  - `belt.rs`: faithful `belt_path.js` + `systems/belt.js` reference port —
+    path create/extend/split/merge/delete, item spacing, compression counter,
+    bound acceptors (belt + storage), per-tick update incl. self-loops.
+  - **Verification:** `differential_belts` replays **50 scenarios / 5,318
+    ops** (2,005 placements, 536 removals, 1,493 inserts, 32,399 ticks)
+    recorded from the **real upstream modules** running under Node, and
+    compares every path (items, positions, spacing, length, compression,
+    acceptor), every entity and storage after each op, plus 640 lower-layer
+    probes and 601 chunks' contents. Floats compared exactly. All green;
+    a 0.0001 change to the curved-belt length makes it fail.
+
 ### Next (Phase 1 continued)
 
-1. **World map container** — `map.js`: seed storage, chunk container/lookup,
-   upper (entity) + wire layers, tile→chunk coordinate math, resource queries.
-2. **Items & item resolver** — `base_item.js`, `items/{shape,color,boolean}_item.js`,
-   `item_resolver.js`. Shape items wrap `Shape`; color items wrap `Color`;
-   boolean items are wire signals. Interning / compact ids for belt transport.
-3. **Chunk + entity storage** — sparse chunk map, generational entity ids,
-   component storage. Decide specialized storage vs. ECS by measurement.
-4. **Building placement** — `static_map_entity.js`, tile occupancy, orientation,
-   variants, rotation.
-5. **Conveyor reference implementation** — faithful `belt_path.js` semantics
-   first (correctness), differential-tested, before any optimization (SPEC §12).
-6. **Basic machine processing** — `item_processor.js` timings for
+1. **Deterministic fixed-timestep loop** — derive tick rate + system ordering
+   from `core.js`/`game_system_manager.js`/`dynamic_tickrate.js`; replace the
+   oracle's faked `dynamicTickrate`/`hubGoals` with real ones.
+2. **Item ejector/acceptor systems** — `systems/item_ejector.js`,
+   `item_acceptor.js` (belts currently hand items straight to acceptors, as
+   upstream does; other buildings need the ejector path).
+3. **Basic machine processing** — `item_processor.js` timings for
    cutter/rotator/stacker/painter/mixer using the shape ops already ported.
-7. **Deterministic fixed-timestep loop** — derive tick rate + system ordering
-   from `core.js`/`game_system_manager.js`.
+   Extend the world oracle with each building's meta + system.
+4. **Storage output + trash, miners, balancers, underground belts** —
+   each with a world-oracle scenario set.
+5. **Belt hot-path optimization** — only after the above, measured against the
+   reference port (SPEC §12), keeping `differential_belts` green.
 
 ### Known open questions / to investigate
+
+- Belt port caveats: belt pass-over into processors / underground / filters
+  (`tryPassOverItem`) is not ported yet; `WiredPins` and `prePlacementCheck`
+  hooks are not ported; render-only map parts (`MapChunkAggregate`, patch
+  draw lists, `worldBounds`) are omitted.
+- The world oracle fakes `hubGoals` (belt speed), `dynamicTickrate`
+  (deltaSeconds) and runs only the belt system; upstream's
+  `debug_checkIntegrity` is run after each op for info (0 reports) rather than
+  live, because it trips on transient mid-operation states.
+- The worldgen oracle (`gen_worldgen_fixture.mjs`) is hand-transcribed, unlike
+  the world oracle which loads real upstream modules — consider moving it onto
+  `world_harness.mjs`.
 
 - Exact simulation tick rate and system execution order (read `core.js`,
   `dynamic_tickrate.js`, `game_system_manager.js`).
