@@ -30,7 +30,7 @@ const STUBS = [
         /(^|\/)logging$/,
         `export class Logger { constructor() {} log() {} warn() {} error() {} debug() {} trace() {} }`,
     ],
-    [/(^|\/)sprites$/, `export const ORIGINAL_SPRITE_SCALE = "0.75"; export class AtlasSprite {}`],
+    [/(^|\/)sprites$/, `export const ORIGINAL_SPRITE_SCALE = "0.75"; export const FULL_CLIP_RECT = {}; export class AtlasSprite {} export class BaseSprite {} export class RegularSprite {} export class SpriteAtlasLink {}`],
     [/(^|\/)core\/loader$/, `export const Loader = { getSprite: () => ({}) };`],
     [/(^|\/)platform\/sound$/, `export const SOUNDS = new Proxy({}, { get: (_, k) => String(k) });`],
     [
@@ -56,14 +56,6 @@ const STUBS = [
     [/(^|\/)game\/root$|^\.\.?\/root$/, `export class GameRoot {}`],
     [/(^|\/)tutorial_goals$/, `export const enumHubGoalRewards = new Proxy({}, { get: (_, k) => String(k) });`],
     [
-        /(^|\/)components\/wired_pins$/,
-        `import { Component } from ${JSON.stringify("__GAME__/component.js")};
-         export const enumPinSlotType = { logicalEjector: "logicalEjector", logicalAcceptor: "logicalAcceptor" };
-         export class WiredPinsComponent extends Component { static getId() { return "WiredPins"; } constructor({ slots = [] }) { super(); this.slots = slots; } }`,
-    ],
-    [/(^|\/)components\/wire$/, `export const enumWireVariant = { first: "first", second: "second" };`],
-    [/(^|\/)systems\/wire$/, `export class WireNetwork {}`],
-    [
         /(^|\/)map_chunk_view$/,
         `export { MapChunk as MapChunkView } from ${JSON.stringify("__GAME__/map_chunk.js")};
          export const CHUNK_OVERLAY_RES = 3;`,
@@ -80,6 +72,16 @@ export async function resolve(specifier, context, next) {
     for (let i = 0; i < STUBS.length; ++i) {
         if (STUBS[i][0].test(specifier)) {
             return { url: "stub:" + i, shortCircuit: true };
+        }
+    }
+    if (specifier.startsWith("@/")) {
+        // Upstream's TypeScript path alias: "@/x" = src/js/x.
+        const jsDir = pathResolve(fileURLToPath(gameDirUrl), "..");
+        const base = pathResolve(jsDir, specifier.slice(2));
+        for (const ext of ["", ".js", ".ts", ".tsx"]) {
+            if (existsSync(base + ext) && (ext !== "" || /\.[a-z]+$/i.test(base))) {
+                return next(pathToFileURL(base + ext).href, context);
+            }
         }
     }
     if ((specifier.startsWith("./") || specifier.startsWith("../")) && !/\.[a-z]+$/i.test(specifier)) {

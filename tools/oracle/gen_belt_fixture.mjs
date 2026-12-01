@@ -8,32 +8,20 @@
 //   node --experimental-transform-types --no-warnings \
 //        --import ./tools/oracle/world_register.mjs tools/oracle/gen_belt_fixture.mjs
 //
-// Each scenario has world parameters and a list of operations. Every operation
-// carries upstream's result and a full snapshot of all belt paths (entity uids,
-// items with their exact f64 nextDistance, spacingToFirstItem, totalLength,
-// numCompressedItemsAfterFirstItem, bound acceptor target) and all entities
-// (origin, rotation, building code, belt direction, storage contents). Chunk
-// bookkeeping and lower-layer lookups through the map are recorded at the end.
+// Each scenario has world parameters (seed, tick rate, upgrade improvements)
+// and a list of operations; see scenario_runner.mjs for the recorded format.
+// Every op carries upstream's result and the change in the full simulation
+// state, so belt paths (items with their exact f64 distances, spacing, length,
+// compression counter, bound acceptor), entities and storages are compared
+// after every op. Ticks run through the real GameTime / GameSystemManager.
 
 import { writeFileSync, mkdirSync } from "node:fs";
 import { dirname, resolve as pathResolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { createWorld, snapshotChunks } from "./world_harness.mjs";
+import { runScenario, mulberry32 } from "./scenario_runner.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = pathResolve(here, "..", "..");
-
-// Deterministic PRNG (mulberry32) so the fixture is reproducible.
-function mulberry32(seed) {
-    let a = seed >>> 0;
-    return function () {
-        a |= 0;
-        a = (a + 0x6d2b79f5) | 0;
-        let t = Math.imul(a ^ (a >>> 15), 1 | a);
-        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-    };
-}
 
 const ITEMS = [
     "shape:CuCuCuCu",
@@ -46,71 +34,10 @@ const ITEMS = [
 
 const ROTATIONS = [0, 90, 180, 270];
 
-function runScenario(spec) {
-    const world = createWorld(spec.params);
-    const ops = [];
-    for (const op of spec.ops) {
-        let result;
-        switch (op.op) {
-            case "place":
-                result = world.place(op.building, op.x, op.y, op.rotation);
-                break;
-            case "remove":
-                result = world.remove(op.x, op.y);
-                break;
-            case "insert":
-                result = world.insert(op.x, op.y, op.item);
-                break;
-            case "tick":
-                for (let i = 0; i < op.n; ++i) {
-                    world.tick();
-                }
-                result = null;
-                break;
-            default:
-                throw new Error("unknown op " + op.op);
-        }
-        const state = world.snapshot();
-        // The entity table only changes on place/remove; keep the fixture small.
-        if (op.op !== "place" && op.op !== "remove") {
-            delete state.entities;
-        }
-        ops.push({ ...op, result, state });
-        // Run upstream's own (dev-only) integrity checker for information. It is
-        // disabled during the run because release builds don't have it, and it
-        // reports stale-but-harmless acceptor bindings that release keeps.
-        for (const path of world.belt.beltPaths) {
-            try {
-                path.debug_checkIntegrity("oracle");
-            } catch (err) {
-                integrityReports.push(spec.name + " op#" + (ops.length - 1) + ": " + err.message);
-                break;
-            }
-        }
-    }
-    const probes = [];
-    for (const [x, y] of spec.lowerLayerProbes ?? []) {
-        const item = world.root.map.getLowerLayerContentXY(x, y);
-        probes.push({ x, y, item: item ? describeResource(item) : null });
-    }
-    return {
-        name: spec.name,
-        params: spec.params,
-        ops,
-        chunks: snapshotChunks(world.root),
-        lowerLayerProbes: probes,
-    };
-}
-
-function describeResource(item) {
-    if (item.getItemType() === "shape") return "shape:" + item.definition.getHash();
-    if (item.getItemType() === "color") return "color:" + item.color;
-    return "?";
-}
-
 // ---------------------------------------------------------------- scripted
 
-const P60 = { seed: 1234, beltBaseSpeed: 2, deltaSeconds: 1 / 60 };
+const imp = belt => ({ belt, miner: 1, processors: 1, painting: 1 });
+const P60 = { seed: 1234, tickRate: 60, improvements: imp(1) };
 
 function line(x0, y, n, rotation) {
     const ops = [];
@@ -209,11 +136,11 @@ const scripted = [];
 }
 
 // Speed / tick-rate variants of a busy line.
-for (const [name, beltBaseSpeed, deltaSeconds] of [
-    ["speed_upgrade_1_5x_60hz", 3, 1 / 60],
-    ["speed_7x_30hz", 14, 1 / 30],
-    ["speed_1x_144hz", 2, 1 / 144],
-    ["speed_puzzle_120hz", 6, 1 / 120],
+for (const [name, belt, tickRate] of [
+    ["speed_upgrade_1_5x_60hz", 1.5, 60],
+    ["speed_7x_30hz", 7, 30],
+    ["speed_1x_144hz", 1, 144],
+    ["speed_3x_120hz", 3, 120],
 ]) {
     const ops = [...line(-20, -20, 12, 90), { op: "place", building: "storage", x: -7, y: -20, rotation: 90 }];
     for (let i = 0; i < 60; ++i) {
@@ -221,7 +148,7 @@ for (const [name, beltBaseSpeed, deltaSeconds] of [
         ops.push({ op: "tick", n: 1 + (i % 4) });
     }
     ops.push({ op: "tick", n: 600 });
-    scripted.push({ name, params: { seed: 77, beltBaseSpeed, deltaSeconds }, ops });
+    scripted.push({ name, params: { seed: 77, tickRate, improvements: imp(belt) }, ops });
 }
 
 // Storage capacity is upstream's 5000; type mismatch blocks the belt.
@@ -247,8 +174,8 @@ function fuzzScenario(index) {
     const size = 6 + Math.floor(rand() * 4);
     const params = {
         seed: Math.floor(rand() * 100000),
-        beltBaseSpeed: pick([2, 2, 3, 4, 6, 9]),
-        deltaSeconds: 1 / pick([60, 60, 30, 120, 144]),
+        improvements: imp(pick([1, 1, 1.5, 2, 3, 4.5])),
+        tickRate: pick([60, 60, 30, 120, 144]),
     };
     const ops = [];
     const numOps = 110;
@@ -284,7 +211,7 @@ for (let i = 0; i < 40; ++i) {
 // ------------------------------------------------------------------- write
 
 const integrityReports = [];
-const scenarios = [...scripted, ...fuzzed].map(runScenario);
+const scenarios = [...scripted, ...fuzzed].map(s => runScenario(s, integrityReports));
 let opCount = 0;
 for (const s of scenarios) opCount += s.ops.length;
 

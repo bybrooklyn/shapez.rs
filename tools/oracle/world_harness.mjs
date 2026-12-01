@@ -1,16 +1,23 @@
-// Builds a minimal but REAL upstream game world for the differential oracle:
-// the real BaseMap / MapChunk, EntityManager, GameLogic, BeltSystem, BeltPath,
-// MetaBeltBuilding, MetaStorageBuilding and their components, wired together
-// through real Signals exactly as GameRoot / GameSystemManager wire them.
+// Builds a REAL upstream game world for the differential oracle.
 //
-// What is faked (and why it doesn't matter for the logic under test):
-//   - hubGoals.getBeltBaseSpeed(): returns the configured base speed
-//     (beltSpeedItemsPerSecond * upgradeImprovements.belt), as upstream does.
-//   - dynamicTickrate.deltaSeconds: a fixed value (upstream's is 1/tickRate).
-//   - gameMode: not the editor, throughput matters (regular game).
-//   - app.settings: simplifiedBelts = false (only affects an animation call).
-//   - Only the belt system's update() runs per tick; no other system is
-//     registered (storage ejection, item processors, ... are out of scope).
+// Everything that decides simulation behaviour is upstream's own code:
+// BaseMap / MapChunk, EntityManager, GameLogic, GameTime, DynamicTickrate,
+// the HubGoals speed methods, GameSystemManager (all systems, in upstream's
+// update order), BeltPath, the buildings in scope and their components.
+//
+// What is supplied here instead of the real thing:
+//   - GameRoot itself (a plain object with the same fields).
+//   - GameCore.updateLogic(): reproduced line for line (beginTick,
+//     entityMgr.update(), systemMgr.update(), endTick); GameCore itself pulls
+//     in the renderer.
+//   - hubGoals: a HubGoals object created without running its constructor
+//     (which needs the level/goal machinery); `upgradeImprovements` is set
+//     directly, so the real getBeltBaseSpeed()/getProcessorBaseSpeed()/...
+//     methods run on it.
+//   - app.settings: refreshRate (tick rate), simplifiedBelts = false,
+//     enableTunnelSmartplace = true (upstream defaults).
+//   - gameMode: a regular game (resources, no zones, throughput matters).
+//   - hud/camera: never paused, map overview never active.
 //
 // Usage: `import { createWorld } from "./world_harness.mjs"` after registering
 // world_loader.mjs (see world_register.mjs).
@@ -28,7 +35,7 @@ const gameUrl = rel => pathToFileURL(pathResolve(gameDir, rel)).href;
 const coreUrl = rel => pathToFileURL(pathResolve(coreDir, rel)).href;
 
 // Globals upstream expects (normally set up by core/globals.js / webpack).
-globalThis.G_IS_DEV = true; // enables upstream's own belt-path integrity checks
+globalThis.G_IS_DEV = true;
 globalThis.G_IS_RELEASE = false;
 globalThis.G_IS_STANDALONE = false;
 globalThis.G_IS_BROWSER = false;
@@ -41,16 +48,20 @@ Object.defineProperty(globalThis, "navigator", {
     value: { userAgentData: { mobile: false }, userAgent: "node" },
     configurable: true,
 });
+// Some systems listen for keyboard events in dev builds.
+globalThis.window = globalThis.window ?? { addEventListener() {}, removeEventListener() {} };
 
 const { Vector } = await import(coreUrl("vector.js"));
 const { Signal } = await import(coreUrl("signal.ts"));
 const { gMetaBuildingRegistry } = await import(coreUrl("global_registries.ts"));
+const { globalConfig } = await import(coreUrl("config.ts"));
 const { BaseMap } = await import(gameUrl("map.js"));
 const { EntityManager } = await import(gameUrl("entity_manager.ts"));
 const { GameLogic } = await import(gameUrl("logic.js"));
-const { BeltSystem } = await import(gameUrl("systems/belt.js"));
-const { MetaBeltBuilding } = await import(gameUrl("buildings/belt.js"));
-const { MetaStorageBuilding } = await import(gameUrl("buildings/storage.js"));
+const { GameTime } = await import(gameUrl("game_time.js"));
+const { DynamicTickrate } = await import(gameUrl("dynamic_tickrate.js"));
+const { HubGoals } = await import(gameUrl("hub_goals.js"));
+const { GameSystemManager } = await import(gameUrl("game_system_manager.js"));
 const { registerBuildingVariant, buildBuildingCodeCache } = await import(gameUrl("building_codes.js"));
 const { defaultBuildingVariant } = await import(gameUrl("meta_building.js"));
 const { ShapeItem } = await import(gameUrl("items/shape_item.js"));
@@ -60,10 +71,21 @@ const { ShapeDefinition } = await import(gameUrl("shape_definition.js"));
 const { BeltPath } = await import(gameUrl("belt_path.js"));
 const { ShapeDefinitionManager } = await import(gameUrl("shape_definition_manager.js"));
 
+const BUILDINGS = {
+    belt: (await import(gameUrl("buildings/belt.js"))).MetaBeltBuilding,
+    storage: (await import(gameUrl("buildings/storage.js"))).MetaStorageBuilding,
+    miner: (await import(gameUrl("buildings/miner.js"))).MetaMinerBuilding,
+    cutter: (await import(gameUrl("buildings/cutter.js"))).MetaCutterBuilding,
+    rotator: (await import(gameUrl("buildings/rotator.js"))).MetaRotatorBuilding,
+    stacker: (await import(gameUrl("buildings/stacker.js"))).MetaStackerBuilding,
+    mixer: (await import(gameUrl("buildings/mixer.js"))).MetaMixerBuilding,
+    painter: (await import(gameUrl("buildings/painter.js"))).MetaPainterBuilding,
+    underground_belt: (await import(gameUrl("buildings/underground_belt.js"))).MetaUndergroundBeltBuilding,
+    // Never placed; registered because the wire system looks it up every tick.
+    wire: (await import(gameUrl("buildings/wire.js"))).MetaWireBuilding,
+};
+
 // Instrumentation only: remember which entity a path's acceptor was bound to.
-// Upstream calls computeAcceptingEntityAndSlot() without arguments only from
-// onPathChanged(), which stores the result as `boundAcceptor`; the integrity
-// checker calls it with debug_Silent = true, which we ignore here.
 {
     const original = BeltPath.prototype.computeAcceptingEntityAndSlot;
     BeltPath.prototype.computeAcceptingEntityAndSlot = function (debug_Silent = false) {
@@ -76,8 +98,8 @@ const { ShapeDefinitionManager } = await import(gameUrl("shape_definition_manage
 }
 
 // Same as meta_building_registry.js registerBuildingVariants(), for the
-// buildings in scope.
-for (const metaBuilding of [MetaBeltBuilding, MetaStorageBuilding]) {
+// buildings in scope (the full registry pulls in the keybinding/UI code).
+for (const metaBuilding of Object.values(BUILDINGS)) {
     gMetaBuildingRegistry.register(metaBuilding);
     for (const combination of metaBuilding.getAllVariantCombinations()) {
         registerBuildingVariant(
@@ -90,24 +112,9 @@ for (const metaBuilding of [MetaBeltBuilding, MetaStorageBuilding]) {
 }
 buildBuildingCodeCache();
 
-const META = {
-    belt: gMetaBuildingRegistry.findByClass(MetaBeltBuilding),
-    storage: gMetaBuildingRegistry.findByClass(MetaStorageBuilding),
-};
-
-const SIGNALS = [
-    "entityAdded",
-    "entityChanged",
-    "entityGotNewComponent",
-    "entityComponentRemoved",
-    "entityQueuedForDestroy",
-    "entityDestroyed",
-    "entityManuallyPlaced",
-    "prePlacementCheck",
-    "freeEntityAreaBeforeBuild",
-    "bulkOperationFinished",
-    "immutableOperationFinished",
-];
+const META = Object.fromEntries(
+    Object.entries(BUILDINGS).map(([k, cls]) => [k, gMetaBuildingRegistry.findByClass(cls)])
+);
 
 /** Parses an item key as used by the fixtures: "shape:<shortKey>", "color:<name>", "boolean:0|1". */
 export function makeItem(key) {
@@ -127,6 +134,9 @@ export function makeItem(key) {
 }
 
 export function itemKey(item) {
+    if (!item) {
+        return null;
+    }
     switch (item.getItemType()) {
         case "shape":
             return "shape:" + item.definition.getHash();
@@ -139,43 +149,72 @@ export function itemKey(item) {
     }
 }
 
-export function createWorld({ seed, beltBaseSpeed, deltaSeconds }) {
+export const DEFAULT_IMPROVEMENTS = { belt: 1, miner: 1, processors: 1, painting: 1 };
+
+export function createWorld({ seed, tickRate = 60, improvements = DEFAULT_IMPROVEMENTS }) {
     const root = {};
     root.gameInitialized = false;
     root.bulkOperationRunning = false;
     root.immutableOperationRunning = false;
-    root.signals = {};
-    for (const name of SIGNALS) {
-        root.signals[name] = new Signal();
-    }
-    root.app = { settings: { getAllSettings: () => ({ simplifiedBelts: false }) } };
-    root.gameMode = { getIsEditor: () => false, throughputDoesNotMatter: () => false };
-    root.hubGoals = {
-        getBeltBaseSpeed: () => beltBaseSpeed,
-        getUndergroundBeltBaseSpeed: () => beltBaseSpeed,
+    // Every signal GameRoot defines; created on first use.
+    const signals = {};
+    root.signals = new Proxy(signals, {
+        get: (target, key) => (target[key] ??= new Signal()),
+    });
+    const settings = { simplifiedBelts: false, enableTunnelSmartplace: true, refreshRate: String(tickRate) };
+    root.app = {
+        settings: {
+            getAllSettings: () => settings,
+            getDesiredFps: () => parseInt(settings.refreshRate),
+        },
     };
-    root.dynamicTickrate = { deltaSeconds };
+    root.gameMode = {
+        getIsEditor: () => false,
+        throughputDoesNotMatter: () => false,
+        getFixedTickrate: () => undefined,
+        hasResources: () => true,
+        getBuildableZones: () => null,
+        getSupportsWires: () => true,
+        getIsDeterministic: () => false,
+    };
+    root.camera = { getIsMapOverlayActive: () => false };
+    root.hud = { shouldPauseGame: () => false, parts: {} };
+
+    root.time = new GameTime(root);
+    root.dynamicTickrate = new DynamicTickrate(root);
+    root.hubGoals = Object.create(HubGoals.prototype);
+    root.hubGoals.root = root;
+    root.hubGoals.upgradeImprovements = { ...improvements };
+
     root.shapeDefinitionMgr = new ShapeDefinitionManager(root);
     root.map = new BaseMap(root);
     root.map.seed = seed;
     root.entityMgr = new EntityManager(root);
     root.logic = new GameLogic(root);
-    const belt = new BeltSystem(root);
-    root.systemMgr = { systems: { belt } };
+    root.systemMgr = new GameSystemManager(root);
     root.gameInitialized = true;
+
+    // GameCore.updateLogic(), minus the dev-only switches (all off).
+    const updateLogic = () => {
+        root.dynamicTickrate.beginTick();
+        root.entityMgr.update();
+        root.systemMgr.update();
+        root.dynamicTickrate.endTick();
+        return true;
+    };
 
     return {
         root,
-        belt,
+        systemOrder: [...root.systemMgr.systemUpdateOrder],
         /** Emulates HUDBuildingPlacerLogic.tryPlaceCurrentBuildingAt. */
-        place(building, x, y, baseRotation) {
+        place(building, variant, x, y, baseRotation) {
             const meta = META[building];
             const tile = new Vector(x, y);
             const { rotation, rotationVariant } = meta.computeOptimalDirectionAndRotationVariantAtTile({
                 root,
                 tile,
                 rotation: baseRotation,
-                variant: defaultBuildingVariant,
+                variant,
                 layer: meta.getLayer(),
             });
             const entity = root.logic.tryPlaceBuilding({
@@ -184,9 +223,13 @@ export function createWorld({ seed, beltBaseSpeed, deltaSeconds }) {
                 rotationVariant,
                 originalRotation: baseRotation,
                 building: meta,
-                variant: defaultBuildingVariant,
+                variant,
             });
-            return entity ? entity.uid : null;
+            if (!entity) {
+                return null;
+            }
+            root.signals.entityManuallyPlaced.dispatch(entity);
+            return entity.uid;
         },
         /** Emulates deleting the building under the cursor. */
         remove(x, y) {
@@ -204,39 +247,140 @@ export function createWorld({ seed, beltBaseSpeed, deltaSeconds }) {
             }
             return entity.components.Belt.assignedPath.tryAcceptItem(makeItem(key));
         },
+        /** GameTime.performTicks(deltaMs, updateLogic): returns the number of logic ticks run. */
+        advance(deltaMs) {
+            let ticks = 0;
+            root.time.performTicks(deltaMs, () => {
+                ++ticks;
+                return updateLogic();
+            });
+            return ticks;
+        },
+        /** Exactly one logic tick (a frame of exactly deltaMs). */
         tick() {
-            belt.update();
+            return this.advance(root.dynamicTickrate.deltaMs);
+        },
+        setImprovement(key, value) {
+            root.hubGoals.upgradeImprovements[key] = value;
         },
         snapshot() {
-            return snapshotWorld(root, belt);
+            return snapshotWorld(root);
         },
     };
 }
 
-function snapshotWorld(root, belt) {
-    const paths = belt.beltPaths.map(path => {
-        return {
-            entities: path.entityPath.map(e => e.uid),
-            items: path.items.map(([d, item]) => [d, itemKey(item)]),
-            spacing: path.spacingToFirstItem,
-            length: path.totalLength,
-            compressed: path.numCompressedItemsAfterFirstItem,
-            acceptor: path.boundAcceptor ? path.__boundTarget : null,
-        };
+const rectRow = r => (r ? [r.x, r.y, r.w, r.h] : null);
+const outItemRow = o => [itemKey(o.item), o.requiredSlot ?? null, o.preferredSlot ?? null, o.doNotTrack ? 1 : 0];
+
+/**
+ * The full simulation state as a flat map of key -> compact row, so fixtures
+ * can store per-op deltas. Keys:
+ *   "time"          [timeSeconds, logicTimeBudget, tickRate, deltaMs, deltaSeconds]
+ *   "sys"           [ejectorStaleArea, undergroundStaleArea, minerNeedsRecompute]
+ *   "path:<i>"      belt path at index i of beltPaths
+ *   "e:<uid>"       [x, y, rotation, originalRotation, code, beltDirection|null]
+ *   "ej:<uid>"      ejector slots [[item, progress, targetUid, destSlot, beltPathIndex]...]
+ *   "ac:<uid>"      acceptor slots [[x, y, direction, filter]...]
+ *   "st:<uid>"      [storedItem, storedCount]
+ *   "ub:<uid>"      [mode, tier, linked: null|[uid|null, distance], pending [[item, time]...]]
+ *   "mi:<uid>"      [chainable, lastMiningTime, cachedMinedItem, chained: null|false|uid, buffer]
+ *   "ip:<uid>"      [type, requirement, inputsPerCharge, nextOutputSlot, inputCount,
+ *                    inputSlots [[slot, item]...], charges [[remaining, outItems]...],
+ *                    bonusTime, queuedEjects]
+ */
+function snapshotWorld(root) {
+    const out = {};
+    const systems = root.systemMgr.systems;
+    const tr = root.dynamicTickrate;
+    out.time = [root.time.timeSeconds, root.time.logicTimeBudget, tr.currentTickRate, tr.deltaMs, tr.deltaSeconds];
+    out.sys = [
+        rectRow(systems.itemEjector.staleAreaDetector.staleArea),
+        rectRow(systems.undergroundBelt.staleAreaWatcher.staleArea),
+        systems.miner.needsRecompute ? 1 : 0,
+    ];
+    const paths = systems.belt.beltPaths;
+    paths.forEach((path, i) => {
+        out["path:" + i] = [
+            path.entityPath.map(e => e.uid),
+            path.items.map(([d, item]) => [d, itemKey(item)]),
+            path.spacingToFirstItem,
+            path.totalLength,
+            path.numCompressedItemsAfterFirstItem,
+            path.boundAcceptor ? path.__boundTarget : null,
+        ];
     });
-    // Compact rows: [uid, x, y, rotation, originalRotation, code, beltDirection|null]
-    const entities = [];
-    const storages = [];
     for (const [uid, entity] of root.entityMgr.entities) {
-        const s = entity.components.StaticMapEntity;
-        const belt = entity.components.Belt;
-        entities.push([uid, s.origin.x, s.origin.y, s.rotation, s.originalRotation, s.code, belt ? belt.direction : null]);
-        const st = entity.components.Storage;
-        if (st) {
-            storages.push([uid, st.storedItem ? itemKey(st.storedItem) : null, st.storedCount]);
+        const c = entity.components;
+        const s = c.StaticMapEntity;
+        out["e:" + uid] = [s.origin.x, s.origin.y, s.rotation, s.originalRotation, s.code, c.Belt ? c.Belt.direction : null];
+        if (c.ItemEjector) {
+            out["ej:" + uid] = c.ItemEjector.slots.map(slot => [
+                itemKey(slot.item),
+                slot.progress,
+                slot.cachedTargetEntity ? slot.cachedTargetEntity.uid : null,
+                slot.cachedDestSlot ? slot.cachedDestSlot.index : null,
+                slot.cachedBeltPath ? paths.indexOf(slot.cachedBeltPath) : null,
+            ]);
+        }
+        if (c.ItemAcceptor) {
+            out["ac:" + uid] = c.ItemAcceptor.slots.map(slot => [slot.pos.x, slot.pos.y, slot.direction, slot.filter ?? null]);
+        }
+        if (c.Storage) {
+            out["st:" + uid] = [itemKey(c.Storage.storedItem), c.Storage.storedCount];
+        }
+        if (c.UndergroundBelt) {
+            const ub = c.UndergroundBelt;
+            const link = ub.cachedLinkedEntity;
+            out["ub:" + uid] = [
+                ub.mode,
+                ub.tier,
+                link ? [link.entity ? link.entity.uid : null, link.distance] : null,
+                ub.pendingItems.map(([item, t]) => [itemKey(item), t]),
+            ];
+        }
+        if (c.Miner) {
+            const m = c.Miner;
+            out["mi:" + uid] = [
+                m.chainable ? 1 : 0,
+                m.lastMiningTime,
+                itemKey(m.cachedMinedItem),
+                m.cachedChainedMiner === null ? null : m.cachedChainedMiner === false ? false : m.cachedChainedMiner.uid,
+                m.itemChainBuffer.map(itemKey),
+            ];
+        }
+        if (c.ItemProcessor) {
+            const p = c.ItemProcessor;
+            out["ip:" + uid] = [
+                p.type,
+                p.processingRequirement ?? null,
+                p.inputsPerCharge,
+                p.nextOutputSlot,
+                p.inputCount,
+                [...p.inputSlots.entries()].map(([slot, item]) => [slot, itemKey(item)]),
+                p.ongoingCharges.map(ch => [ch.remainingTime, ch.items.map(outItemRow)]),
+                p.bonusTime,
+                p.queuedEjects.map(outItemRow),
+            ];
         }
     }
-    return { paths, entities, storages };
+    return out;
+}
+
+/** Per-op delta between two snapshots: {set: {key: row}, del: [key]}. */
+export function diffSnapshots(prev, next) {
+    const set = {};
+    const del = [];
+    for (const key in next) {
+        if (!(key in prev) || JSON.stringify(prev[key]) !== JSON.stringify(next[key])) {
+            set[key] = next[key];
+        }
+    }
+    for (const key in prev) {
+        if (!(key in next)) {
+            del.push(key);
+        }
+    }
+    return { set, del };
 }
 
 /** Dumps a chunk's regular-layer occupancy and contained-entity lists. */
@@ -251,3 +395,5 @@ export function snapshotChunks(root) {
     }
     return out;
 }
+
+export { globalConfig };
