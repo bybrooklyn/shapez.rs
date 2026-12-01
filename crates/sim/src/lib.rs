@@ -7,12 +7,26 @@
 //! See `docs/ARCHITECTURE.md` and `docs/PARITY.md` in the repository root for
 //! how modules here map onto upstream shapez-community-edition subsystems.
 
+pub mod belt;
+pub mod building;
 pub mod color;
+pub mod entity;
+pub mod geometry;
+pub mod item;
+pub mod map;
 pub mod rng;
 pub mod shape;
+pub mod world;
 pub mod worldgen;
 
+pub use belt::{BeltPath, BeltSystem, BoundAcceptor};
+pub use building::{BuildingCode, MetaBuilding, Variant};
 pub use color::Color;
+pub use entity::{Entity, EntityId, EntityManager, PathId};
+pub use geometry::{Direction, Rotation, TileRect, TileVec, Vec2};
+pub use item::{Item, ItemType};
+pub use map::{BaseMap, Layer, MapChunk};
 pub use rng::Rng;
 pub use shape::{Part, Shape, SubShape};
+pub use world::World;
 pub use worldgen::{MapResource, generate_lower_layer};

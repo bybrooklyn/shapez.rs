@@ -111,7 +111,9 @@ const SIGNALS = [
 
 /** Parses an item key as used by the fixtures: "shape:<shortKey>", "color:<name>", "boolean:0|1". */
 export function makeItem(key) {
-    const [type, data] = key.split(":");
+    const sep = key.indexOf(":");
+    const type = key.slice(0, sep);
+    const data = key.slice(sep + 1);
     switch (type) {
         case "shape":
             return new ShapeItem(ShapeDefinition.fromShortKey(data));
