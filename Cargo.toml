@@ -1,0 +1,21 @@
+[workspace]
+resolver = "3"
+members = ["crates/sim"]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2024"
+rust-version = "1.85"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/tobspr-games/shapez-community-edition"
+authors = ["shapez.rs contributors"]
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+
+# Fast iterative dev builds while still keeping tests meaningful.
+[profile.dev]
+opt-level = 1

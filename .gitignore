@@ -1,0 +1,11 @@
+/target
+**/*.rs.bk
+Cargo.lock.bak
+*.profraw
+*.pdb
+/tmp
+.DS_Store
+# oracle scratch
+tools/oracle/node_modules
+# generated parity artifacts
+/tests/artifacts

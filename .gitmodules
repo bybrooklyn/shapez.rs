@@ -1,0 +1,3 @@
+[submodule "upstream/shapez-community-edition"]
+	path = upstream/shapez-community-edition
+	url = https://github.com/tobspr-games/shapez-community-edition.git
