@@ -306,8 +306,9 @@ impl Shape {
 
     fn map_layers(&self, f: impl Fn(&Layer) -> Layer) -> Shape {
         let mut layers = [EMPTY_LAYER; MAX_LAYERS];
-        for i in 0..self.len as usize {
-            layers[i] = f(&self.layers[i]);
+        let n = self.len as usize;
+        for (dst, src) in layers.iter_mut().zip(&self.layers[..n]) {
+            *dst = f(src);
         }
         Shape {
             layers,
