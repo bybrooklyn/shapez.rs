@@ -1,9 +1,9 @@
 //! Entities, their components and the entity manager.
 //!
 //! Ports upstream `entity.js`, `entity_manager.ts` and the logic of the
-//! components needed through conveyor belts: `StaticMapEntity`, `Belt`,
-//! `ItemAcceptor`, `ItemEjector` (slot layout only; the ejection system comes
-//! with machines) and `Storage` (accept/take only).
+//! components ported so far: `StaticMapEntity`, `Belt`, `ItemAcceptor`,
+//! `ItemEjector`, `Storage`, `UndergroundBelt`, `Miner` and `ItemProcessor`
+//! (defined in `item_processor.rs`). Wired pins come with wires.
 //!
 //! Storage model (ROADMAP decision "specialized storage vs. ECS"): for the
 //! reference implementation every entity is a struct with one optional field
@@ -19,6 +19,7 @@ use std::collections::BTreeMap;
 use crate::building::{BuildingCode, building_data};
 use crate::geometry::{Direction, Rotation, TileRect, TileVec, Vec2};
 use crate::item::{Item, ItemType};
+use crate::item_processor::ItemProcessor;
 use crate::map::Layer;
 
 /// An entity's uid.
@@ -192,15 +193,221 @@ impl ItemAcceptor {
     }
 }
 
-/// `ItemEjectorComponent` slot layout. The ejection behaviour (items, progress,
-/// cached targets) belongs to the item ejector system, which is not ported yet;
-/// the layout is needed now because belts auto-orient towards ejectors.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct ItemEjector {
-    pub slots: Vec<SlotPos>,
+/// One `ItemEjectorComponent` slot: its layout plus the ejection state the
+/// item ejector system keeps on it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EjectorSlot {
+    pub pos: TileVec,
+    pub direction: Direction,
+    /// The item waiting in (or moving out of) the slot.
+    pub item: Option<Item>,
+    /// How far the item has moved out of the building, 0..=1.
+    pub progress: f64,
+    /// The acceptor slot index of `cached_target_entity` (`cachedDestSlot`).
+    pub cached_dest_slot: Option<usize>,
+    /// The entity the slot ejects into (`cachedTargetEntity`).
+    pub cached_target_entity: Option<EntityId>,
+    /// The belt path the slot ejects into (`cachedBeltPath`).
+    pub cached_belt_path: Option<PathId>,
 }
 
-/// `StorageComponent` (accept/take; the storage system's output is not ported yet).
+/// `ItemEjectorComponent`. Upstream's `lastItem` (what was last ejected, for
+/// drawing) is render state and not kept.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ItemEjector {
+    pub slots: Vec<EjectorSlot>,
+}
+
+impl ItemEjector {
+    /// `new ItemEjectorComponent({ slots })`.
+    pub fn new(layout: &[SlotPos]) -> ItemEjector {
+        let mut e = ItemEjector::default();
+        e.set_slots(layout);
+        e
+    }
+
+    /// `setSlots(slots)`: replaces the layout and resets all slot state.
+    pub fn set_slots(&mut self, layout: &[SlotPos]) {
+        self.slots = layout
+            .iter()
+            .map(|s| EjectorSlot {
+                pos: s.pos,
+                direction: s.direction,
+                item: None,
+                progress: 0.0,
+                cached_dest_slot: None,
+                cached_target_entity: None,
+                cached_belt_path: None,
+            })
+            .collect();
+    }
+
+    /// The slot layout.
+    pub fn layout(&self) -> Vec<SlotPos> {
+        self.slots
+            .iter()
+            .map(|s| SlotPos {
+                pos: s.pos,
+                direction: s.direction,
+            })
+            .collect()
+    }
+
+    /// `canEjectOnSlot(slotIndex)`.
+    pub fn can_eject_on_slot(&self, slot_index: usize) -> bool {
+        self.slots[slot_index].item.is_none()
+    }
+
+    /// `getFirstFreeSlot()`.
+    pub fn first_free_slot(&self) -> Option<usize> {
+        (0..self.slots.len()).find(|&i| self.can_eject_on_slot(i))
+    }
+
+    /// `tryEject(slotIndex, item)`.
+    pub fn try_eject(&mut self, slot_index: usize, item: Item) -> bool {
+        if !self.can_eject_on_slot(slot_index) {
+            return false;
+        }
+        let slot = &mut self.slots[slot_index];
+        slot.item = Some(item);
+        slot.progress = 0.0;
+        true
+    }
+}
+
+/// `enumUndergroundBeltMode`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum UndergroundMode {
+    /// The entrance: takes items from a belt.
+    Sender,
+    /// The exit: ejects items onto a belt.
+    Receiver,
+}
+
+impl UndergroundMode {
+    pub fn name(self) -> &'static str {
+        match self {
+            UndergroundMode::Sender => "sender",
+            UndergroundMode::Receiver => "receiver",
+        }
+    }
+}
+
+/// `globalConfig.undergroundBeltMaxTilesByTier`.
+pub const UNDERGROUND_BELT_MAX_TILES_BY_TIER: [i32; 2] = [5, 9];
+
+/// `UndergroundBeltComponent`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct UndergroundBelt {
+    pub mode: UndergroundMode,
+    /// 0 for the regular tunnel, 1 for tier 2.
+    pub tier: u8,
+    /// `cachedLinkedEntity`: `None` while unknown, else the receiver found
+    /// (if any) and its distance.
+    pub cached_linked_entity: Option<(Option<EntityId>, i32)>,
+    /// `pendingItems`: `[item, time]`. A sender holds at most one item (time
+    /// unused); a receiver holds the items in the tunnel and the in-game time
+    /// at which each reaches the exit.
+    pub pending_items: Vec<(Item, f64)>,
+}
+
+impl UndergroundBelt {
+    pub fn new() -> UndergroundBelt {
+        UndergroundBelt {
+            mode: UndergroundMode::Sender,
+            tier: 0,
+            cached_linked_entity: None,
+            pending_items: Vec::new(),
+        }
+    }
+
+    /// `tryAcceptExternalItem(item, beltSpeed)`.
+    pub fn try_accept_external_item(&mut self, item: Item) -> bool {
+        if self.mode != UndergroundMode::Sender || !self.pending_items.is_empty() {
+            return false;
+        }
+        self.pending_items.push((item, 0.0));
+        true
+    }
+
+    /// `tryAcceptTunneledItem(item, travelDistance, beltSpeed, now)`.
+    pub fn try_accept_tunneled_item(
+        &mut self,
+        item: Item,
+        travel_distance: i32,
+        belt_speed: f64,
+        now: f64,
+    ) -> bool {
+        if self.mode != UndergroundMode::Receiver {
+            return false;
+        }
+        let max_items_in_tunnel =
+            (2.0 + travel_distance as f64) / crate::belt::ITEM_SPACING_ON_BELTS;
+        if self.pending_items.len() as f64 >= max_items_in_tunnel {
+            return false;
+        }
+        let travel_duration =
+            (travel_distance as f64 + 1.5) / belt_speed / crate::belt::ITEM_SPACING_ON_BELTS;
+        self.pending_items.push((item, now + travel_duration));
+        true
+    }
+}
+
+impl Default for UndergroundBelt {
+    fn default() -> Self {
+        UndergroundBelt::new()
+    }
+}
+
+/// `chainBufferSize` in components/miner.js.
+pub const MINER_CHAIN_BUFFER_SIZE: usize = 6;
+
+/// `MinerComponent.cachedChainedMiner`: upstream's `null | false | Entity`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChainedMiner {
+    /// `null`: not looked up yet.
+    Unknown,
+    /// `false`: there is no chained miner in front.
+    NoChain,
+    /// The chainable miner this one passes its items to.
+    Miner(EntityId),
+}
+
+/// `MinerComponent`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Miner {
+    pub chainable: bool,
+    pub last_mining_time: f64,
+    /// The resource under the miner, once looked up.
+    pub cached_mined_item: Option<Item>,
+    pub cached_chained_miner: ChainedMiner,
+    /// Items handed over by a chained miner behind this one.
+    pub item_chain_buffer: Vec<Item>,
+}
+
+impl Miner {
+    pub fn new(chainable: bool) -> Miner {
+        Miner {
+            chainable,
+            last_mining_time: 0.0,
+            cached_mined_item: None,
+            cached_chained_miner: ChainedMiner::Unknown,
+            item_chain_buffer: Vec::new(),
+        }
+    }
+
+    /// `tryAcceptChainedItem(item)` (upstream's check lets the buffer reach
+    /// seven items).
+    pub fn try_accept_chained_item(&mut self, item: Item) -> bool {
+        if self.item_chain_buffer.len() > MINER_CHAIN_BUFFER_SIZE {
+            return false;
+        }
+        self.item_chain_buffer.push(item);
+        true
+    }
+}
+
+/// `StorageComponent`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Storage {
     pub maximum_storage: f64,
@@ -259,6 +466,9 @@ pub struct Entity {
     pub item_acceptor: Option<ItemAcceptor>,
     pub item_ejector: Option<ItemEjector>,
     pub storage: Option<Storage>,
+    pub underground_belt: Option<UndergroundBelt>,
+    pub miner: Option<Miner>,
+    pub item_processor: Option<ItemProcessor>,
 }
 
 /// `EntityManager`: owns all registered entities.

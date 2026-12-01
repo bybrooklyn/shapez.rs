@@ -29,7 +29,11 @@ is first-class and is where most differential testing happens.
 The simulation is authoritative, deterministic and fixed-timestep. Tick rate,
 system ordering and numerical semantics are derived from upstream
 (`src/js/game/core.js`, `game_system_manager.js`, `dynamic_tickrate.js`) — not
-chosen freely. RNG and world generation reproduce upstream's JS numerics
+chosen freely. This is implemented in `sim/time.rs` and
+`World::advance`/`update_logic`: each frame's milliseconds go into a logic
+budget (clamped to `deltaMs * max(3, 3*rate/60)`), and every whole `deltaMs`
+in it runs one tick of the systems in upstream's order. The default rate is
+60 Hz. RNG and world generation reproduce upstream's JS numerics
 exactly (never Rust's default RNG). Parallelism (native) must not change
 outcomes: order-sensitive mutations are applied in a stable order; core count is
 invisible to results. This is enforced by thread-count-independence tests.
@@ -60,7 +64,7 @@ Belt paths live in a generational slab (`PathId { index, generation }`) plus an
 `order` list that mirrors upstream's `beltPaths` array, including its
 swap-remove on delete, so update order is identical. A stale `PathId` can never
 alias a new path. Each path's bound acceptor is computed once, like upstream
-(`BoundAcceptor::{Belt, Storage}`); a belt target resolves its current path
+(`BoundAcceptor::{Belt, Building}`; a building target checks the acceptor filter, then `World::pass_over_to_building`); a belt target resolves its current path
 when items are handed over. Placement and deletion go through
 `World::register_entity` / `on_entity_destroyed`, which dispatch in upstream's
 signal order (belt system first, then surrounding re-placement).
@@ -79,13 +83,16 @@ grows or the upstream pin moves.
 For whole-world behaviour, `world_loader.mjs` + `world_register.mjs` load the
 real upstream `.js`/`.ts` modules (map, chunks, entity manager, logic, belt
 system, buildings) and stub only render, audio, i18n, serialization and wire
-modules. `world_harness.mjs` builds a real `GameRoot` with faked hub goals and
-tick rate; `gen_belt_fixture.mjs` scripts and fuzzes place/remove/insert/tick
-ops and records the full state after each. Run it with:
+modules. `world_harness.mjs` builds a `GameRoot` (a plain object) with the real
+`GameTime`, `DynamicTickrate` and every upstream game system, and reproduces
+`core.js`'s `updateLogic`; only the `HubGoals` constructor is bypassed (upgrade
+levels are set directly). `gen_belt_fixture.mjs` and `gen_machine_fixture.mjs`
+script and fuzz place/remove/insert/frame ops and record the state changes
+after each; `differential_world` replays them in Rust and compares everything. Run it with:
 
     SHAPEZ_UPSTREAM=/path/to/upstream-checkout node --experimental-transform-types \
       --no-warnings --import ./tools/oracle/world_register.mjs \
-      tools/oracle/gen_belt_fixture.mjs
+      tools/oracle/gen_belt_fixture.mjs   # or gen_machine_fixture.mjs
 
 (The upstream checkout must be at the pinned commit; the submodule works if
 it is checked out.) Running JS here is a test oracle only — the

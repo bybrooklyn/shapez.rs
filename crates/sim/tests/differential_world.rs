@@ -1,0 +1,519 @@
+//! Differential test: the whole simulation against REAL upstream code.
+//!
+//! Fixtures come from `tools/oracle/gen_belt_fixture.mjs` and
+//! `tools/oracle/gen_machine_fixture.mjs`, which run upstream's own game loop
+//! (`GameTime`, `DynamicTickrate`, `GameSystemManager` with every system in
+//! upstream's order), map, entity manager, placement logic, belt paths and
+//! the buildings in scope under Node.
+//!
+//! Each fixture op records the change it made to upstream's state as a delta
+//! over a flat key -> row map (see `snapshotWorld` in world_harness.mjs). The
+//! test replays every op on a Rust world, applies the delta to the expected
+//! map, and compares the COMPLETE Rust state against it after every op: the
+//! clock, the stale areas, every belt path and item (exact f64), every
+//! entity, ejector slot, acceptor slot, storage, tunnel, miner and item
+//! processor. Op results, chunk bookkeeping, lower-layer lookups and the
+//! system update order are compared too.
+
+use std::collections::BTreeMap;
+
+use serde_json::{Value, json};
+use shapez_sim::entity::{ChainedMiner, Entity};
+use shapez_sim::geometry::{Rotation, TileRect, TileVec};
+use shapez_sim::item::Item;
+use shapez_sim::item_processor::OutItem;
+use shapez_sim::map::Layer;
+use shapez_sim::{Color, Improvements, MapResource, MetaBuilding, Shape, Variant, World};
+
+fn parse_item(key: &str) -> Item {
+    let (ty, data) = key.split_once(':').expect("item key");
+    match ty {
+        "shape" => Item::Shape(Shape::parse(data).expect("shape key")),
+        "color" => Item::Color(Color::from_name(data).expect("color name")),
+        "boolean" => Item::Boolean(data == "1"),
+        _ => panic!("bad item key {key}"),
+    }
+}
+
+fn item_key(item: &Item) -> String {
+    match item {
+        Item::Shape(s) => format!("shape:{}", s.to_short_key()),
+        Item::Color(c) => format!("color:{}", c.name()),
+        Item::Boolean(b) => format!("boolean:{}", if *b { 1 } else { 0 }),
+    }
+}
+
+fn opt_item(item: &Option<Item>) -> Value {
+    item.as_ref().map_or(Value::Null, |i| json!(item_key(i)))
+}
+
+fn resource_key(r: &MapResource) -> String {
+    match r {
+        MapResource::Shape(s) => format!("shape:{}", s.to_short_key()),
+        MapResource::Color(c) => format!("color:{}", c.name()),
+    }
+}
+
+fn rect_row(r: Option<TileRect>) -> Value {
+    r.map_or(Value::Null, |r| json!([r.x, r.y, r.w, r.h]))
+}
+
+fn opt_num<T: Into<Value>>(v: Option<T>) -> Value {
+    v.map_or(Value::Null, Into::into)
+}
+
+fn out_item_row(o: &OutItem) -> Value {
+    json!([
+        item_key(&o.item),
+        opt_num(o.required_slot),
+        opt_num(o.preferred_slot),
+        if o.do_not_track { 1 } else { 0 }
+    ])
+}
+
+/// The Rust counterpart of upstream `snapshotWorld`.
+fn snapshot(world: &World) -> BTreeMap<String, Value> {
+    let mut out = BTreeMap::new();
+    let t = &world.tickrate;
+    out.insert(
+        "time".into(),
+        json!([
+            world.time.time_seconds,
+            world.time.logic_time_budget,
+            t.current_tick_rate,
+            t.delta_ms,
+            t.delta_seconds
+        ]),
+    );
+    out.insert(
+        "sys".into(),
+        json!([
+            rect_row(world.ejector_stale_area.area),
+            rect_row(world.underground_stale_area.area),
+            if world.miner_needs_recompute { 1 } else { 0 }
+        ]),
+    );
+    let path_ids = world.belts.path_ids().to_vec();
+    for (i, path) in world.belts.paths().enumerate() {
+        out.insert(
+            format!("path:{i}"),
+            json!([
+                path.entity_path.iter().map(|e| e.0).collect::<Vec<_>>(),
+                path.items
+                    .iter()
+                    .map(|(d, item)| json!([d, item_key(item)]))
+                    .collect::<Vec<_>>(),
+                path.spacing_to_first_item,
+                path.total_length,
+                path.num_compressed_items_after_first_item,
+                opt_num(path.bound_acceptor.target().map(|e| e.0)),
+            ]),
+        );
+    }
+    for e in world.entities.iter() {
+        entity_rows(world, e, &path_ids, &mut out);
+    }
+    out
+}
+
+fn entity_rows(
+    _world: &World,
+    e: &Entity,
+    path_ids: &[shapez_sim::PathId],
+    out: &mut BTreeMap<String, Value>,
+) {
+    let uid = e.uid.0;
+    let s = &e.static_map;
+    out.insert(
+        format!("e:{uid}"),
+        json!([
+            s.origin.x,
+            s.origin.y,
+            s.rotation.degrees(),
+            s.original_rotation.degrees(),
+            s.code.0,
+            opt_num(e.belt.map(|b| b.direction.name()))
+        ]),
+    );
+    if let Some(ej) = &e.item_ejector {
+        let rows: Vec<Value> = ej
+            .slots
+            .iter()
+            .map(|slot| {
+                let path = slot.cached_belt_path.map(|p| {
+                    path_ids
+                        .iter()
+                        .position(|q| *q == p)
+                        .map_or(-1, |i| i as i64)
+                });
+                json!([
+                    opt_item(&slot.item),
+                    slot.progress,
+                    opt_num(slot.cached_target_entity.map(|t| t.0)),
+                    opt_num(slot.cached_dest_slot),
+                    opt_num(path)
+                ])
+            })
+            .collect();
+        out.insert(format!("ej:{uid}"), Value::Array(rows));
+    }
+    if let Some(ac) = &e.item_acceptor {
+        let rows: Vec<Value> = ac
+            .slots
+            .iter()
+            .map(|slot| {
+                json!([
+                    slot.pos.x,
+                    slot.pos.y,
+                    slot.direction.name(),
+                    opt_num(slot.filter.map(|f| f.name()))
+                ])
+            })
+            .collect();
+        out.insert(format!("ac:{uid}"), Value::Array(rows));
+    }
+    if let Some(st) = &e.storage {
+        out.insert(
+            format!("st:{uid}"),
+            json!([opt_item(&st.stored_item), st.stored_count]),
+        );
+    }
+    if let Some(ub) = &e.underground_belt {
+        out.insert(
+            format!("ub:{uid}"),
+            json!([
+                ub.mode.name(),
+                ub.tier,
+                ub.cached_linked_entity
+                    .map_or(Value::Null, |(r, d)| json!([opt_num(r.map(|r| r.0)), d])),
+                ub.pending_items
+                    .iter()
+                    .map(|(item, t)| json!([item_key(item), t]))
+                    .collect::<Vec<_>>()
+            ]),
+        );
+    }
+    if let Some(m) = &e.miner {
+        out.insert(
+            format!("mi:{uid}"),
+            json!([
+                if m.chainable { 1 } else { 0 },
+                m.last_mining_time,
+                opt_item(&m.cached_mined_item),
+                match m.cached_chained_miner {
+                    ChainedMiner::Unknown => Value::Null,
+                    ChainedMiner::NoChain => json!(false),
+                    ChainedMiner::Miner(id) => json!(id.0),
+                },
+                m.item_chain_buffer.iter().map(item_key).collect::<Vec<_>>()
+            ]),
+        );
+    }
+    if let Some(p) = &e.item_processor {
+        out.insert(
+            format!("ip:{uid}"),
+            json!([
+                p.processor_type.name(),
+                opt_num(p.processing_requirement.map(|r| r.name())),
+                p.inputs_per_charge,
+                p.next_output_slot,
+                p.input_count,
+                p.input_slots
+                    .iter()
+                    .map(|(slot, item)| json!([slot, item_key(item)]))
+                    .collect::<Vec<_>>(),
+                p.ongoing_charges
+                    .iter()
+                    .map(|c| json!([
+                        c.remaining_time,
+                        c.items.iter().map(out_item_row).collect::<Vec<_>>()
+                    ]))
+                    .collect::<Vec<_>>(),
+                p.bonus_time,
+                p.queued_ejects.iter().map(out_item_row).collect::<Vec<_>>()
+            ]),
+        );
+    }
+}
+
+/// JSON equality where numbers compare as f64 (serde keeps integers and
+/// floats apart; upstream's numbers are all doubles).
+fn same(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Number(x), Value::Number(y)) => x.as_f64() == y.as_f64(),
+        (Value::Array(x), Value::Array(y)) => {
+            x.len() == y.len() && x.iter().zip(y).all(|(p, q)| same(p, q))
+        }
+        (Value::Object(x), Value::Object(y)) => {
+            x.len() == y.len() && x.iter().all(|(k, v)| y.get(k).is_some_and(|w| same(v, w)))
+        }
+        _ => a == b,
+    }
+}
+
+fn apply_delta(state: &mut BTreeMap<String, Value>, delta: &Value) {
+    for (k, v) in delta["set"].as_object().expect("delta.set") {
+        state.insert(k.clone(), v.clone());
+    }
+    for k in delta["del"].as_array().expect("delta.del") {
+        state.remove(k.as_str().expect("key"));
+    }
+}
+
+fn compare(
+    actual: &BTreeMap<String, Value>,
+    expected: &BTreeMap<String, Value>,
+) -> Result<(), String> {
+    for (k, e) in expected {
+        match actual.get(k) {
+            None => return Err(format!("missing {k}: upstream {e}")),
+            Some(a) if !same(a, e) => return Err(format!("{k}: {a} != upstream {e}")),
+            _ => {}
+        }
+    }
+    for (k, a) in actual {
+        if !expected.contains_key(k) {
+            return Err(format!("extra {k}: {a} (not in upstream)"));
+        }
+    }
+    Ok(())
+}
+
+#[derive(Default, Debug)]
+struct Stats {
+    scenarios: usize,
+    ops: usize,
+    ticks: u64,
+    rows_compared: usize,
+    /// How often rows of each kind changed (activity coverage).
+    changes: BTreeMap<String, usize>,
+    probes: usize,
+    chunks: usize,
+}
+
+const SYSTEMS_PORTED: &[&str] = &[
+    "belt",
+    "undergroundBelt",
+    "miner",
+    "storage",
+    "itemProcessor",
+    "itemEjector",
+];
+
+fn run_scenario(scenario: &Value, stats: &mut Stats) -> Result<(), String> {
+    let params = &scenario["params"];
+    let imp = &params["improvements"];
+    let improvements = Improvements {
+        belt: imp["belt"].as_f64().unwrap(),
+        miner: imp["miner"].as_f64().unwrap(),
+        processors: imp["processors"].as_f64().unwrap(),
+        painting: imp["painting"].as_f64().unwrap(),
+    };
+    let mut world = World::new(
+        params["seed"].as_i64().unwrap(),
+        params["tickRate"].as_f64().unwrap(),
+        improvements,
+    );
+
+    let order: Vec<&str> = scenario["systemOrder"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .filter(|s| SYSTEMS_PORTED.contains(s))
+        .collect();
+    if order != SYSTEMS_PORTED {
+        return Err(format!("upstream system order changed: {order:?}"));
+    }
+
+    let mut expected = BTreeMap::new();
+    apply_delta(&mut expected, &scenario["init"]);
+    compare(&snapshot(&world), &expected).map_err(|e| format!("initial state: {e}"))?;
+
+    for (oi, op) in scenario["ops"].as_array().unwrap().iter().enumerate() {
+        let x = op["x"].as_i64().unwrap_or(0) as i32;
+        let y = op["y"].as_i64().unwrap_or(0) as i32;
+        let mut summary = op.clone();
+        summary.as_object_mut().unwrap().remove("d");
+        let ctx = |msg: String| format!("op #{oi} {summary}: {msg}");
+        let result = &op["result"];
+        let actual_result: Value = match op["op"].as_str().unwrap() {
+            "place" => {
+                let building = MetaBuilding::from_id(op["building"].as_str().unwrap())
+                    .unwrap_or_else(|| panic!("unknown building {}", op["building"]));
+                let variant = Variant::from_name(op["variant"].as_str().unwrap_or("default"))
+                    .unwrap_or_else(|| panic!("unknown variant {}", op["variant"]));
+                let rotation =
+                    Rotation::from_degrees(op["rotation"].as_i64().unwrap() as i32).unwrap();
+                let uid = world.place_building_like_player(
+                    building,
+                    TileVec::new(x, y),
+                    rotation,
+                    variant,
+                );
+                opt_num(uid.map(|u| u.0))
+            }
+            "remove" => json!(world.delete_building_at(TileVec::new(x, y))),
+            "insert" => {
+                let item = parse_item(op["item"].as_str().unwrap());
+                let speed = world.belt_progress_per_tick();
+                match world.map.layer_content_xy(x, y, Layer::Regular) {
+                    Some(id) if world.entities.get(id).unwrap().belt.is_some() => json!(
+                        world
+                            .belt_path_of_mut(id)
+                            .unwrap()
+                            .try_accept_item(item, speed)
+                    ),
+                    _ => Value::Null,
+                }
+            }
+            "tick" => {
+                let mut n = 0;
+                for _ in 0..op["n"].as_u64().unwrap() {
+                    n += world.tick();
+                }
+                stats.ticks += n;
+                json!(n)
+            }
+            "advance" => {
+                let n = world.advance(op["ms"].as_f64().unwrap());
+                stats.ticks += n;
+                json!(n)
+            }
+            "improve" => {
+                assert!(
+                    world
+                        .improvements
+                        .set(op["key"].as_str().unwrap(), op["value"].as_f64().unwrap()),
+                    "unknown improvement"
+                );
+                Value::Null
+            }
+            other => panic!("unknown op {other}"),
+        };
+        if !same(&actual_result, result) {
+            return Err(ctx(format!("result {actual_result} != upstream {result}")));
+        }
+        apply_delta(&mut expected, &op["d"]);
+        let actual = snapshot(&world);
+        compare(&actual, &expected).map_err(ctx)?;
+        stats.ops += 1;
+        stats.rows_compared += expected.len();
+        for k in op["d"]["set"].as_object().unwrap().keys() {
+            let kind = k.split(':').next().unwrap().to_string();
+            *stats.changes.entry(kind).or_default() += 1;
+        }
+    }
+
+    for probe in scenario["lowerLayerProbes"].as_array().unwrap() {
+        let (px, py) = (
+            probe["x"].as_i64().unwrap() as i32,
+            probe["y"].as_i64().unwrap() as i32,
+        );
+        let actual = world
+            .map
+            .lower_layer_content_xy(px, py)
+            .map(|r| resource_key(&r));
+        let expected = probe["item"].as_str().map(str::to_string);
+        if actual != expected {
+            return Err(format!(
+                "lower layer at {px},{py}: {actual:?} != upstream {expected:?}"
+            ));
+        }
+        stats.probes += 1;
+    }
+
+    let exp_chunks = scenario["chunks"].as_array().unwrap();
+    let chunks = world.map.chunks();
+    if chunks.len() != exp_chunks.len() {
+        return Err(format!(
+            "chunk count {} != upstream {}",
+            chunks.len(),
+            exp_chunks.len()
+        ));
+    }
+    for (c, e) in chunks.iter().zip(exp_chunks) {
+        let uids = |v: &Value| -> Vec<u64> {
+            v.as_array()
+                .unwrap()
+                .iter()
+                .map(|u| u.as_u64().unwrap())
+                .collect()
+        };
+        let act = (
+            format!("{}|{}", c.x, c.y),
+            c.contained_entities.iter().map(|u| u.0).collect::<Vec<_>>(),
+            c.contained_regular.iter().map(|u| u.0).collect::<Vec<_>>(),
+        );
+        let exp = (
+            e["id"].as_str().unwrap().to_string(),
+            uids(&e["contained"]),
+            uids(&e["regular"]),
+        );
+        if act != exp {
+            return Err(format!("chunk {act:?} != upstream {exp:?}"));
+        }
+        stats.chunks += 1;
+    }
+    stats.scenarios += 1;
+    Ok(())
+}
+
+fn run_fixture(name: &str) -> Stats {
+    let path = format!("{}/../../tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"));
+    let raw = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read fixture {path}: {e}"));
+    let doc: Value = serde_json::from_str(&raw).expect("parse fixture json");
+    assert_eq!(
+        doc["upstreamIntegrityReports"].as_array().map(Vec::len),
+        Some(0),
+        "upstream's own belt path integrity checks failed while recording"
+    );
+    let mut stats = Stats::default();
+    let mut failures = Vec::new();
+    let scenarios = doc["scenarios"].as_array().unwrap();
+    for scenario in scenarios {
+        if let Err(e) = run_scenario(scenario, &mut stats) {
+            failures.push(format!("{}: {e}", scenario["name"].as_str().unwrap()));
+        }
+    }
+    eprintln!("{name}: {stats:?}");
+    assert!(
+        failures.is_empty(),
+        "{} of {} scenarios diverge:\n{}",
+        failures.len(),
+        scenarios.len(),
+        failures.join("\n")
+    );
+    stats
+}
+
+fn changes(stats: &Stats, kind: &str) -> usize {
+    stats.changes.get(kind).copied().unwrap_or(0)
+}
+
+#[test]
+fn belts_match_upstream() {
+    let stats = run_fixture("belt_oracle.json");
+    assert!(
+        stats.ops > 5000 && changes(&stats, "path") > 3000,
+        "belt fixture unexpectedly small: {stats:?}"
+    );
+}
+
+#[test]
+fn machines_match_upstream() {
+    let stats = run_fixture("machine_oracle.json");
+    assert!(stats.ticks > 50_000, "too few ticks: {stats:?}");
+    for (kind, min) in [
+        ("ip", 1000),
+        ("ub", 300),
+        ("mi", 400),
+        ("ej", 2000),
+        ("st", 100),
+    ] {
+        assert!(
+            changes(&stats, kind) >= min,
+            "too little {kind} activity in the machine fixture: {stats:?}"
+        );
+    }
+}

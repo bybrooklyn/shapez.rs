@@ -10,12 +10,18 @@
 pub mod belt;
 pub mod building;
 pub mod color;
+pub mod ejector;
 pub mod entity;
 pub mod geometry;
+pub mod hub_goals;
 pub mod item;
+pub mod item_processor;
 pub mod map;
+pub mod miner;
 pub mod rng;
 pub mod shape;
+pub mod time;
+pub mod underground;
 pub mod world;
 pub mod worldgen;
 
@@ -24,6 +30,7 @@ pub use building::{BuildingCode, MetaBuilding, Variant};
 pub use color::Color;
 pub use entity::{Entity, EntityId, EntityManager, PathId};
 pub use geometry::{Direction, Rotation, TileRect, TileVec, Vec2};
+pub use hub_goals::Improvements;
 pub use item::{Item, ItemType};
 pub use map::{BaseMap, Layer, MapChunk};
 pub use rng::Rng;

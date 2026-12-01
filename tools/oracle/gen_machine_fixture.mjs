@@ -47,6 +47,9 @@ const FRAMES = [16.6, 16.7, 16.7, 33.4, 8.3, 16.6, 100, 16.7, 6.9, 1000, 16.6, 4
 const frames = n => Array.from({ length: n }, (_, i) => advance(FRAMES[i % FRAMES.length]));
 const feed = (x, y, items, every) => items.flatMap(item => [insert(x, y, item), tick(every)]);
 const rep = (arr, n) => Array.from({ length: n }, (_, i) => arr[i % arr.length]);
+// Many short steps, so transient states (items in tunnels, chain buffers,
+// charges in flight) are compared along the way, not only at the end.
+const steps = (count, n) => Array.from({ length: count }, () => tick(n));
 
 const scripted = [];
 
@@ -248,12 +251,12 @@ scripted.push({
         place("underground_belt", -21, 20, 270), // receiver (base rotation flipped)
         ...right(-20, -18, 20),
         place("storage", -17, 20, 90),
-        ...feed(-30, 20, rep(["shape:CuCuCuCu", "color:red", "shape:RuRuRuRu"], 40), 6),
-        tick(300),
+        ...feed(-30, 20, rep(["shape:CuCuCuCu"], 40), 6),
+        ...steps(40, 7),
         remove(-21, 20),
         tick(60),
         place("underground_belt", -21, 20, 270),
-        tick(200),
+        ...steps(30, 7),
         // Tier 2 over 8 tiles with a double tunnel in between (removed).
         ...right(-30, -27, 30),
         place("underground_belt", -26, 30, 90, "tier2"),
@@ -262,9 +265,57 @@ scripted.push({
         place("underground_belt", -18, 30, 270, "tier2"),
         ...right(-17, -16, 30),
         ...feed(-30, 30, rep(["shape:SuSuSuSu"], 50), 4),
-        tick(400),
+        ...steps(40, 10),
         place("storage", -15, 30, 90),
-        tick(600),
+        ...steps(60, 10),
+    ],
+});
+
+// Five chained miners (10 items/s, more than a belt carries) feeding a
+// full-range tunnel whose exit is blocked at first, so the receiver's queue
+// fills to its limit; then a belt and storage drain it.
+for (const [name, variant, tickRate, improvements] of [
+    ["tunnel_backpressure", "default", 60, imp({ miner: 5 })],
+    ["tunnel_backpressure_tier2_144hz", "tier2", 144, imp({ miner: 5, belt: 2 })],
+]) {
+    const range = variant === "tier2" ? 9 : 5;
+    const exitY = -13 - range;
+    scripted.push({
+        name,
+        params: P({ tickRate, improvements }),
+        ops: [
+            ...[-6, -7, -8, -9, -10].map(y => place("miner", 5, y, 0, "chainable")),
+            ...up(5, -11, -12),
+            place("underground_belt", 5, -13, 0, variant),
+            place("underground_belt", 5, exitY, 180, variant), // becomes the receiver
+            ...steps(60, 10),
+            place("belt", 5, exitY - 1, 0),
+            place("storage", 5, exitY - 3, 0),
+            ...steps(60, 10),
+            remove(5, -13),
+            ...steps(20, 10),
+        ],
+    });
+}
+
+// A long chain of chainable miners whose last miner is blocked at first, so
+// the chain buffers fill to their limit; then the exit is opened.
+scripted.push({
+    name: "miner_chain_buffers",
+    params: P({ improvements: imp({ miner: 4 }) }),
+    ops: [
+        place("miner", 5, -7, 0, "chainable"),
+        place("miner", 5, -8, 0, "chainable"),
+        place("miner", 5, -9, 0, "chainable"),
+        place("miner", 5, -10, 0, "chainable"),
+        place("storage", 4, -13, 0), // blocks nothing yet: (5,-11) is empty
+        ...steps(40, 15),
+        ...up(5, -11, -11),
+        ...steps(40, 15),
+        remove(5, -8),
+        ...steps(10, 15),
+        place("miner", 5, -8, 0, "chainable"),
+        ...steps(20, 15),
     ],
 });
 

@@ -1,25 +1,45 @@
 //! The simulation world: the subset of upstream `GameRoot` needed so far
-//! (map, entity manager, belt system, belt speed, tick length) plus the
-//! placement logic of `logic.js` (`GameLogic`).
+//! (map, entity manager, clock, upgrade levels, the ported systems' state)
+//! plus the placement logic of `logic.js` (`GameLogic`) and the game loop
+//! of `core.js` (`GameCore.updateLogic`).
 //!
-//! Upstream wires systems together with signals. Their effect on the systems
-//! ported so far is reproduced here as direct calls in upstream's listener
-//! order:
+//! # Game loop
 //!
-//! - `entityAdded`: `BeltSystem.onEntityAdded`, then
-//!   `BeltSystem.updateSurroundingBeltPlacement`.
-//! - `entityDestroyed`: `BeltSystem.onEntityDestroyed`, then
-//!   `BeltSystem.updateSurroundingBeltPlacement`.
+//! [`World::advance`] is `GameTime.performTicks(frameMs, updateLogic)`: the
+//! frame time goes into a budget and every whole tick that fits runs
+//! [`World::update_logic`], which updates the systems in upstream's order
+//! (`GameSystemManager.systemUpdateOrder`). The systems ported so far, in
+//! that order: belt, underground belt, miner, storage, item processor, item
+//! ejector. Upstream's other systems either have nothing to do in a world of
+//! these buildings (filter, item producer, hub, wires, logic gates, display,
+//! constant producer, goal acceptor, ...) or are render-only (item acceptor
+//! animations, map resources, static map entities, belt underlays,
+//! processor overlays); see PARITY.md.
 //!
-//! Listeners that belong to systems not ported yet (wired pins' placement
-//! checks, wires, miners, the map view cache) have no effect on belts and will
-//! be added with their systems.
+//! # Signals
+//!
+//! Upstream wires systems together with signals. Their effect is reproduced
+//! as direct calls:
+//!
+//! - `entityAdded`: belt system (`onEntityAdded`, then
+//!   `updateSurroundingBeltPlacement`), the item ejector and underground belt
+//!   stale-area checkers, the miner system's chain recompute flag.
+//! - `entityDestroyed`: the same listeners.
+//! - `entityChanged` (sent by the belt system when it re-orients a belt):
+//!   the stale-area checkers and the miner flag.
+//! - `entityManuallyPlaced`: tunnel smart placement.
+//!
+//! The stale-area checkers and the miner flag only grow a rectangle or set a
+//! flag, so their order relative to each other doesn't matter.
 
-use crate::belt::{BELT_SPEED_ITEMS_PER_SECOND, BeltSystem};
+use crate::belt::BeltSystem;
 use crate::building::{MetaBuilding, Variant, building_data};
+use crate::ejector::StaleArea;
 use crate::entity::{Entity, EntityId, EntityManager};
 use crate::geometry::{Rotation, TileVec};
+use crate::hub_goals::Improvements;
 use crate::map::BaseMap;
+use crate::time::{DynamicTickrate, GameTime};
 
 /// The simulation world.
 #[derive(Debug, Clone)]
@@ -27,11 +47,20 @@ pub struct World {
     pub map: BaseMap,
     pub entities: EntityManager,
     pub belts: BeltSystem,
-    /// `hubGoals.getBeltBaseSpeed()`: `beltSpeedItemsPerSecond *
-    /// upgradeImprovements.belt` (items per second).
-    pub belt_base_speed: f64,
-    /// `dynamicTickrate.deltaSeconds`: simulated seconds per tick.
-    pub delta_seconds: f64,
+    /// `root.time`.
+    pub time: GameTime,
+    /// `root.dynamicTickrate`.
+    pub tickrate: DynamicTickrate,
+    /// `hubGoals.upgradeImprovements`.
+    pub improvements: Improvements,
+    /// The item ejector system's `staleAreaDetector`.
+    pub ejector_stale_area: StaleArea,
+    /// The underground belt system's `staleAreaWatcher`.
+    pub underground_stale_area: StaleArea,
+    /// `MinerSystem.needsRecompute`: forget cached miner chains next update.
+    pub miner_needs_recompute: bool,
+    /// The setting `enableTunnelSmartplace` (default on).
+    pub enable_tunnel_smartplace: bool,
     /// `root.gameInitialized`: systems ignore entity signals while loading.
     pub game_initialized: bool,
     /// `root.immutableOperationRunning`.
@@ -39,18 +68,29 @@ pub struct World {
 }
 
 impl World {
-    /// A fresh, initialized world with the base belt speed and the given tick
-    /// length.
-    pub fn new(seed: i64, delta_seconds: f64) -> World {
+    /// A fresh, initialized world at the given tick rate (the setting
+    /// `refreshRate`, default 60) and upgrade levels.
+    pub fn new(seed: i64, tick_rate: f64, improvements: Improvements) -> World {
         World {
             map: BaseMap::new(seed),
             entities: EntityManager::new(),
             belts: BeltSystem::new(),
-            belt_base_speed: BELT_SPEED_ITEMS_PER_SECOND,
-            delta_seconds,
+            time: GameTime::default(),
+            tickrate: DynamicTickrate::new(tick_rate),
+            improvements,
+            ejector_stale_area: StaleArea::default(),
+            underground_stale_area: StaleArea::default(),
+            miner_needs_recompute: true,
+            enable_tunnel_smartplace: true,
             game_initialized: true,
             immutable_operation_running: false,
         }
+    }
+
+    /// A fresh world with upstream's defaults: 60 ticks per second, no
+    /// upgrades.
+    pub fn with_defaults(seed: i64) -> World {
+        World::new(seed, 60.0, Improvements::default())
     }
 
     /// `GameLogic.checkCanPlaceEntity(entity, { allowReplaceBuildings: true })`.
@@ -126,14 +166,17 @@ impl World {
                 base_rotation,
                 variant,
             );
-        self.try_place_building(
+        let uid = self.try_place_building(
             building,
             tile,
             rotation,
             rotation_variant,
             base_rotation,
             variant,
-        )
+        )?;
+        // signals.entityManuallyPlaced
+        self.underground_on_entity_manually_placed(uid);
+        Some(uid)
     }
 
     /// `GameLogic.freeEntityAreaBeforeBuild(entity)`.
@@ -207,16 +250,73 @@ impl World {
             .static_map
             .tile_space_bounds();
         self.belt_update_surrounding_placement(bounds);
+        let entity = self.entities.get(uid).expect("just registered").clone();
+        self.notify_entity_watchers(&entity);
     }
 
     /// The `entityDestroyed` signal.
     fn on_entity_destroyed(&mut self, entity: &Entity) {
         self.belt_on_entity_destroyed(entity);
         self.belt_update_surrounding_placement(entity.static_map.tile_space_bounds());
+        self.notify_entity_watchers(entity);
     }
 
-    /// Advances the simulation by one tick (systems ported so far: belts).
-    pub fn tick(&mut self) {
+    /// The `entityChanged` signal.
+    pub(crate) fn on_entity_changed(&mut self, id: EntityId) {
+        let entity = self.entities.get(id).expect("changed entity").clone();
+        self.notify_entity_watchers(&entity);
+    }
+
+    /// The listeners that only record that something changed: the stale-area
+    /// checkers of the item ejector system (ejector, acceptor or belt; one
+    /// tile around) and of the underground belt system (nine tiles around),
+    /// and the miner system's chain flag.
+    fn notify_entity_watchers(&mut self, entity: &Entity) {
+        if !self.game_initialized {
+            return;
+        }
+        self.ejector_stale_area.on_entity_signal(
+            entity,
+            entity.item_ejector.is_some()
+                || entity.item_acceptor.is_some()
+                || entity.belt.is_some(),
+            1,
+        );
+        self.underground_on_entity_signal(entity);
+        self.miner_on_entity_signal(entity);
+    }
+
+    /// `GameCore.updateLogic()`: one logic tick, all systems in upstream's
+    /// update order. Does not advance the clock; see [`World::advance`].
+    pub fn update_logic(&mut self) {
+        // entityMgr.update(): processDestroyList. Buildings are destroyed
+        // immediately by try_delete_building, so the list is always empty.
         self.belt_update();
+        self.underground_update();
+        self.miner_update();
+        self.storage_update();
+        self.item_processor_update();
+        self.ejector_update();
+    }
+
+    /// `GameTime.performTicks(deltaMs, updateLogic)`: adds a frame of
+    /// `delta_ms` milliseconds to the time budget and runs every whole tick
+    /// that fits. Returns the number of ticks run.
+    pub fn advance(&mut self, delta_ms: f64) -> u64 {
+        self.time
+            .add_delta_to_budget(delta_ms, false, &self.tickrate);
+        let mut ticks = 0;
+        while self.time.take_tick(&self.tickrate) {
+            ticks += 1;
+            self.update_logic();
+            self.time.advance_clock(&self.tickrate);
+        }
+        ticks
+    }
+
+    /// One frame of exactly one tick's length (`advance(deltaMs)`): runs one
+    /// tick unless frames of other lengths left time in the budget.
+    pub fn tick(&mut self) -> u64 {
+        self.advance(self.tickrate.delta_ms)
     }
 }

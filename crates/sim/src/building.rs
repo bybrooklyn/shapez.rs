@@ -1,19 +1,20 @@
 //! Buildings: meta buildings, building codes and entity construction.
 //!
 //! Ports `meta_building.js` (the logic parts), `building_codes.js`,
-//! `meta_building_registry.js` (variant registration) and, so far, the
-//! buildings needed through conveyor belts: `buildings/belt.js` and
-//! `buildings/storage.js` (used as an item sink; its own output system is
-//! not ported yet).
+//! `meta_building_registry.js` (variant registration) and the buildings
+//! ported so far: belt, storage, miner, cutter, rotator, stacker, mixer,
+//! painter and underground belt (`buildings/*.js`).
 //!
 //! Building codes are upstream's `internalId`s, which are what savegames
 //! store in `StaticMapEntity.code`; they must never change.
 
 use crate::entity::{
-    AcceptorSlot, BeltComponent, Entity, EntityId, EntityManager, ItemAcceptor, ItemEjector,
-    SlotPos, StaticMapEntity, Storage,
+    AcceptorSlot, BeltComponent, Entity, EntityId, EntityManager, ItemAcceptor, ItemEjector, Miner,
+    SlotPos, StaticMapEntity, Storage, UndergroundBelt, UndergroundMode,
 };
 use crate::geometry::{Direction, Rotation, TileVec};
+use crate::item::ItemType;
+use crate::item_processor::{ItemProcessor, ProcessingRequirement, ProcessorType};
 use crate::map::{BaseMap, Layer};
 
 /// `StaticMapEntity.code`.
@@ -24,13 +25,48 @@ pub struct BuildingCode(pub u32);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Variant {
     Default,
+    /// Miner.
+    Chainable,
+    /// Cutter, painter.
+    Quad,
+    /// Rotator.
+    Ccw,
+    /// Rotator.
+    Rotate180,
+    /// Painter.
+    Mirrored,
+    /// Painter.
+    Double,
+    /// Underground belt.
+    Tier2,
 }
 
 impl Variant {
     pub fn name(self) -> &'static str {
         match self {
             Variant::Default => "default",
+            Variant::Chainable => "chainable",
+            Variant::Quad => "quad",
+            Variant::Ccw => "ccw",
+            Variant::Rotate180 => "rotate180",
+            Variant::Mirrored => "mirrored",
+            Variant::Double => "double",
+            Variant::Tier2 => "tier2",
         }
+    }
+
+    pub fn from_name(name: &str) -> Option<Variant> {
+        Some(match name {
+            "default" => Variant::Default,
+            "chainable" => Variant::Chainable,
+            "quad" => Variant::Quad,
+            "ccw" => Variant::Ccw,
+            "rotate180" => Variant::Rotate180,
+            "mirrored" => Variant::Mirrored,
+            "double" => Variant::Double,
+            "tier2" => Variant::Tier2,
+            _ => return None,
+        })
     }
 }
 
@@ -39,6 +75,13 @@ impl Variant {
 pub enum MetaBuilding {
     Belt,
     Storage,
+    Miner,
+    Cutter,
+    Rotator,
+    Stacker,
+    Mixer,
+    Painter,
+    UndergroundBelt,
 }
 
 /// `gBuildingVariants[code]`.
@@ -56,7 +99,24 @@ const REGISTRY: &[(u32, MetaBuilding, Variant, u8)] = &[
     (1, MetaBuilding::Belt, Variant::Default, 0),
     (2, MetaBuilding::Belt, Variant::Default, 1),
     (3, MetaBuilding::Belt, Variant::Default, 2),
+    (7, MetaBuilding::Miner, Variant::Default, 0),
+    (8, MetaBuilding::Miner, Variant::Chainable, 0),
+    (9, MetaBuilding::Cutter, Variant::Default, 0),
+    (10, MetaBuilding::Cutter, Variant::Quad, 0),
+    (11, MetaBuilding::Rotator, Variant::Default, 0),
+    (12, MetaBuilding::Rotator, Variant::Ccw, 0),
+    (13, MetaBuilding::Rotator, Variant::Rotate180, 0),
+    (14, MetaBuilding::Stacker, Variant::Default, 0),
+    (15, MetaBuilding::Mixer, Variant::Default, 0),
+    (16, MetaBuilding::Painter, Variant::Default, 0),
+    (17, MetaBuilding::Painter, Variant::Mirrored, 0),
+    (18, MetaBuilding::Painter, Variant::Double, 0),
+    (19, MetaBuilding::Painter, Variant::Quad, 0),
     (21, MetaBuilding::Storage, Variant::Default, 0),
+    (22, MetaBuilding::UndergroundBelt, Variant::Default, 0),
+    (23, MetaBuilding::UndergroundBelt, Variant::Default, 1),
+    (24, MetaBuilding::UndergroundBelt, Variant::Tier2, 0),
+    (25, MetaBuilding::UndergroundBelt, Variant::Tier2, 1),
 ];
 
 /// `getBuildingDataFromCode(code)`. Panics on unknown codes (upstream asserts).
@@ -96,6 +156,10 @@ pub fn code_from_building_data(
 pub const BELT_VARIANT_TO_DIRECTION: [Direction; 3] =
     [Direction::Top, Direction::Left, Direction::Right];
 
+/// `arrayUndergroundRotationVariantToMode`.
+pub const UNDERGROUND_ROTATION_VARIANT_TO_MODE: [UndergroundMode; 2] =
+    [UndergroundMode::Sender, UndergroundMode::Receiver];
+
 /// Storage capacity (`storageSize` in buildings/storage.js).
 pub const STORAGE_SIZE: f64 = 5000.0;
 
@@ -105,14 +169,49 @@ impl MetaBuilding {
         match self {
             MetaBuilding::Belt => "belt",
             MetaBuilding::Storage => "storage",
+            MetaBuilding::Miner => "miner",
+            MetaBuilding::Cutter => "cutter",
+            MetaBuilding::Rotator => "rotator",
+            MetaBuilding::Stacker => "stacker",
+            MetaBuilding::Mixer => "mixer",
+            MetaBuilding::Painter => "painter",
+            MetaBuilding::UndergroundBelt => "underground_belt",
         }
     }
 
+    /// The building by its `getId()`.
+    pub fn from_id(id: &str) -> Option<MetaBuilding> {
+        Some(match id {
+            "belt" => MetaBuilding::Belt,
+            "storage" => MetaBuilding::Storage,
+            "miner" => MetaBuilding::Miner,
+            "cutter" => MetaBuilding::Cutter,
+            "rotator" => MetaBuilding::Rotator,
+            "stacker" => MetaBuilding::Stacker,
+            "mixer" => MetaBuilding::Mixer,
+            "painter" => MetaBuilding::Painter,
+            "underground_belt" => MetaBuilding::UndergroundBelt,
+            _ => return None,
+        })
+    }
+
     /// `getDimensions(variant)`.
-    pub fn dimensions(self, _variant: Variant) -> TileVec {
-        match self {
-            MetaBuilding::Belt => TileVec::new(1, 1),
-            MetaBuilding::Storage => TileVec::new(2, 2),
+    pub fn dimensions(self, variant: Variant) -> TileVec {
+        match (self, variant) {
+            (MetaBuilding::Storage, _) | (MetaBuilding::Painter, Variant::Double) => {
+                TileVec::new(2, 2)
+            }
+            (MetaBuilding::Cutter, Variant::Quad) | (MetaBuilding::Painter, Variant::Quad) => {
+                TileVec::new(4, 1)
+            }
+            (MetaBuilding::Cutter, _)
+            | (MetaBuilding::Stacker, _)
+            | (MetaBuilding::Mixer, _)
+            | (MetaBuilding::Painter, _) => TileVec::new(2, 1),
+            (MetaBuilding::Belt, _)
+            | (MetaBuilding::Miner, _)
+            | (MetaBuilding::Rotator, _)
+            | (MetaBuilding::UndergroundBelt, _) => TileVec::new(1, 1),
         }
     }
 
@@ -159,6 +258,9 @@ impl MetaBuilding {
             item_acceptor: None,
             item_ejector: None,
             storage: None,
+            underground_belt: None,
+            miner: None,
+            item_processor: None,
         };
         self.setup_entity_components(&mut entity);
         self.update_variants(&mut entity, rotation_variant, variant);
@@ -167,6 +269,17 @@ impl MetaBuilding {
 
     /// `setupEntityComponents(entity)`.
     fn setup_entity_components(self, entity: &mut Entity) {
+        let top = |x: i32| SlotPos {
+            pos: TileVec::new(x, 0),
+            direction: Direction::Top,
+        };
+        let input = |x: i32, y: i32, direction: Direction, filter: Option<ItemType>| AcceptorSlot {
+            pos: TileVec::new(x, y),
+            direction,
+            filter,
+        };
+        let shape = Some(ItemType::Shape);
+        let color = Some(ItemType::Color);
         match self {
             MetaBuilding::Belt => {
                 entity.belt = Some(BeltComponent {
@@ -175,44 +288,213 @@ impl MetaBuilding {
                 });
             }
             MetaBuilding::Storage => {
-                entity.item_ejector = Some(ItemEjector {
-                    slots: vec![
-                        SlotPos {
-                            pos: TileVec::new(0, 0),
-                            direction: Direction::Top,
-                        },
-                        SlotPos {
-                            pos: TileVec::new(1, 0),
-                            direction: Direction::Top,
-                        },
-                    ],
-                });
+                entity.item_ejector = Some(ItemEjector::new(&[top(0), top(1)]));
                 entity.item_acceptor = Some(ItemAcceptor {
                     slots: vec![
-                        AcceptorSlot {
-                            pos: TileVec::new(0, 1),
-                            direction: Direction::Bottom,
-                            filter: None,
-                        },
-                        AcceptorSlot {
-                            pos: TileVec::new(1, 1),
-                            direction: Direction::Bottom,
-                            filter: None,
-                        },
+                        input(0, 1, Direction::Bottom, None),
+                        input(1, 1, Direction::Bottom, None),
                     ],
                 });
                 entity.storage = Some(Storage::new(STORAGE_SIZE));
                 // Upstream also adds WiredPins (two logical ejectors); wires are
                 // not ported yet.
             }
+            MetaBuilding::Miner => {
+                entity.miner = Some(Miner::new(false));
+                entity.item_ejector = Some(ItemEjector::new(&[top(0)]));
+            }
+            MetaBuilding::Cutter => {
+                entity.item_processor = Some(ItemProcessor::new(ProcessorType::Cutter, None, 1));
+                entity.item_ejector = Some(ItemEjector::new(&[]));
+                entity.item_acceptor = Some(ItemAcceptor {
+                    slots: vec![input(0, 0, Direction::Bottom, shape)],
+                });
+            }
+            MetaBuilding::Rotator => {
+                entity.item_processor = Some(ItemProcessor::new(ProcessorType::Rotator, None, 1));
+                entity.item_ejector = Some(ItemEjector::new(&[top(0)]));
+                entity.item_acceptor = Some(ItemAcceptor {
+                    slots: vec![input(0, 0, Direction::Bottom, shape)],
+                });
+            }
+            MetaBuilding::Stacker | MetaBuilding::Mixer => {
+                let (processor_type, filter) = if self == MetaBuilding::Stacker {
+                    (ProcessorType::Stacker, shape)
+                } else {
+                    (ProcessorType::Mixer, color)
+                };
+                entity.item_processor = Some(ItemProcessor::new(processor_type, None, 2));
+                entity.item_ejector = Some(ItemEjector::new(&[top(0)]));
+                entity.item_acceptor = Some(ItemAcceptor {
+                    slots: vec![
+                        input(0, 0, Direction::Bottom, filter),
+                        input(1, 0, Direction::Bottom, filter),
+                    ],
+                });
+            }
+            MetaBuilding::Painter => {
+                // `new ItemProcessorComponent({})`: updateVariants sets it up.
+                entity.item_processor = Some(ItemProcessor::new(ProcessorType::Balancer, None, 1));
+                entity.item_ejector = Some(ItemEjector::new(&[SlotPos {
+                    pos: TileVec::new(1, 0),
+                    direction: Direction::Right,
+                }]));
+                entity.item_acceptor = Some(ItemAcceptor {
+                    slots: vec![
+                        input(0, 0, Direction::Left, shape),
+                        input(1, 0, Direction::Top, color),
+                    ],
+                });
+            }
+            MetaBuilding::UndergroundBelt => {
+                entity.item_ejector = Some(ItemEjector::new(&[]));
+                entity.underground_belt = Some(UndergroundBelt::new());
+                entity.item_acceptor = Some(ItemAcceptor { slots: vec![] });
+            }
         }
     }
 
     /// `updateVariants(entity, rotationVariant, variant)`.
-    pub fn update_variants(self, entity: &mut Entity, rotation_variant: u8, _variant: Variant) {
-        if self == MetaBuilding::Belt {
-            if let Some(belt) = entity.belt.as_mut() {
-                belt.direction = BELT_VARIANT_TO_DIRECTION[rotation_variant as usize];
+    pub fn update_variants(self, entity: &mut Entity, rotation_variant: u8, variant: Variant) {
+        let top = |x: i32| SlotPos {
+            pos: TileVec::new(x, 0),
+            direction: Direction::Top,
+        };
+        let input = |x: i32, y: i32, direction: Direction, filter: Option<ItemType>| AcceptorSlot {
+            pos: TileVec::new(x, y),
+            direction,
+            filter,
+        };
+        let shape = Some(ItemType::Shape);
+        let color = Some(ItemType::Color);
+        match self {
+            MetaBuilding::Belt => {
+                if let Some(belt) = entity.belt.as_mut() {
+                    belt.direction = BELT_VARIANT_TO_DIRECTION[rotation_variant as usize];
+                }
+            }
+            MetaBuilding::Storage | MetaBuilding::Stacker | MetaBuilding::Mixer => {}
+            MetaBuilding::Miner => {
+                entity.miner.as_mut().expect("miner component").chainable =
+                    variant == Variant::Chainable;
+            }
+            MetaBuilding::Cutter => {
+                let (slots, t): (Vec<SlotPos>, _) = match variant {
+                    Variant::Default => (vec![top(0), top(1)], ProcessorType::Cutter),
+                    Variant::Quad => ((0..4).map(top).collect(), ProcessorType::CutterQuad),
+                    _ => panic!("Unknown painter variant: {}", variant.name()),
+                };
+                entity
+                    .item_ejector
+                    .as_mut()
+                    .expect("ejector")
+                    .set_slots(&slots);
+                entity
+                    .item_processor
+                    .as_mut()
+                    .expect("processor")
+                    .processor_type = t;
+            }
+            MetaBuilding::Rotator => {
+                entity
+                    .item_processor
+                    .as_mut()
+                    .expect("processor")
+                    .processor_type = match variant {
+                    Variant::Default => ProcessorType::Rotator,
+                    Variant::Ccw => ProcessorType::RotatorCcw,
+                    Variant::Rotate180 => ProcessorType::Rotator180,
+                    _ => panic!("Unknown rotator variant: {}", variant.name()),
+                };
+            }
+            MetaBuilding::Painter => {
+                let right_out = SlotPos {
+                    pos: TileVec::new(1, 0),
+                    direction: Direction::Right,
+                };
+                let (acceptors, ejectors, t, requirement, inputs) = match variant {
+                    Variant::Default | Variant::Mirrored => (
+                        vec![
+                            input(0, 0, Direction::Left, shape),
+                            input(
+                                1,
+                                0,
+                                if variant == Variant::Default {
+                                    Direction::Top
+                                } else {
+                                    Direction::Bottom
+                                },
+                                color,
+                            ),
+                        ],
+                        vec![right_out],
+                        ProcessorType::Painter,
+                        None,
+                        2,
+                    ),
+                    Variant::Double => (
+                        vec![
+                            input(0, 0, Direction::Left, shape),
+                            input(0, 1, Direction::Left, shape),
+                            input(1, 0, Direction::Top, color),
+                        ],
+                        vec![right_out],
+                        ProcessorType::PainterDouble,
+                        None,
+                        3,
+                    ),
+                    Variant::Quad => (
+                        vec![
+                            input(0, 0, Direction::Left, shape),
+                            input(0, 0, Direction::Bottom, color),
+                            input(1, 0, Direction::Bottom, color),
+                            input(2, 0, Direction::Bottom, color),
+                            input(3, 0, Direction::Bottom, color),
+                        ],
+                        vec![top(0)],
+                        ProcessorType::PainterQuad,
+                        Some(ProcessingRequirement::PainterQuad),
+                        5,
+                    ),
+                    _ => panic!("Unknown painter variant: {}", variant.name()),
+                };
+                // (Upstream adds four WiredPins for the quad painter and
+                // removes them otherwise; wires are not ported.)
+                entity.item_acceptor.as_mut().expect("acceptor").slots = acceptors;
+                entity
+                    .item_ejector
+                    .as_mut()
+                    .expect("ejector")
+                    .set_slots(&ejectors);
+                let p = entity.item_processor.as_mut().expect("processor");
+                p.processor_type = t;
+                p.processing_requirement = requirement;
+                p.inputs_per_charge = inputs;
+            }
+            MetaBuilding::UndergroundBelt => {
+                let ub = entity.underground_belt.as_mut().expect("underground belt");
+                ub.tier = if variant == Variant::Tier2 { 1 } else { 0 };
+                let mode = UNDERGROUND_ROTATION_VARIANT_TO_MODE[rotation_variant as usize];
+                ub.mode = mode;
+                match mode {
+                    UndergroundMode::Sender => {
+                        entity
+                            .item_ejector
+                            .as_mut()
+                            .expect("ejector")
+                            .set_slots(&[]);
+                        entity.item_acceptor.as_mut().expect("acceptor").slots =
+                            vec![input(0, 0, Direction::Bottom, None)];
+                    }
+                    UndergroundMode::Receiver => {
+                        entity.item_acceptor.as_mut().expect("acceptor").slots = vec![];
+                        entity
+                            .item_ejector
+                            .as_mut()
+                            .expect("ejector")
+                            .set_slots(&[top(0)]);
+                    }
+                }
             }
         }
     }
@@ -224,10 +506,13 @@ impl MetaBuilding {
         entities: &EntityManager,
         tile: TileVec,
         rotation: Rotation,
-        _variant: Variant,
+        variant: Variant,
     ) -> (Rotation, u8) {
         match self {
             MetaBuilding::Belt => belt_optimal_direction(map, entities, tile, rotation),
+            MetaBuilding::UndergroundBelt => crate::underground::underground_optimal_direction(
+                map, entities, tile, rotation, variant,
+            ),
             _ => {
                 if !self.is_rotateable() {
                     (Rotation::R0, 0)
@@ -323,7 +608,7 @@ pub fn ejectors_and_acceptors_at_tile(
             let mut ejector_slots: Vec<SlotPos> = entity
                 .item_ejector
                 .as_ref()
-                .map(|e| e.slots.clone())
+                .map(|e| e.layout())
                 .unwrap_or_default();
             let mut acceptor_slots: Vec<SlotPos> = entity
                 .item_acceptor

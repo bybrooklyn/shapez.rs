@@ -19,8 +19,8 @@
 //!   reproduced by operating on the path being updated in place.
 //! - `worldBounds` (draw culling) and the item drawing caches are render state
 //!   and live outside the simulation.
-//! - Pass-over targets other than storage (item processors, underground belts,
-//!   filters) arrive with those buildings.
+//! - Pass-over targets: item processors, underground belts and storage.
+//!   Filters arrive with the filter building.
 
 use crate::building::{BELT_VARIANT_TO_DIRECTION, MetaBuilding, Variant, code_from_building_data};
 use crate::entity::{Entity, EntityId, EntityManager, PathId};
@@ -32,8 +32,7 @@ use crate::world::World;
 /// `globalConfig.itemSpacingOnBelts`.
 pub const ITEM_SPACING_ON_BELTS: f64 = 0.63;
 
-/// `globalConfig.beltSpeedItemsPerSecond`.
-pub const BELT_SPEED_ITEMS_PER_SECOND: f64 = 2.0;
+pub use crate::hub_goals::BELT_SPEED_ITEMS_PER_SECOND;
 
 /// What a path hands its last item to (`boundAcceptor`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,8 +41,9 @@ pub enum BoundAcceptor {
     None,
     /// Another belt (possibly of this very path, for loops).
     Belt { target: EntityId },
-    /// A storage's item acceptor slot.
-    Storage {
+    /// A building's item acceptor slot (item processor, underground belt or
+    /// storage), passed over with `World::pass_over_to_building`.
+    Building {
         target: EntityId,
         slot_index: usize,
         filter: Option<ItemType>,
@@ -55,7 +55,7 @@ impl BoundAcceptor {
     pub fn target(&self) -> Option<EntityId> {
         match *self {
             BoundAcceptor::None => None,
-            BoundAcceptor::Belt { target } | BoundAcceptor::Storage { target, .. } => Some(target),
+            BoundAcceptor::Belt { target } | BoundAcceptor::Building { target, .. } => Some(target),
         }
     }
 }
@@ -126,9 +126,11 @@ fn compute_accepting_entity_and_slot(
     };
 
     // computePassOverFunctionWithoutBelts: ItemProcessor, UndergroundBelt,
-    // Storage, Filter (in that order). Only storage exists so far.
-    if target.storage.is_some() {
-        return BoundAcceptor::Storage {
+    // Storage, Filter (in that order; filters are not ported yet). The
+    // components can't change without this binding being recomputed, so
+    // the dispatch happens at call time.
+    if World::has_pass_over(target) {
+        return BoundAcceptor::Building {
             target: target_id,
             slot_index,
             filter: acceptor.slots[slot_index].filter,
@@ -505,7 +507,7 @@ impl World {
     /// `beltBaseSpeed * deltaSeconds * itemSpacingOnBelts`: how far (in
     /// tiles) belt items travel per tick.
     pub fn belt_progress_per_tick(&self) -> f64 {
-        self.belt_base_speed * self.delta_seconds * ITEM_SPACING_ON_BELTS
+        self.improvements.belt_base_speed() * self.tickrate.delta_seconds * ITEM_SPACING_ON_BELTS
     }
 
     /// `new BeltPath(root, entities)`: builds the path, assigns it to its
@@ -780,6 +782,8 @@ impl World {
                             self.belts.put(original_path, p);
                         }
                         self.belt_add_entity_to_paths(target);
+                        // "Make sure the chunks know about the update".
+                        self.on_entity_changed(target);
                     }
                     if let Some(p) = self.entities.belt(target).assigned_path {
                         if !changed_paths.contains(&p) {
@@ -880,25 +884,18 @@ impl World {
                         .try_accept_item(item, belt_progress_per_tick)
                 }
             }
-            BoundAcceptor::Storage { target, filter, .. } => {
+            BoundAcceptor::Building {
+                target,
+                slot_index,
+                filter,
+            } => {
                 if let Some(f) = filter {
                     if item.item_type() != f {
                         return false;
                     }
                 }
-                let Some(storage) = self
-                    .entities
-                    .get_mut(target)
-                    .and_then(|e| e.storage.as_mut())
-                else {
-                    return false;
-                };
-                if storage.can_accept_item(&item) {
-                    storage.take_item(item);
-                    // (Upstream then starts the acceptor's consumption animation.)
-                    return true;
-                }
-                false
+                // (Upstream then starts the acceptor's consumption animation.)
+                self.pass_over_to_building(target, slot_index, item)
             }
         }
     }

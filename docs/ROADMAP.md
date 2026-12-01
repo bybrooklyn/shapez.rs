@@ -72,7 +72,7 @@ Last updated: 2026-12-01.
   - `belt.rs`: faithful `belt_path.js` + `systems/belt.js` reference port —
     path create/extend/split/merge/delete, item spacing, compression counter,
     bound acceptors (belt + storage), per-tick update incl. self-loops.
-  - **Verification:** `differential_belts` replays **50 scenarios / 5,318
+  - **Verification:** `differential_world` replays **50 scenarios / 5,318
     ops** (2,005 placements, 536 removals, 1,493 inserts, 32,399 ticks)
     recorded from the **real upstream modules** running under Node, and
     compares every path (items, positions, spacing, length, compression,
@@ -80,38 +80,71 @@ Last updated: 2026-12-01.
     probes and 601 chunks' contents. Floats compared exactly. All green;
     a 0.0001 change to the curved-belt length makes it fail.
 
-### Next (Phase 1 continued)
+### Done — Phase 1b (tick loop, ejectors, machines)
 
-1. **Deterministic fixed-timestep loop** — derive tick rate + system ordering
-   from `core.js`/`game_system_manager.js`/`dynamic_tickrate.js`; replace the
-   oracle's faked `dynamicTickrate`/`hubGoals` with real ones.
-2. **Item ejector/acceptor systems** — `systems/item_ejector.js`,
-   `item_acceptor.js` (belts currently hand items straight to acceptors, as
-   upstream does; other buildings need the ejector path).
-3. **Basic machine processing** — `item_processor.js` timings for
-   cutter/rotator/stacker/painter/mixer using the shape ops already ported.
-   Extend the world oracle with each building's meta + system.
-4. **Storage output + trash, miners, balancers, underground belts** —
-   each with a world-oracle scenario set.
-5. **Belt hot-path optimization** — only after the above, measured against the
-   reference port (SPEC §12), keeping `differential_belts` green.
+  - `time.rs`: `GameTime` + `DynamicTickrate` (`time.js`, `dynamic_tickrate.js`,
+    `core.js`): logic budget, clamp to `deltaMs * max(3, 3*rate/60)`, fixed
+    `deltaSeconds` steps. Upstream never changes the rate at runtime (that code
+    is commented out), so neither do we. `World::advance(delta_ms)` runs as
+    many ticks as upstream would for a frame of that length.
+  - `world.rs::update_logic`: systems run in upstream's order (belt,
+    undergroundBelt, miner, storage, itemProcessor, itemEjector — the ported
+    subset of `game_system_manager.js`). Entity signals (added / destroyed /
+    changed / manually placed) feed the ejector and tunnel stale areas, the
+    miner chain recompute flag and tunnel smart placement.
+  - `hub_goals.rs`: base speeds for belts, tunnels, miners and each processor
+    type, with upgrade multipliers (`Improvements`). Belt speed is no longer
+    faked anywhere.
+  - `ejector.rs` (`systems/item_ejector.js`): slot caches, stale-area
+    recompute, eject progress, hand-over to belts and to buildings
+    (`tryPassOverItem`: processors, tunnels, storage).
+  - `underground.rs` (`systems/underground_belt.js`): tier 1/2 senders and
+    receivers, linking, tunnel travel time, backpressure, smart placement.
+  - `miner.rs` (`systems/miner.js`, `systems/storage.js`): mining timing,
+    chained miners and their overflow buffer, storage output.
+  - `item_processor.rs` (`systems/item_processor.js`): cutter, quad cutter,
+    rotators (CW/CCW/180), stacker, mixer, painters (single/double/quad),
+    charges, bonus time, queued ejects.
+  - Belts hand items into building acceptors (`BoundAcceptor::Building`),
+    honouring the acceptor's filter first, like upstream.
+  - **Verification:** `differential_world` replays the belt fixture (50
+    scenarios / 5,318 ops) and the machine fixture (**57 scenarios / 10,181
+    ops / 77,246 ticks**), both recorded from the real upstream game loop and
+    all upstream systems running under Node. Every entity, path, ejector slot,
+    tunnel buffer, miner chain buffer, processor charge and storage is compared
+    after every op; all green. Mutation checks (e.g. painter speed, tunnel
+    travel time, chain buffer size, ejector 0.63 factor, budget clamp, bonus
+    time) each make it fail.
+
+### Next
+
+1. **Balancer, filter, trash and hub/goals** pass-over and systems, each with
+   a world-oracle scenario set.
+2. **Wires** (`WiredPins`, wire networks) — needed for the quad painter's
+   wire-gated inputs and for filters/readers.
+3. **Save round-trip** (v1010) — start early (SPEC §19).
+4. **Belt hot-path optimization** — only after the above, measured against the
+   reference port (SPEC §12), keeping `differential_world` green.
 
 ### Known open questions / to investigate
 
-- Belt port caveats: belt pass-over into processors / underground / filters
-  (`tryPassOverItem`) is not ported yet; `WiredPins` and `prePlacementCheck`
-  hooks are not ported; render-only map parts (`MapChunkAggregate`, patch
-  draw lists, `worldBounds`) are omitted.
-- The world oracle fakes `hubGoals` (belt speed), `dynamicTickrate`
-  (deltaSeconds) and runs only the belt system; upstream's
-  `debug_checkIntegrity` is run after each op for info (0 reports) rather than
-  live, because it trips on transient mid-operation states.
+- Not yet ported or verified: pass-over into filters, balancers, trash and
+  the hub; `WiredPins` (the quad painter behaves as if no wire is connected)
+  and `prePlacementCheck`; acceptor animations and `lastItem` (render-only);
+  puzzle mode (fixed 300 Hz, `throughputDoesNotMatter`); the HUD pause path;
+  the `itemProduced` statistics signal; render-only map parts
+  (`MapChunkAggregate`, patch draw lists, `worldBounds`).
+- The world oracle now runs the real `GameTime`, `DynamicTickrate` and every
+  upstream game system. What is still stubbed: `GameRoot` is a plain object,
+  `core.js`'s `updateLogic` is reproduced (same order, same calls), the
+  `HubGoals` constructor is bypassed (upgrade levels set directly), and
+  settings use their defaults. Upstream's `debug_checkIntegrity` runs after
+  each op (0 reports, asserted by the test) rather than live, because it trips
+  on transient mid-operation states.
 - The worldgen oracle (`gen_worldgen_fixture.mjs`) is hand-transcribed, unlike
   the world oracle which loads real upstream modules — consider moving it onto
   `world_harness.mjs`.
 
-- Exact simulation tick rate and system execution order (read `core.js`,
-  `dynamic_tickrate.js`, `game_system_manager.js`).
 - Packed/interned shape id for belt hot path (deferred to a perf pass; current
   `Shape` is already `Copy` + allocation-free, which satisfies the belt
   requirement for now).

@@ -1,0 +1,349 @@
+//! Item processors: upstream `components/item_processor.js` and
+//! `systems/item_processor.js`, for the processor types whose buildings are
+//! ported (cutter, quad cutter, the three rotators, stacker, mixer and the
+//! painters). The balancer, trash, hub, reader and goal handlers arrive with
+//! their buildings.
+//!
+//! How a processor works, per upstream: items are taken into numbered input
+//! slots (one item per acceptor slot). Once enough have arrived
+//! (`inputsPerCharge`) a *charge* starts: the handler computes the outputs
+//! immediately and the charge then waits `1 / speed` seconds. At most two
+//! charges are in flight. When the first one has run out of time and nothing
+//! is still waiting to be ejected, its outputs are queued for ejection, and
+//! every tick the queue is offered to the ejector slots. Time a charge
+//! overshoots (because ticks are discrete) is kept as `bonusTime` and taken
+//! off the next charge, so throughput doesn't depend on the tick rate.
+
+use crate::color::Color;
+use crate::entity::EntityId;
+use crate::item::Item;
+use crate::world::World;
+
+/// `MAX_QUEUED_CHARGES`.
+pub const MAX_QUEUED_CHARGES: usize = 2;
+
+/// `enumItemProcessorTypes` (the ported subset; the names are upstream's).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ProcessorType {
+    Balancer,
+    Cutter,
+    CutterQuad,
+    Rotator,
+    RotatorCcw,
+    Rotator180,
+    Stacker,
+    Mixer,
+    Painter,
+    PainterDouble,
+    PainterQuad,
+}
+
+impl ProcessorType {
+    pub fn name(self) -> &'static str {
+        match self {
+            ProcessorType::Balancer => "balancer",
+            ProcessorType::Cutter => "cutter",
+            ProcessorType::CutterQuad => "cutterQuad",
+            ProcessorType::Rotator => "rotator",
+            ProcessorType::RotatorCcw => "rotatorCCW",
+            ProcessorType::Rotator180 => "rotator180",
+            ProcessorType::Stacker => "stacker",
+            ProcessorType::Mixer => "mixer",
+            ProcessorType::Painter => "painter",
+            ProcessorType::PainterDouble => "painterDouble",
+            ProcessorType::PainterQuad => "painterQuad",
+        }
+    }
+}
+
+/// `enumItemProcessorRequirements`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ProcessingRequirement {
+    /// The quad painter only paints the quadrants whose wire input is on.
+    PainterQuad,
+}
+
+impl ProcessingRequirement {
+    pub fn name(self) -> &'static str {
+        match self {
+            ProcessingRequirement::PainterQuad => "painterQuad",
+        }
+    }
+}
+
+/// An output item of a charge (`ProducedItem`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct OutItem {
+    pub item: Item,
+    /// Must go to exactly this ejector slot.
+    pub required_slot: Option<usize>,
+    /// Should go to this slot, or else to the first free one.
+    pub preferred_slot: Option<usize>,
+    /// Not counted in production statistics.
+    pub do_not_track: bool,
+}
+
+impl OutItem {
+    fn plain(item: Item) -> OutItem {
+        OutItem {
+            item,
+            required_slot: None,
+            preferred_slot: None,
+            do_not_track: false,
+        }
+    }
+}
+
+/// An ongoing charge.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Charge {
+    pub items: Vec<OutItem>,
+    pub remaining_time: f64,
+}
+
+/// `ItemProcessorComponent`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ItemProcessor {
+    pub processor_type: ProcessorType,
+    pub processing_requirement: Option<ProcessingRequirement>,
+    pub inputs_per_charge: usize,
+    /// `nextOutputSlot` (used by the balancer; saved in savegames).
+    pub next_output_slot: u64,
+    /// `inputSlots`: a JS `Map<slotIndex, item>`, kept in insertion order.
+    pub input_slots: Vec<(usize, Item)>,
+    pub input_count: usize,
+    pub ongoing_charges: Vec<Charge>,
+    pub bonus_time: f64,
+    pub queued_ejects: Vec<OutItem>,
+}
+
+impl ItemProcessor {
+    /// `new ItemProcessorComponent({ processorType, processingRequirement, inputsPerCharge })`.
+    pub fn new(
+        processor_type: ProcessorType,
+        processing_requirement: Option<ProcessingRequirement>,
+        inputs_per_charge: usize,
+    ) -> ItemProcessor {
+        ItemProcessor {
+            processor_type,
+            processing_requirement,
+            inputs_per_charge,
+            next_output_slot: 0,
+            input_slots: Vec::new(),
+            input_count: 0,
+            ongoing_charges: Vec::new(),
+            bonus_time: 0.0,
+            queued_ejects: Vec::new(),
+        }
+    }
+
+    /// `inputSlots.get(slot)`.
+    pub fn input(&self, slot: usize) -> Option<Item> {
+        self.input_slots
+            .iter()
+            .find(|(s, _)| *s == slot)
+            .map(|(_, i)| *i)
+    }
+
+    /// `tryTakeItem(item, sourceSlot)` (hub, trash and goal take any number
+    /// of items; they are not ported yet).
+    pub fn try_take_item(&mut self, item: Item, source_slot: usize) -> bool {
+        if self.input(source_slot).is_some() {
+            return false;
+        }
+        self.input_slots.push((source_slot, item));
+        self.input_count += 1;
+        true
+    }
+
+    /// `ItemProcessorSystem.checkRequirements(entity, item, slotIndex)`.
+    ///
+    /// The quad painter accepts a color in slot `n` only while wire input
+    /// `n - 1` carries a truthy value. Wires are not ported, so no input is
+    /// ever on, exactly as upstream with no wires connected.
+    pub fn check_requirements(&self, _item: &Item, slot_index: usize) -> bool {
+        match self.processing_requirement {
+            Some(ProcessingRequirement::PainterQuad) => slot_index == 0,
+            None => true,
+        }
+    }
+
+    /// `ItemProcessorSystem.canProcess(entity)`.
+    pub fn can_process(&self) -> bool {
+        match self.processing_requirement {
+            None => self.input_count >= self.inputs_per_charge,
+            // Needs at least one enabled wire input; with no wires none is.
+            Some(ProcessingRequirement::PainterQuad) => false,
+        }
+    }
+
+    /// The type's handler (`process_CUTTER` and friends): computes the
+    /// outputs of a charge from the input slots.
+    fn process(&self) -> Vec<OutItem> {
+        let shape = |slot: usize| match self.input(slot) {
+            Some(Item::Shape(s)) => s,
+            other => panic!(
+                "Input for {} is not a shape: {other:?}",
+                self.processor_type.name()
+            ),
+        };
+        let color = |slot: usize| match self.input(slot) {
+            Some(Item::Color(c)) => c,
+            other => panic!(
+                "Input for {} is not a color: {other:?}",
+                self.processor_type.name()
+            ),
+        };
+        let mut out = Vec::new();
+        match self.processor_type {
+            ProcessorType::Cutter | ProcessorType::CutterQuad => {
+                let input = shape(0);
+                // shapeActionCutHalf returns [right half, left half].
+                let parts: Vec<_> = if self.processor_type == ProcessorType::Cutter {
+                    vec![
+                        input.clone_filtered_by_quadrants(&[2, 3]),
+                        input.clone_filtered_by_quadrants(&[0, 1]),
+                    ]
+                } else {
+                    (0..4)
+                        .map(|q| input.clone_filtered_by_quadrants(&[q]))
+                        .collect()
+                };
+                for (i, part) in parts.into_iter().enumerate() {
+                    if part.is_entirely_empty() {
+                        // (Upstream also clears the slot's render-only lastItem.)
+                        continue;
+                    }
+                    out.push(OutItem {
+                        required_slot: Some(i),
+                        ..OutItem::plain(Item::Shape(part))
+                    });
+                }
+            }
+            ProcessorType::Rotator => {
+                out.push(OutItem::plain(Item::Shape(shape(0).clone_rotate_cw())))
+            }
+            ProcessorType::RotatorCcw => {
+                out.push(OutItem::plain(Item::Shape(shape(0).clone_rotate_ccw())))
+            }
+            ProcessorType::Rotator180 => {
+                out.push(OutItem::plain(Item::Shape(shape(0).clone_rotate_180())))
+            }
+            ProcessorType::Stacker => {
+                let lower = shape(0);
+                let upper = shape(1);
+                out.push(OutItem::plain(Item::Shape(
+                    lower.clone_and_stack_with(&upper),
+                )));
+            }
+            ProcessorType::Mixer => {
+                let (c1, c2) = (color(0), color(1));
+                out.push(OutItem::plain(Item::Color(Color::mix(c1, c2))));
+            }
+            ProcessorType::Painter => {
+                let s = shape(0);
+                let c = color(1);
+                out.push(OutItem::plain(Item::Shape(s.clone_and_paint_with(c))));
+            }
+            ProcessorType::PainterDouble => {
+                let (s1, s2, c) = (shape(0), shape(1), color(2));
+                out.push(OutItem::plain(Item::Shape(s1.clone_and_paint_with(c))));
+                out.push(OutItem::plain(Item::Shape(s2.clone_and_paint_with(c))));
+            }
+            ProcessorType::PainterQuad => {
+                let s = shape(0);
+                let mut colors = [None; 4];
+                for (i, c) in colors.iter_mut().enumerate() {
+                    if let Some(Item::Color(col)) = self.input(i + 1) {
+                        *c = Some(col);
+                    }
+                }
+                out.push(OutItem::plain(Item::Shape(
+                    s.clone_and_paint_with_4(colors),
+                )));
+            }
+            ProcessorType::Balancer => {
+                panic!("balancer processing arrives with the balancer building")
+            }
+        }
+        out
+    }
+}
+
+impl World {
+    /// `ItemProcessorSystem.update()`.
+    pub(crate) fn item_processor_update(&mut self) {
+        let delta_seconds = self.tickrate.delta_seconds;
+        let improvements = self.improvements;
+        let ids: Vec<EntityId> = self
+            .entities
+            .iter()
+            .filter(|e| e.item_processor.is_some())
+            .map(|e| e.uid)
+            .collect();
+        for id in ids {
+            let entity = self.entities.get_mut(id).expect("listed above");
+            let processor = entity.item_processor.as_mut().expect("listed above");
+
+            if let Some(current) = processor.ongoing_charges.first_mut() {
+                if current.remaining_time > 0.0 {
+                    current.remaining_time -= delta_seconds;
+                    if current.remaining_time < 0.0 {
+                        processor.bonus_time += -current.remaining_time;
+                    }
+                }
+                if current.remaining_time <= 0.0 && processor.queued_ejects.is_empty() {
+                    let charge = processor.ongoing_charges.remove(0);
+                    processor.queued_ejects.extend(charge.items);
+                }
+            }
+
+            if processor.ongoing_charges.len() < MAX_QUEUED_CHARGES && processor.can_process() {
+                // startNewCharge
+                let items = processor.process();
+                let base_speed = improvements.processor_base_speed(processor.processor_type);
+                let original_time = 1.0 / base_speed;
+                let bonus_time_to_apply = f64::min(original_time, processor.bonus_time);
+                let time_to_process = original_time - bonus_time_to_apply;
+                processor.bonus_time -= bonus_time_to_apply;
+                processor.ongoing_charges.push(Charge {
+                    items,
+                    remaining_time: time_to_process,
+                });
+                processor.input_slots.clear();
+                processor.input_count = 0;
+            }
+
+            let ejector = entity
+                .item_ejector
+                .as_mut()
+                .expect("To eject items, the building needs to have an ejector");
+            let mut j = 0;
+            while j < processor.queued_ejects.len() {
+                let OutItem {
+                    item,
+                    required_slot,
+                    preferred_slot,
+                    ..
+                } = processor.queued_ejects[j];
+                let slot = if let Some(required) = required_slot {
+                    ejector.can_eject_on_slot(required).then_some(required)
+                } else if let Some(preferred) = preferred_slot {
+                    if ejector.can_eject_on_slot(preferred) {
+                        Some(preferred)
+                    } else {
+                        ejector.first_free_slot()
+                    }
+                } else {
+                    ejector.first_free_slot()
+                };
+                if let Some(slot) = slot {
+                    assert!(ejector.try_eject(slot, item), "Failed to eject");
+                    processor.queued_ejects.remove(j);
+                } else {
+                    j += 1;
+                }
+            }
+        }
+    }
+}
