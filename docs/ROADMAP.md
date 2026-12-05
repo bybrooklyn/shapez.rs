@@ -173,17 +173,31 @@ Last updated: 2026-12-05.
     The msgpack bytes of the 27 final dumps match an independent encoder
     (`gen_msgpack_interop.py`) byte for byte.
 
+- **Savegame files** — `crates/save` (`shapez-save`):
+  - `gzip(msgpack(data))` like upstream's storage (`read_write_proxy.js`,
+    the compression workers): one gzip member, CRC and length checked, a
+    256 MiB guard against decompression bombs.
+  - Savegame files (`{dump, lastUpdate, version, mods}`) and the list
+    (`savegames.bin`, version 1002, migrating 1000/1001), with upstream's
+    version rules (newer refused; older refused, since CE can't upgrade
+    either).
+  - `SaveStore`: a folder laid out like CE's `saves/` (create, save, load,
+    rename, delete, import, keep the 30 newest), every write atomic
+    (temporary file, then rename). shapez.rs keeps its own folder;
+    `upstream_saves_dir()` points at CE's for importing.
+  - **Verification:** files written the way CE writes them (an independent
+    msgpack encoder and the `CompressionStream("gzip")` web API, via
+    `gen_savegame_files.py`) load and play; our files read back through
+    `DecompressionStream("gzip")`, the API CE reads with.
+
 ### Next
 
-1. **Savegame files** — the gzip container, `savegames.bin` index and
-   atomic writes (`crates/save`), checked against upstream's
-   `read_write_proxy.js`.
-2. **Renderer + app** (`crates/render`, `crates/app`): window, camera, map
+1. **Renderer + app** (`crates/render`, `crates/app`): window, camera, map
    and building drawing, input, placement, HUD for goals and upgrades — the
    first playable build.
-3. **Wires** (`WiredPins`, wire networks) — needed for the quad painter's
+2. **Wires** (wire networks) — needed for the quad painter's
    wire-gated inputs and for filters/readers.
-4. **Belt hot-path optimization** — only after the above, measured against the
+3. **Belt hot-path optimization** — only after the above, measured against the
    reference port (SPEC §12), keeping `differential_world` green.
 
 ### Known open questions / to investigate

@@ -1,0 +1,19 @@
+[package]
+name = "shapez-save"
+description = "Savegame files for shapez.rs: upstream's gzip + msgpack container, the savegame list, and atomic writes."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[dependencies]
+shapez-sim = { path = "../sim" }
+miniz_oxide = "0.9.1"
+
+[dev-dependencies]
+serde_json = { version = "1.0.140", features = ["float_roundtrip", "preserve_order"] }

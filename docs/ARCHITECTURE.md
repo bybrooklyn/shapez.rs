@@ -16,8 +16,11 @@ is first-class and is where most differential testing happens.
 - **`crates/sim`** — the simulation core and data model. No GPU/audio/windowing/
   platform dependencies; `unsafe` is forbidden. Contains shapes/colors, RNG,
   world gen, map/chunks, entities, placement, belts, tunnels, miners,
-  processors, the hub, goals, upgrades and statistics today; will grow to
-  wires and the save pipeline. Deterministic and portable (native + WASM).
+  processors, the hub, goals, upgrades, statistics and the savegame dump
+  (`save/`) today; will grow to wires. Deterministic and portable (native +
+  WASM).
+- **`crates/save`** — savegame files: gzip, the savegame list and a savegame
+  folder with atomic writes. Depends on `sim` and `miniz_oxide` only.
 - *(planned)* `crates/render` — wgpu + WESL 2D renderer, consuming read-only
   views of simulation state.
 - *(planned)* `crates/app` — the binary: window (winit), input, audio, and the
@@ -103,10 +106,26 @@ after each; `differential_world` replays them in Rust and compares everything. R
 it is checked out.) Running JS here is a test oracle only — the
 shipped game contains no JavaScript (SPEC §28).
 
-## Save pipeline (planned, SPEC §19)
+## Save pipeline (SPEC §19)
 
 Internal optimized representations stay separate from the external
 upstream-compatible save format. Current save version is **1010**; this CE fork
 has no migration chain (older versions are refused in `savegame.js`), which
 bounds scope — but unknown data is never silently discarded and imported
 originals are never overwritten without intent.
+
+    World ──to_dump──▶ save::Value ──msgpack::encode──▶ bytes ──gzip──▶ savegame-<id>.bin
+    World ◀─from_dump── save::Value ◀─msgpack::decode── bytes ◀─gunzip── (shapez-save)
+
+- `save::Value` is a JavaScript value (an object keeps JavaScript's key
+  order: integer keys first, then insertion order), so a dump and its
+  msgpack bytes come out exactly as upstream's.
+- `World::to_dump` is `SavegameSerializer.generateDumpFromGameRoot`;
+  `World::from_dump` is `SavegameSerializer.deserialize` + `postLoadHook`,
+  stricter than upstream about broken data (see the module docs).
+- What the simulation doesn't use (camera, waypoints, pinned shapes, real
+  time, mod data, upgrade levels from mods) travels in `SaveExtras` and is
+  written back unchanged.
+- `shapez-save` adds the file container and `savegames.bin`. shapez.rs keeps
+  its own folder (`default_saves_dir`), never CE's; games from CE come in by
+  `SaveStore::import`, which copies them.

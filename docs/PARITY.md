@@ -38,7 +38,7 @@ Verification columns: **Behavioral** = differential/property tested vs upstream;
 | Tick loop + system order | `core.js`, `time.js`, `dynamic_tickrate.js`, `game_system_manager.js` | `sim/time.rs`, `sim/world.rs` | ✅ | ✅ | n/a | real upstream loop in the oracle; ticks per frame at 10–240 Hz; HUD pause path not ported |
 | Item ejector | `systems/item_ejector.js` | `sim/ejector.rs` | ✅ | ✅ | n/a | caches, stale areas, progress, pass-over to belts/processors/tunnels/storage |
 | Statistics / production analytics | `game/production_analytics.js` | `sim/analytics.rs` | ✅ | ✅ | ⬜ | every slice of produced/stored/delivered compared per op (hub fixture) |
-| Save load/save (v1010) | `savegame/*`, `core/read_write_proxy.js` | `sim/save/*` | 🟡 | ✅ | n/a | dump + msgpack exact vs upstream's serializer (233 saves, 165 loads, `saves_match_upstream`, msgpack interop); strict loader (`save_loader`); file container not yet |
+| Save load/save (v1010) | `savegame/*`, `core/read_write_proxy.js` | `sim/save/*`, `save/*` | ✅ | ✅ | n/a | dump + msgpack exact vs upstream's serializer (233 saves, 165 loads, `saves_match_upstream`, msgpack interop); strict loader (`save_loader`); gzip files and `savegames.bin` vs CE-style files and the web compression APIs (`shapez-save` tests); older save versions refused like CE |
 | Puzzle DLC | `game/modes/*`, `savegame/puzzle_serializer.js` | — | ⬜ | ⬜ | ⬜ | Phase 5 |
 | Rendering (wgpu/WESL) | `core/*`, `game/hud/*` | — | ⬜ | ⬜ | ⬜ | Phase 2 |
 | UI | `src/js/states/*`, `game/hud/*`, `src/css/*` | — | ⬜ | ⬜ | ⬜ | Phase 2–3 |
