@@ -1,0 +1,172 @@
+//! Draw lists: what a frame draws, as sprite instances in draw order.
+
+use crate::atlas::Region;
+
+/// Which transform an instance uses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u32)]
+pub enum Space {
+    /// World pixels (32 per tile), moved by the camera.
+    World = 0,
+    /// Logical screen pixels, for the HUD.
+    Screen = 1,
+}
+
+/// One sprite: the GPU instance layout of `sprite.wesl`.
+/// Instance flag: sample the atlas with nearest filtering.
+pub const NEAREST: u32 = 2;
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct Instance {
+    pub center: [f32; 2],
+    pub half_size: [f32; 2],
+    pub rotation: [f32; 2],
+    pub uv: [f32; 4],
+    pub color: [f32; 4],
+    /// Bit 0: [`Space`]. Bit 1: [`NEAREST`] sampling.
+    pub flags: u32,
+}
+
+/// A straight (not premultiplied) RGBA color, 0..1.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Rgba(pub [f32; 4]);
+
+impl Rgba {
+    pub const WHITE: Rgba = Rgba([1.0, 1.0, 1.0, 1.0]);
+
+    /// `#rrggbb`.
+    pub const fn hex(rgb: u32) -> Rgba {
+        Rgba([
+            ((rgb >> 16) & 0xff) as f32 / 255.0,
+            ((rgb >> 8) & 0xff) as f32 / 255.0,
+            (rgb & 0xff) as f32 / 255.0,
+            1.0,
+        ])
+    }
+
+    /// `rgba(r, g, b, a)` with 0..255 channels.
+    pub const fn from_rgba(r: u8, g: u8, b: u8, a: f32) -> Rgba {
+        Rgba([r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0, a])
+    }
+
+    pub const fn with_alpha(self, a: f32) -> Rgba {
+        Rgba([self.0[0], self.0[1], self.0[2], self.0[3] * a])
+    }
+
+    /// Premultiplied, for the shader.
+    pub fn premultiplied(self) -> [f32; 4] {
+        let [r, g, b, a] = self.0;
+        [r * a, g * a, b * a, a]
+    }
+}
+
+/// An axis-aligned rectangle.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Rect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+impl Rect {
+    pub const fn new(x: f32, y: f32, w: f32, h: f32) -> Rect {
+        Rect { x, y, w, h }
+    }
+
+    pub fn contains(&self, px: f32, py: f32) -> bool {
+        px >= self.x && py >= self.y && px < self.x + self.w && py < self.y + self.h
+    }
+
+    pub fn center(&self) -> (f32, f32) {
+        (self.x + self.w / 2.0, self.y + self.h / 2.0)
+    }
+
+    pub fn intersects(&self, other: &Rect) -> bool {
+        self.x < other.x + other.w
+            && other.x < self.x + self.w
+            && self.y < other.y + other.h
+            && other.y < self.y + self.h
+    }
+
+    pub fn inset(&self, d: f32) -> Rect {
+        Rect::new(self.x + d, self.y + d, self.w - 2.0 * d, self.h - 2.0 * d)
+    }
+}
+
+/// The instances of one frame, in draw order.
+#[derive(Debug, Clone, Default)]
+pub struct DrawList {
+    pub instances: Vec<Instance>,
+    /// A white texel in the atlas, for solid fills.
+    pub white: Option<Region>,
+}
+
+impl DrawList {
+    pub fn clear(&mut self) {
+        self.instances.clear();
+    }
+
+    pub fn len(&self) -> usize {
+        self.instances.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.instances.is_empty()
+    }
+
+    /// A sprite filling `rect`, rotated by `angle` radians about
+    /// `(pivot_x, pivot_y)`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn sprite_rotated(
+        &mut self,
+        space: Space,
+        region: &Region,
+        rect: Rect,
+        pivot: (f32, f32),
+        angle: f32,
+        tint: Rgba,
+    ) {
+        let (s, c) = angle.sin_cos();
+        let (cx, cy) = rect.center();
+        let (dx, dy) = (cx - pivot.0, cy - pivot.1);
+        let center = [pivot.0 + dx * c - dy * s, pivot.1 + dx * s + dy * c];
+        self.instances.push(Instance {
+            center,
+            half_size: [rect.w / 2.0, rect.h / 2.0],
+            rotation: [c, s],
+            uv: region.uv,
+            color: tint.premultiplied(),
+            flags: space as u32,
+        });
+    }
+
+    /// A sprite filling `rect`.
+    pub fn sprite(&mut self, space: Space, region: &Region, rect: Rect, tint: Rgba) {
+        let (cx, cy) = rect.center();
+        self.instances.push(Instance {
+            center: [cx, cy],
+            half_size: [rect.w / 2.0, rect.h / 2.0],
+            rotation: [1.0, 0.0],
+            uv: region.uv,
+            color: tint.premultiplied(),
+            flags: space as u32,
+        });
+    }
+
+    /// A sprite filling `rect`, sampled without smoothing
+    /// (`imageSmoothingEnabled = false`).
+    pub fn sprite_crisp(&mut self, space: Space, region: &Region, rect: Rect, tint: Rgba) {
+        self.sprite(space, region, rect, tint);
+        if let Some(last) = self.instances.last_mut() {
+            last.flags |= NEAREST;
+        }
+    }
+
+    /// A solid rectangle.
+    pub fn fill(&mut self, space: Space, rect: Rect, color: Rgba) {
+        let white = self.white.expect("draw list has no white texel");
+        self.sprite(space, &white, rect, color);
+    }
+}

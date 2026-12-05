@@ -1,0 +1,305 @@
+//! Game graphics: upstream's sprites packed into the atlas, plus shape
+//! items and glyphs added to it as they are first drawn.
+//!
+//! Sprites come straight from the upstream checkout (`res_raw/sprites` and
+//! `res/ui`, GPL-3.0 like this project). They're drawn at 192 pixels per
+//! tile upstream and packed here at half that, with mipmaps.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+use shapez_sim::{Color, Shape};
+
+use crate::atlas::{Atlas, Region};
+use crate::image::{Image, ImageError};
+use crate::shapes::rasterize_shape;
+use crate::text::Font;
+
+/// Atlas size and mip levels.
+pub const ATLAS_SIZE: u32 = 4096;
+pub const ATLAS_MIPS: u32 = 4;
+
+/// Atlas pixels per tile for building sprites.
+pub const SPRITE_TILE_PX: u32 = 96;
+
+/// Belt animation frames (`BELT_ANIM_COUNT`).
+pub const BELT_ANIM_COUNT: usize = 14;
+
+/// Building sprites (`sprites/buildings/*.png`) the ported buildings use.
+pub const BUILDING_SPRITES: &[&str] = &[
+    "balancer",
+    "balancer-merger",
+    "balancer-merger-inverse",
+    "balancer-splitter",
+    "balancer-splitter-inverse",
+    "belt_left",
+    "belt_right",
+    "belt_top",
+    "cutter",
+    "cutter-quad",
+    "hub",
+    "miner",
+    "miner-chainable",
+    "mixer",
+    "painter",
+    "painter-double",
+    "painter-mirrored",
+    "painter-quad",
+    "rotator",
+    "rotator-ccw",
+    "rotator-rotate180",
+    "stacker",
+    "storage",
+    "trash",
+    "underground_belt_entry",
+    "underground_belt_entry-tier2",
+    "underground_belt_exit",
+    "underground_belt_exit-tier2",
+];
+
+/// `sprites/misc/*.png` used here.
+pub const MISC_SPRITES: &[&str] = &[
+    "hub_direction_indicator",
+    "processor_disabled",
+    "processor_disconnected",
+    "slot_bad_arrow",
+    "slot_good_arrow",
+    "storage_overlay",
+    "waypoint",
+];
+
+/// `res/ui/building_icons/*.png` for the toolbar.
+pub const BUILDING_ICONS: &[&str] = &[
+    "belt",
+    "balancer",
+    "underground_belt",
+    "miner",
+    "cutter",
+    "rotator",
+    "stacker",
+    "mixer",
+    "painter",
+    "trash",
+    "storage",
+];
+
+/// Where upstream's resources are: `$SHAPEZ_UPSTREAM`, else the submodule
+/// next to this crate.
+pub fn upstream_dir() -> PathBuf {
+    if let Some(dir) = std::env::var_os("SHAPEZ_UPSTREAM") {
+        return PathBuf::from(dir);
+    }
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../upstream/shapez-community-edition")
+}
+
+/// The loaded graphics.
+pub struct Assets {
+    pub atlas: Atlas,
+    pub font: Font,
+    white: Region,
+    shapes: HashMap<(Shape, u32), Region>,
+    glyphs: HashMap<(char, u32, bool), Option<Glyph>>,
+}
+
+/// A glyph in the atlas, metrics in pixels at its raster size.
+#[derive(Debug, Clone, Copy)]
+pub struct Glyph {
+    pub region: Region,
+    pub left: f32,
+    pub top: f32,
+    pub advance: f32,
+}
+
+fn load(path: PathBuf, scale_to: Option<(u32, u32)>) -> Result<Image, ImageError> {
+    let image = Image::load_png(&path)?;
+    Ok(match scale_to {
+        Some((w, h)) if (w, h) != (image.width, image.height) => image.resized(w, h),
+        _ => image,
+    })
+}
+
+impl Assets {
+    /// Loads every sprite from upstream's resources at `upstream`.
+    pub fn load(upstream: &Path) -> Result<Assets, ImageError> {
+        let mut atlas = Atlas::new(ATLAS_SIZE, ATLAS_MIPS);
+        let sprites = upstream.join("res_raw/sprites");
+        let white = atlas
+            .insert("white", &Image::filled(8, 8, [255; 4]))
+            .expect("atlas room");
+        let add = |atlas: &mut Atlas, key: String, image: Image| {
+            atlas
+                .insert(&key, &image)
+                .expect("the atlas holds every sprite");
+        };
+        // Largest first packs best.
+        let mut images = Vec::new();
+        for name in BUILDING_SPRITES {
+            let image = Image::load_png(&sprites.join(format!("buildings/{name}.png")))?;
+            // 192 px per tile upstream.
+            let w = image.width * SPRITE_TILE_PX / 192;
+            let h = image.height * SPRITE_TILE_PX / 192;
+            images.push((format!("buildings/{name}"), image.resized(w, h)));
+        }
+        for dir in ["forward", "left", "right"] {
+            for i in 0..BELT_ANIM_COUNT {
+                let path = sprites.join(format!("belt/built/{dir}_{i}.png"));
+                images.push((
+                    format!("belt/{dir}_{i}"),
+                    load(path, Some((SPRITE_TILE_PX, SPRITE_TILE_PX)))?,
+                ));
+            }
+        }
+        for color in Color::ALL {
+            let path = sprites.join(format!("colors/{}.png", color.name()));
+            images.push((format!("colors/{}", color.name()), load(path, None)?));
+        }
+        for name in MISC_SPRITES {
+            let image = Image::load_png(&sprites.join(format!("misc/{name}.png")))?;
+            let (w, h) = (image.width / 2, image.height / 2);
+            images.push((format!("misc/{name}"), image.resized(w.max(1), h.max(1))));
+        }
+        for name in BUILDING_ICONS {
+            let path = upstream.join(format!("res/ui/building_icons/{name}.png"));
+            images.push((format!("icons/{name}"), load(path, Some((64, 64)))?));
+        }
+        let path = upstream.join("res/ui/locked_building.png");
+        images.push(("icons/locked".into(), load(path, Some((64, 64)))?));
+        images.push(("ui/dot".into(), dot_image(64)));
+        images.sort_by_key(|(_, i)| std::cmp::Reverse((i.height, i.width)));
+        for (key, image) in images {
+            add(&mut atlas, key, image);
+        }
+        atlas.seal_static();
+        Ok(Assets {
+            atlas,
+            font: Font::new(),
+            white,
+            shapes: HashMap::new(),
+            glyphs: HashMap::new(),
+        })
+    }
+
+    /// Loads from [`upstream_dir`].
+    pub fn load_default() -> Result<Assets, ImageError> {
+        Assets::load(&upstream_dir())
+    }
+
+    /// A 1x1-ish white region for solid fills (sampled at its center).
+    pub fn white(&self) -> Region {
+        self.white.sub(3, 3, 2, 2, self.atlas.size())
+    }
+
+    /// A packed sprite, e.g. `"buildings/cutter"` or `"colors/red"`.
+    pub fn sprite(&self, key: &str) -> Region {
+        self.atlas
+            .get(key)
+            .unwrap_or_else(|| panic!("no sprite {key:?}"))
+    }
+
+    /// Call once per frame before drawing: makes room when the dynamic part
+    /// of the atlas is nearly full, so no region in use goes stale mid-frame.
+    pub fn begin_frame(&mut self) {
+        if self.atlas.fill() > 0.92 {
+            self.atlas.reset_dynamic();
+            self.shapes.clear();
+            self.glyphs.clear();
+        }
+    }
+
+    /// The shape drawn at least `px` pixels wide.
+    pub fn shape(&mut self, shape: &Shape, px: f32) -> Region {
+        let size = (px.ceil() as u32).clamp(16, 512).next_power_of_two();
+        if let Some(r) = self.shapes.get(&(*shape, size)) {
+            return *r;
+        }
+        let image = rasterize_shape(shape, size);
+        let key = format!("shape/{}/{size}", shape.to_short_key());
+        let region = match self.atlas.insert(&key, &image) {
+            Some(r) => r,
+            None => {
+                // Full mid-frame: drop the dynamic part and accept a stale
+                // frame rather than failing.
+                self.atlas.reset_dynamic();
+                self.shapes.clear();
+                self.glyphs.clear();
+                self.atlas
+                    .insert(&key, &image)
+                    .expect("a shape fits an empty atlas")
+            }
+        };
+        self.shapes.insert((*shape, size), region);
+        region
+    }
+
+    /// A dynamic image cached under `key`, made by `make` on a miss.
+    pub fn cached(&mut self, key: &str, make: impl FnOnce() -> Image) -> Region {
+        if let Some(r) = self.atlas.get(key) {
+            return r;
+        }
+        let image = make();
+        match self.atlas.insert(key, &image) {
+            Some(r) => r,
+            None => {
+                self.atlas.reset_dynamic();
+                self.shapes.clear();
+                self.glyphs.clear();
+                self.atlas
+                    .insert(key, &image)
+                    .expect("an image fits an empty atlas")
+            }
+        }
+    }
+
+    /// `c` rasterized at `px` pixels (rounded), or `None` for blank glyphs.
+    pub fn glyph(&mut self, c: char, px: f32, bold: bool) -> Option<Glyph> {
+        let px_key = (px.round() as u32).clamp(4, 256);
+        if let Some(g) = self.glyphs.get(&(c, px_key, bold)) {
+            return *g;
+        }
+        let raster = self.font.rasterize_glyph(c, px_key as f32, bold);
+        let glyph = if raster.image.width == 0 || raster.image.height == 0 {
+            None
+        } else {
+            let key = format!("glyph/{}/{px_key}/{bold}", c as u32);
+            let region = match self.atlas.insert(&key, &raster.image) {
+                Some(r) => r,
+                None => {
+                    self.atlas.reset_dynamic();
+                    self.shapes.clear();
+                    self.glyphs.clear();
+                    self.atlas.insert(&key, &raster.image)?
+                }
+            };
+            Some(Glyph {
+                region,
+                left: raster.left,
+                top: raster.top,
+                advance: raster.advance,
+            })
+        };
+        self.glyphs.insert((c, px_key, bold), glyph);
+        glyph
+    }
+}
+
+/// A white anti-aliased disc filling a `size` square.
+fn dot_image(size: u32) -> Image {
+    let mut pixmap = tiny_skia::Pixmap::new(size, size).expect("dot pixmap");
+    let mut paint = tiny_skia::Paint::default();
+    paint.set_color_rgba8(255, 255, 255, 255);
+    paint.anti_alias = true;
+    let r = size as f32 / 2.0;
+    let circle = tiny_skia::PathBuilder::from_circle(r, r, r).expect("circle");
+    pixmap.fill_path(
+        &circle,
+        &paint,
+        tiny_skia::FillRule::Winding,
+        tiny_skia::Transform::identity(),
+        None,
+    );
+    Image {
+        width: size,
+        height: size,
+        data: pixmap.take(),
+    }
+}

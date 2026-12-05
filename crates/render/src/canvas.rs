@@ -1,0 +1,206 @@
+//! A small 2D drawing API over the draw list and the atlas, close to the
+//! canvas calls upstream makes (`fillText`, `drawItemCenteredClipped`,
+//! `drawCachedCentered`), so ported drawing code reads like the original.
+
+use shapez_sim::{Item, Shape};
+
+use crate::assets::Assets;
+use crate::atlas::Region;
+use crate::camera::Camera;
+use crate::draw::{DrawList, Rect, Rgba, Space};
+use crate::text::Align;
+
+/// Drawing one frame.
+pub struct Canvas<'a> {
+    pub list: &'a mut DrawList,
+    pub assets: &'a mut Assets,
+    pub camera: Camera,
+    /// Physical pixels per logical pixel.
+    pub dpr: f32,
+}
+
+impl<'a> Canvas<'a> {
+    pub fn new(list: &'a mut DrawList, assets: &'a mut Assets, camera: Camera, dpr: f32) -> Self {
+        list.white = Some(assets.white());
+        Canvas {
+            list,
+            assets,
+            camera,
+            dpr,
+        }
+    }
+
+    /// Physical pixels per unit of `space`.
+    pub fn pixels_per_unit(&self, space: Space) -> f32 {
+        match space {
+            Space::World => self.camera.zoom * self.dpr,
+            Space::Screen => self.dpr,
+        }
+    }
+
+    pub fn fill(&mut self, space: Space, rect: Rect, color: Rgba) {
+        self.list.fill(space, rect, color);
+    }
+
+    pub fn sprite(&mut self, space: Space, region: &Region, rect: Rect, tint: Rgba) {
+        self.list.sprite(space, region, rect, tint);
+    }
+
+    pub fn named(&mut self, space: Space, key: &str, rect: Rect, tint: Rgba) {
+        let region = self.assets.sprite(key);
+        self.list.sprite(space, &region, rect, tint);
+    }
+
+    /// `drawCachedCentered(x, y, size)`.
+    pub fn named_centered(
+        &mut self,
+        space: Space,
+        key: &str,
+        x: f32,
+        y: f32,
+        size: f32,
+        alpha: f32,
+    ) {
+        self.named(
+            space,
+            key,
+            Rect::new(x - size / 2.0, y - size / 2.0, size, size),
+            Rgba::WHITE.with_alpha(alpha),
+        );
+    }
+
+    /// `ShapeDefinition.drawCentered`.
+    pub fn shape(
+        &mut self,
+        space: Space,
+        shape: &Shape,
+        x: f32,
+        y: f32,
+        diameter: f32,
+        alpha: f32,
+    ) {
+        let px = diameter * self.pixels_per_unit(space);
+        let region = self.assets.shape(shape, px);
+        self.list.sprite(
+            space,
+            &region,
+            Rect::new(x - diameter / 2.0, y - diameter / 2.0, diameter, diameter),
+            Rgba::WHITE.with_alpha(alpha),
+        );
+    }
+
+    /// `BaseItem.drawItemCenteredClipped`: shapes at the diameter, colors
+    /// at 60% of it.
+    pub fn item(&mut self, space: Space, item: &Item, x: f32, y: f32, diameter: f32, alpha: f32) {
+        match item {
+            Item::Shape(shape) => self.shape(space, shape, x, y, diameter, alpha),
+            Item::Color(color) => {
+                let key = format!("colors/{}", color.name());
+                self.named_centered(space, &key, x, y, diameter * 0.6, alpha);
+            }
+            Item::Boolean(_) => {}
+        }
+    }
+
+    /// `fillText(text, x, y)` with `font = (bold) {size}px GameFont`: `y`
+    /// is the alphabetic baseline.
+    #[allow(clippy::too_many_arguments)]
+    pub fn text(
+        &mut self,
+        space: Space,
+        text: &str,
+        x: f32,
+        y: f32,
+        size: f32,
+        bold: bool,
+        color: Rgba,
+        align: Align,
+    ) {
+        let ppu = self.pixels_per_unit(space);
+        let px = (size * ppu).round().max(1.0);
+        // Glyphs are rasterized at whole pixel sizes; scale back to units.
+        let unit = size / px;
+        let width = self.assets.font.measure(text, px, bold) * unit;
+        let mut pen = match align {
+            Align::Left => x,
+            Align::Center => x - width / 2.0,
+            Align::Right => x - width,
+        };
+        let mut prev = None;
+        for c in text.chars() {
+            if let Some(p) = prev {
+                pen += self.assets.font.kern(p, c, px) * unit;
+            }
+            if let Some(g) = self.assets.glyph(c, px, bold) {
+                let rect = Rect::new(
+                    pen + g.left * unit,
+                    y - g.top * unit,
+                    g.region.w as f32 * unit,
+                    g.region.h as f32 * unit,
+                );
+                self.list.sprite(space, &g.region, rect, color);
+            }
+            pen += self.assets.font.advance(c, px, bold) * unit;
+            prev = Some(c);
+        }
+    }
+
+    /// The width `text` takes.
+    pub fn measure(&self, space: Space, text: &str, size: f32, bold: bool) -> f32 {
+        let px = (size * self.pixels_per_unit(space)).round().max(1.0);
+        self.assets.font.measure(text, px, bold) * size / px
+    }
+
+    /// A filled rectangle with rounded corners (solid color), made of a
+    /// center cross and four quarter circles drawn as small quads.
+    pub fn rounded_rect(&mut self, space: Space, rect: Rect, radius: f32, color: Rgba) {
+        let r = radius.min(rect.w / 2.0).min(rect.h / 2.0);
+        if r <= 0.0 {
+            self.fill(space, rect, color);
+            return;
+        }
+        // Middle column and the two side strips.
+        self.fill(
+            space,
+            Rect::new(rect.x + r, rect.y, rect.w - 2.0 * r, rect.h),
+            color,
+        );
+        self.fill(
+            space,
+            Rect::new(rect.x, rect.y + r, r, rect.h - 2.0 * r),
+            color,
+        );
+        self.fill(
+            space,
+            Rect::new(rect.x + rect.w - r, rect.y + r, r, rect.h - 2.0 * r),
+            color,
+        );
+        // Corners from the round "dot" sprite, one quadrant each.
+        let dot = self.assets.sprite("ui/dot");
+        let half_w = dot.w / 2;
+        let half_h = dot.h / 2;
+        let size = self.assets.atlas.size();
+        let quads = [
+            (dot.sub(0, 0, half_w, half_h, size), rect.x, rect.y),
+            (
+                dot.sub(half_w, 0, half_w, half_h, size),
+                rect.x + rect.w - r,
+                rect.y,
+            ),
+            (
+                dot.sub(0, half_h, half_w, half_h, size),
+                rect.x,
+                rect.y + rect.h - r,
+            ),
+            (
+                dot.sub(half_w, half_h, half_w, half_h, size),
+                rect.x + rect.w - r,
+                rect.y + rect.h - r,
+            ),
+        ];
+        for (region, x, y) in quads {
+            self.list
+                .sprite(space, &region, Rect::new(x, y, r, r), color);
+        }
+    }
+}

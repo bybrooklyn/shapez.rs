@@ -1,0 +1,22 @@
+[package]
+name = "shapez-render"
+description = "The shapez.rs renderer: wgpu sprite batching, procedural shapes, text and the HUD, drawing read-only views of the simulation."
+version.workspace = true
+edition.workspace = true
+# wesl (the shader build) needs 1.97.
+rust-version = "1.97"
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+shapez-sim = { path = "../sim" }
+wgpu = "31"
+bytemuck = { version = "1", features = ["derive"] }
+png = "0.18"
+tiny-skia = "0.11"
+fontdue = "0.9"
+pollster = "1"
+
+[build-dependencies]
+wesl = "0.6"

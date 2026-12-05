@@ -1,0 +1,16 @@
+//! The shapez.rs renderer.
+pub mod assets;
+pub mod atlas;
+pub mod camera;
+pub mod canvas;
+pub mod draw;
+pub mod format;
+pub mod gpu;
+pub mod image;
+pub mod scene;
+pub mod shapes;
+pub mod strings;
+pub mod text;
+
+/// The sprite shader, compiled from WESL by the build script.
+pub const SPRITE_WGSL: &str = include_str!(concat!(env!("OUT_DIR"), "/sprite.wgsl"));
