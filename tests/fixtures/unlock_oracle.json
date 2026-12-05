@@ -1,0 +1,6322 @@
+{
+ "cases": [
+  {
+   "rewards": [],
+   "buildings": {
+    "belt": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "storage": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "miner": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "cutter": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "rotator": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "stacker": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "mixer": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "painter": {
+     "unlocked": false,
+     "variants": [
+      "default",
+      "mirrored"
+     ]
+    },
+    "underground_belt": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "balancer": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "trash": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "hub": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    }
+   }
+  },
+  {
+   "rewards": [
+    "reward_cutter_and_trash"
+   ],
+   "buildings": {
+    "belt": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "storage": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "miner": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "cutter": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "rotator": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "stacker": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "mixer": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "painter": {
+     "unlocked": false,
+     "variants": [
+      "default",
+      "mirrored"
+     ]
+    },
+    "underground_belt": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "balancer": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "trash": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "hub": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    }
+   }
+  },
+  {
+   "rewards": [
+    "no_reward",
+    "reward_cutter_and_trash"
+   ],
+   "buildings": {
+    "belt": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "storage": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "miner": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "cutter": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "rotator": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "stacker": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "mixer": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "painter": {
+     "unlocked": false,
+     "variants": [
+      "default",
+      "mirrored"
+     ]
+    },
+    "underground_belt": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "balancer": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "trash": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "hub": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    }
+   }
+  },
+  {
+   "rewards": [
+    "no_reward",
+    "reward_balancer",
+    "reward_cutter_and_trash"
+   ],
+   "buildings": {
+    "belt": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "storage": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "miner": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "cutter": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "rotator": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "stacker": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "mixer": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "painter": {
+     "unlocked": false,
+     "variants": [
+      "default",
+      "mirrored"
+     ]
+    },
+    "underground_belt": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "balancer": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "trash": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "hub": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    }
+   }
+  },
+  {
+   "rewards": [
+    "no_reward",
+    "reward_balancer",
+    "reward_cutter_and_trash",
+    "reward_rotator"
+   ],
+   "buildings": {
+    "belt": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "storage": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "miner": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "cutter": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "rotator": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "stacker": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "mixer": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "painter": {
+     "unlocked": false,
+     "variants": [
+      "default",
+      "mirrored"
+     ]
+    },
+    "underground_belt": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "balancer": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "trash": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "hub": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    }
+   }
+  },
+  {
+   "rewards": [
+    "no_reward",
+    "reward_balancer",
+    "reward_cutter_and_trash",
+    "reward_rotator",
+    "reward_tunnel"
+   ],
+   "buildings": {
+    "belt": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "storage": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "miner": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "cutter": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "rotator": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "stacker": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "mixer": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "painter": {
+     "unlocked": false,
+     "variants": [
+      "default",
+      "mirrored"
+     ]
+    },
+    "underground_belt": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "balancer": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "trash": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "hub": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    }
+   }
+  },
+  {
+   "rewards": [
+    "no_reward",
+    "reward_balancer",
+    "reward_cutter_and_trash",
+    "reward_painter",
+    "reward_rotator",
+    "reward_tunnel"
+   ],
+   "buildings": {
+    "belt": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "storage": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "miner": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "cutter": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "rotator": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "stacker": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "mixer": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "painter": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "mirrored"
+     ]
+    },
+    "underground_belt": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "balancer": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "trash": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "hub": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    }
+   }
+  },
+  {
+   "rewards": [
+    "no_reward",
+    "reward_balancer",
+    "reward_cutter_and_trash",
+    "reward_painter",
+    "reward_rotator",
+    "reward_rotator_ccw",
+    "reward_tunnel"
+   ],
+   "buildings": {
+    "belt": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "storage": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "miner": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "cutter": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "rotator": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "ccw"
+     ]
+    },
+    "stacker": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "mixer": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "painter": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "mirrored"
+     ]
+    },
+    "underground_belt": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "balancer": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "trash": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "hub": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    }
+   }
+  },
+  {
+   "rewards": [
+    "no_reward",
+    "reward_balancer",
+    "reward_cutter_and_trash",
+    "reward_mixer",
+    "reward_painter",
+    "reward_rotator",
+    "reward_rotator_ccw",
+    "reward_tunnel"
+   ],
+   "buildings": {
+    "belt": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "storage": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "miner": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "cutter": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "rotator": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "ccw"
+     ]
+    },
+    "stacker": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "mixer": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "painter": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "mirrored"
+     ]
+    },
+    "underground_belt": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "balancer": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "trash": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "hub": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    }
+   }
+  },
+  {
+   "rewards": [
+    "no_reward",
+    "reward_balancer",
+    "reward_cutter_and_trash",
+    "reward_merger",
+    "reward_mixer",
+    "reward_painter",
+    "reward_rotator",
+    "reward_rotator_ccw",
+    "reward_tunnel"
+   ],
+   "buildings": {
+    "belt": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "storage": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "miner": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "cutter": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "rotator": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "ccw"
+     ]
+    },
+    "stacker": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "mixer": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "painter": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "mirrored"
+     ]
+    },
+    "underground_belt": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "balancer": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "merger",
+      "merger-inverse"
+     ]
+    },
+    "trash": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "hub": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    }
+   }
+  },
+  {
+   "rewards": [
+    "no_reward",
+    "reward_balancer",
+    "reward_cutter_and_trash",
+    "reward_merger",
+    "reward_mixer",
+    "reward_painter",
+    "reward_rotator",
+    "reward_rotator_ccw",
+    "reward_stacker",
+    "reward_tunnel"
+   ],
+   "buildings": {
+    "belt": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "storage": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "miner": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "cutter": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "rotator": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "ccw"
+     ]
+    },
+    "stacker": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "mixer": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "painter": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "mirrored"
+     ]
+    },
+    "underground_belt": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "balancer": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "merger",
+      "merger-inverse"
+     ]
+    },
+    "trash": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "hub": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    }
+   }
+  },
+  {
+   "rewards": [
+    "no_reward",
+    "reward_balancer",
+    "reward_cutter_and_trash",
+    "reward_merger",
+    "reward_miner_chainable",
+    "reward_mixer",
+    "reward_painter",
+    "reward_rotator",
+    "reward_rotator_ccw",
+    "reward_stacker",
+    "reward_tunnel"
+   ],
+   "buildings": {
+    "belt": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "storage": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "miner": {
+     "unlocked": true,
+     "variants": [
+      "chainable"
+     ]
+    },
+    "cutter": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "rotator": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "ccw"
+     ]
+    },
+    "stacker": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "mixer": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "painter": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "mirrored"
+     ]
+    },
+    "underground_belt": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "balancer": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "merger",
+      "merger-inverse"
+     ]
+    },
+    "trash": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "hub": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    }
+   }
+  },
+  {
+   "rewards": [
+    "no_reward",
+    "reward_balancer",
+    "reward_blueprints",
+    "reward_cutter_and_trash",
+    "reward_merger",
+    "reward_miner_chainable",
+    "reward_mixer",
+    "reward_painter",
+    "reward_rotator",
+    "reward_rotator_ccw",
+    "reward_stacker",
+    "reward_tunnel"
+   ],
+   "buildings": {
+    "belt": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "storage": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "miner": {
+     "unlocked": true,
+     "variants": [
+      "chainable"
+     ]
+    },
+    "cutter": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "rotator": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "ccw"
+     ]
+    },
+    "stacker": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "mixer": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "painter": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "mirrored"
+     ]
+    },
+    "underground_belt": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "balancer": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "merger",
+      "merger-inverse"
+     ]
+    },
+    "trash": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "hub": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    }
+   }
+  },
+  {
+   "rewards": [
+    "no_reward",
+    "reward_balancer",
+    "reward_blueprints",
+    "reward_cutter_and_trash",
+    "reward_merger",
+    "reward_miner_chainable",
+    "reward_mixer",
+    "reward_painter",
+    "reward_rotator",
+    "reward_rotator_ccw",
+    "reward_stacker",
+    "reward_tunnel",
+    "reward_underground_belt_tier_2"
+   ],
+   "buildings": {
+    "belt": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "storage": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "miner": {
+     "unlocked": true,
+     "variants": [
+      "chainable"
+     ]
+    },
+    "cutter": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "rotator": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "ccw"
+     ]
+    },
+    "stacker": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "mixer": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "painter": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "mirrored"
+     ]
+    },
+    "underground_belt": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "tier2"
+     ]
+    },
+    "balancer": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "merger",
+      "merger-inverse"
+     ]
+    },
+    "trash": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "hub": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    }
+   }
+  },
+  {
+   "rewards": [
+    "no_reward",
+    "reward_balancer",
+    "reward_belt_reader",
+    "reward_blueprints",
+    "reward_cutter_and_trash",
+    "reward_merger",
+    "reward_miner_chainable",
+    "reward_mixer",
+    "reward_painter",
+    "reward_rotator",
+    "reward_rotator_ccw",
+    "reward_stacker",
+    "reward_tunnel",
+    "reward_underground_belt_tier_2"
+   ],
+   "buildings": {
+    "belt": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "storage": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "miner": {
+     "unlocked": true,
+     "variants": [
+      "chainable"
+     ]
+    },
+    "cutter": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "rotator": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "ccw"
+     ]
+    },
+    "stacker": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "mixer": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "painter": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "mirrored"
+     ]
+    },
+    "underground_belt": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "tier2"
+     ]
+    },
+    "balancer": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "merger",
+      "merger-inverse"
+     ]
+    },
+    "trash": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "hub": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    }
+   }
+  },
+  {
+   "rewards": [
+    "no_reward",
+    "reward_balancer",
+    "reward_belt_reader",
+    "reward_blueprints",
+    "reward_cutter_and_trash",
+    "reward_merger",
+    "reward_miner_chainable",
+    "reward_mixer",
+    "reward_painter",
+    "reward_rotator",
+    "reward_rotator_ccw",
+    "reward_stacker",
+    "reward_storage",
+    "reward_tunnel",
+    "reward_underground_belt_tier_2"
+   ],
+   "buildings": {
+    "belt": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "storage": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "miner": {
+     "unlocked": true,
+     "variants": [
+      "chainable"
+     ]
+    },
+    "cutter": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "rotator": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "ccw"
+     ]
+    },
+    "stacker": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "mixer": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "painter": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "mirrored"
+     ]
+    },
+    "underground_belt": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "tier2"
+     ]
+    },
+    "balancer": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "merger",
+      "merger-inverse"
+     ]
+    },
+    "trash": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "hub": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    }
+   }
+  },
+  {
+   "rewards": [
+    "no_reward",
+    "reward_balancer",
+    "reward_belt_reader",
+    "reward_blueprints",
+    "reward_cutter_and_trash",
+    "reward_cutter_quad",
+    "reward_merger",
+    "reward_miner_chainable",
+    "reward_mixer",
+    "reward_painter",
+    "reward_rotator",
+    "reward_rotator_ccw",
+    "reward_stacker",
+    "reward_storage",
+    "reward_tunnel",
+    "reward_underground_belt_tier_2"
+   ],
+   "buildings": {
+    "belt": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "storage": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "miner": {
+     "unlocked": true,
+     "variants": [
+      "chainable"
+     ]
+    },
+    "cutter": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "quad"
+     ]
+    },
+    "rotator": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "ccw"
+     ]
+    },
+    "stacker": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "mixer": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "painter": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "mirrored"
+     ]
+    },
+    "underground_belt": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "tier2"
+     ]
+    },
+    "balancer": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "merger",
+      "merger-inverse"
+     ]
+    },
+    "trash": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "hub": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    }
+   }
+  },
+  {
+   "rewards": [
+    "no_reward",
+    "reward_balancer",
+    "reward_belt_reader",
+    "reward_blueprints",
+    "reward_cutter_and_trash",
+    "reward_cutter_quad",
+    "reward_merger",
+    "reward_miner_chainable",
+    "reward_mixer",
+    "reward_painter",
+    "reward_painter_double",
+    "reward_rotator",
+    "reward_rotator_ccw",
+    "reward_stacker",
+    "reward_storage",
+    "reward_tunnel",
+    "reward_underground_belt_tier_2"
+   ],
+   "buildings": {
+    "belt": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "storage": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "miner": {
+     "unlocked": true,
+     "variants": [
+      "chainable"
+     ]
+    },
+    "cutter": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "quad"
+     ]
+    },
+    "rotator": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "ccw"
+     ]
+    },
+    "stacker": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "mixer": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "painter": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "mirrored",
+      "double"
+     ]
+    },
+    "underground_belt": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "tier2"
+     ]
+    },
+    "balancer": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "merger",
+      "merger-inverse"
+     ]
+    },
+    "trash": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "hub": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    }
+   }
+  },
+  {
+   "rewards": [
+    "no_reward",
+    "reward_balancer",
+    "reward_belt_reader",
+    "reward_blueprints",
+    "reward_cutter_and_trash",
+    "reward_cutter_quad",
+    "reward_merger",
+    "reward_miner_chainable",
+    "reward_mixer",
+    "reward_painter",
+    "reward_painter_double",
+    "reward_rotator",
+    "reward_rotator_180",
+    "reward_rotator_ccw",
+    "reward_stacker",
+    "reward_storage",
+    "reward_tunnel",
+    "reward_underground_belt_tier_2"
+   ],
+   "buildings": {
+    "belt": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "storage": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "miner": {
+     "unlocked": true,
+     "variants": [
+      "chainable"
+     ]
+    },
+    "cutter": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "quad"
+     ]
+    },
+    "rotator": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "ccw",
+      "rotate180"
+     ]
+    },
+    "stacker": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "mixer": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "painter": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "mirrored",
+      "double"
+     ]
+    },
+    "underground_belt": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "tier2"
+     ]
+    },
+    "balancer": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "merger",
+      "merger-inverse"
+     ]
+    },
+    "trash": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "hub": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    }
+   }
+  },
+  {
+   "rewards": [
+    "no_reward",
+    "reward_balancer",
+    "reward_belt_reader",
+    "reward_blueprints",
+    "reward_cutter_and_trash",
+    "reward_cutter_quad",
+    "reward_merger",
+    "reward_miner_chainable",
+    "reward_mixer",
+    "reward_painter",
+    "reward_painter_double",
+    "reward_rotator",
+    "reward_rotator_180",
+    "reward_rotator_ccw",
+    "reward_splitter",
+    "reward_stacker",
+    "reward_storage",
+    "reward_tunnel",
+    "reward_underground_belt_tier_2"
+   ],
+   "buildings": {
+    "belt": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "storage": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "miner": {
+     "unlocked": true,
+     "variants": [
+      "chainable"
+     ]
+    },
+    "cutter": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "quad"
+     ]
+    },
+    "rotator": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "ccw",
+      "rotate180"
+     ]
+    },
+    "stacker": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "mixer": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "painter": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "mirrored",
+      "double"
+     ]
+    },
+    "underground_belt": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "tier2"
+     ]
+    },
+    "balancer": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "merger",
+      "merger-inverse",
+      "splitter",
+      "splitter-inverse"
+     ]
+    },
+    "trash": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "hub": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    }
+   }
+  },
+  {
+   "rewards": [
+    "no_reward",
+    "reward_balancer",
+    "reward_belt_reader",
+    "reward_blueprints",
+    "reward_cutter_and_trash",
+    "reward_cutter_quad",
+    "reward_merger",
+    "reward_miner_chainable",
+    "reward_mixer",
+    "reward_painter",
+    "reward_painter_double",
+    "reward_rotator",
+    "reward_rotator_180",
+    "reward_rotator_ccw",
+    "reward_splitter",
+    "reward_stacker",
+    "reward_storage",
+    "reward_tunnel",
+    "reward_underground_belt_tier_2",
+    "reward_wires_painter_and_levers"
+   ],
+   "buildings": {
+    "belt": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "storage": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "miner": {
+     "unlocked": true,
+     "variants": [
+      "chainable"
+     ]
+    },
+    "cutter": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "quad"
+     ]
+    },
+    "rotator": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "ccw",
+      "rotate180"
+     ]
+    },
+    "stacker": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "mixer": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "painter": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "mirrored",
+      "double",
+      "quad"
+     ]
+    },
+    "underground_belt": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "tier2"
+     ]
+    },
+    "balancer": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "merger",
+      "merger-inverse",
+      "splitter",
+      "splitter-inverse"
+     ]
+    },
+    "trash": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "hub": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    }
+   }
+  },
+  {
+   "rewards": [
+    "no_reward",
+    "reward_balancer",
+    "reward_belt_reader",
+    "reward_blueprints",
+    "reward_cutter_and_trash",
+    "reward_cutter_quad",
+    "reward_filter",
+    "reward_merger",
+    "reward_miner_chainable",
+    "reward_mixer",
+    "reward_painter",
+    "reward_painter_double",
+    "reward_rotator",
+    "reward_rotator_180",
+    "reward_rotator_ccw",
+    "reward_splitter",
+    "reward_stacker",
+    "reward_storage",
+    "reward_tunnel",
+    "reward_underground_belt_tier_2",
+    "reward_wires_painter_and_levers"
+   ],
+   "buildings": {
+    "belt": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "storage": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "miner": {
+     "unlocked": true,
+     "variants": [
+      "chainable"
+     ]
+    },
+    "cutter": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "quad"
+     ]
+    },
+    "rotator": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "ccw",
+      "rotate180"
+     ]
+    },
+    "stacker": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "mixer": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "painter": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "mirrored",
+      "double",
+      "quad"
+     ]
+    },
+    "underground_belt": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "tier2"
+     ]
+    },
+    "balancer": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "merger",
+      "merger-inverse",
+      "splitter",
+      "splitter-inverse"
+     ]
+    },
+    "trash": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "hub": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    }
+   }
+  },
+  {
+   "rewards": [
+    "no_reward",
+    "reward_balancer",
+    "reward_belt_reader",
+    "reward_blueprints",
+    "reward_constant_signal",
+    "reward_cutter_and_trash",
+    "reward_cutter_quad",
+    "reward_filter",
+    "reward_merger",
+    "reward_miner_chainable",
+    "reward_mixer",
+    "reward_painter",
+    "reward_painter_double",
+    "reward_rotator",
+    "reward_rotator_180",
+    "reward_rotator_ccw",
+    "reward_splitter",
+    "reward_stacker",
+    "reward_storage",
+    "reward_tunnel",
+    "reward_underground_belt_tier_2",
+    "reward_wires_painter_and_levers"
+   ],
+   "buildings": {
+    "belt": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "storage": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "miner": {
+     "unlocked": true,
+     "variants": [
+      "chainable"
+     ]
+    },
+    "cutter": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "quad"
+     ]
+    },
+    "rotator": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "ccw",
+      "rotate180"
+     ]
+    },
+    "stacker": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "mixer": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "painter": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "mirrored",
+      "double",
+      "quad"
+     ]
+    },
+    "underground_belt": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "tier2"
+     ]
+    },
+    "balancer": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "merger",
+      "merger-inverse",
+      "splitter",
+      "splitter-inverse"
+     ]
+    },
+    "trash": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "hub": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    }
+   }
+  },
+  {
+   "rewards": [
+    "no_reward",
+    "reward_balancer",
+    "reward_belt_reader",
+    "reward_blueprints",
+    "reward_constant_signal",
+    "reward_cutter_and_trash",
+    "reward_cutter_quad",
+    "reward_display",
+    "reward_filter",
+    "reward_merger",
+    "reward_miner_chainable",
+    "reward_mixer",
+    "reward_painter",
+    "reward_painter_double",
+    "reward_rotator",
+    "reward_rotator_180",
+    "reward_rotator_ccw",
+    "reward_splitter",
+    "reward_stacker",
+    "reward_storage",
+    "reward_tunnel",
+    "reward_underground_belt_tier_2",
+    "reward_wires_painter_and_levers"
+   ],
+   "buildings": {
+    "belt": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "storage": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "miner": {
+     "unlocked": true,
+     "variants": [
+      "chainable"
+     ]
+    },
+    "cutter": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "quad"
+     ]
+    },
+    "rotator": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "ccw",
+      "rotate180"
+     ]
+    },
+    "stacker": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "mixer": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "painter": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "mirrored",
+      "double",
+      "quad"
+     ]
+    },
+    "underground_belt": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "tier2"
+     ]
+    },
+    "balancer": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "merger",
+      "merger-inverse",
+      "splitter",
+      "splitter-inverse"
+     ]
+    },
+    "trash": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "hub": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    }
+   }
+  },
+  {
+   "rewards": [
+    "no_reward",
+    "reward_balancer",
+    "reward_belt_reader",
+    "reward_blueprints",
+    "reward_constant_signal",
+    "reward_cutter_and_trash",
+    "reward_cutter_quad",
+    "reward_display",
+    "reward_filter",
+    "reward_logic_gates",
+    "reward_merger",
+    "reward_miner_chainable",
+    "reward_mixer",
+    "reward_painter",
+    "reward_painter_double",
+    "reward_rotator",
+    "reward_rotator_180",
+    "reward_rotator_ccw",
+    "reward_splitter",
+    "reward_stacker",
+    "reward_storage",
+    "reward_tunnel",
+    "reward_underground_belt_tier_2",
+    "reward_wires_painter_and_levers"
+   ],
+   "buildings": {
+    "belt": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "storage": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "miner": {
+     "unlocked": true,
+     "variants": [
+      "chainable"
+     ]
+    },
+    "cutter": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "quad"
+     ]
+    },
+    "rotator": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "ccw",
+      "rotate180"
+     ]
+    },
+    "stacker": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "mixer": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "painter": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "mirrored",
+      "double",
+      "quad"
+     ]
+    },
+    "underground_belt": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "tier2"
+     ]
+    },
+    "balancer": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "merger",
+      "merger-inverse",
+      "splitter",
+      "splitter-inverse"
+     ]
+    },
+    "trash": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "hub": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    }
+   }
+  },
+  {
+   "rewards": [
+    "no_reward",
+    "reward_balancer",
+    "reward_belt_reader",
+    "reward_blueprints",
+    "reward_constant_signal",
+    "reward_cutter_and_trash",
+    "reward_cutter_quad",
+    "reward_display",
+    "reward_filter",
+    "reward_logic_gates",
+    "reward_merger",
+    "reward_miner_chainable",
+    "reward_mixer",
+    "reward_painter",
+    "reward_painter_double",
+    "reward_rotator",
+    "reward_rotator_180",
+    "reward_rotator_ccw",
+    "reward_splitter",
+    "reward_stacker",
+    "reward_storage",
+    "reward_tunnel",
+    "reward_underground_belt_tier_2",
+    "reward_virtual_processing",
+    "reward_wires_painter_and_levers"
+   ],
+   "buildings": {
+    "belt": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "storage": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "miner": {
+     "unlocked": true,
+     "variants": [
+      "chainable"
+     ]
+    },
+    "cutter": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "quad"
+     ]
+    },
+    "rotator": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "ccw",
+      "rotate180"
+     ]
+    },
+    "stacker": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "mixer": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "painter": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "mirrored",
+      "double",
+      "quad"
+     ]
+    },
+    "underground_belt": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "tier2"
+     ]
+    },
+    "balancer": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "merger",
+      "merger-inverse",
+      "splitter",
+      "splitter-inverse"
+     ]
+    },
+    "trash": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "hub": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    }
+   }
+  },
+  {
+   "rewards": [
+    "no_reward",
+    "reward_balancer",
+    "reward_belt_reader",
+    "reward_blueprints",
+    "reward_constant_signal",
+    "reward_cutter_and_trash",
+    "reward_cutter_quad",
+    "reward_display",
+    "reward_filter",
+    "reward_freeplay",
+    "reward_logic_gates",
+    "reward_merger",
+    "reward_miner_chainable",
+    "reward_mixer",
+    "reward_painter",
+    "reward_painter_double",
+    "reward_rotator",
+    "reward_rotator_180",
+    "reward_rotator_ccw",
+    "reward_splitter",
+    "reward_stacker",
+    "reward_storage",
+    "reward_tunnel",
+    "reward_underground_belt_tier_2",
+    "reward_virtual_processing",
+    "reward_wires_painter_and_levers"
+   ],
+   "buildings": {
+    "belt": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "storage": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "miner": {
+     "unlocked": true,
+     "variants": [
+      "chainable"
+     ]
+    },
+    "cutter": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "quad"
+     ]
+    },
+    "rotator": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "ccw",
+      "rotate180"
+     ]
+    },
+    "stacker": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "mixer": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "painter": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "mirrored",
+      "double",
+      "quad"
+     ]
+    },
+    "underground_belt": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "tier2"
+     ]
+    },
+    "balancer": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "merger",
+      "merger-inverse",
+      "splitter",
+      "splitter-inverse"
+     ]
+    },
+    "trash": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "hub": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    }
+   }
+  },
+  {
+   "rewards": [
+    "reward_blueprints",
+    "reward_cutter_and_trash",
+    "reward_cutter_quad",
+    "reward_display",
+    "reward_merger",
+    "reward_miner_chainable",
+    "reward_mixer",
+    "reward_rotator_ccw",
+    "reward_storage",
+    "reward_tunnel",
+    "reward_underground_belt_tier_2",
+    "reward_wires_painter_and_levers"
+   ],
+   "buildings": {
+    "belt": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "storage": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "miner": {
+     "unlocked": true,
+     "variants": [
+      "chainable"
+     ]
+    },
+    "cutter": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "quad"
+     ]
+    },
+    "rotator": {
+     "unlocked": false,
+     "variants": [
+      "default",
+      "ccw"
+     ]
+    },
+    "stacker": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "mixer": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "painter": {
+     "unlocked": false,
+     "variants": [
+      "default",
+      "mirrored",
+      "quad"
+     ]
+    },
+    "underground_belt": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "tier2"
+     ]
+    },
+    "balancer": {
+     "unlocked": false,
+     "variants": [
+      "default",
+      "merger",
+      "merger-inverse"
+     ]
+    },
+    "trash": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "hub": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    }
+   }
+  },
+  {
+   "rewards": [
+    "reward_balancer",
+    "reward_blueprints",
+    "reward_constant_signal",
+    "reward_cutter_and_trash",
+    "reward_display",
+    "reward_mixer",
+    "reward_painter",
+    "reward_rotator_180",
+    "reward_rotator_ccw",
+    "reward_stacker"
+   ],
+   "buildings": {
+    "belt": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "storage": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "miner": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "cutter": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "rotator": {
+     "unlocked": false,
+     "variants": [
+      "default",
+      "ccw",
+      "rotate180"
+     ]
+    },
+    "stacker": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "mixer": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "painter": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "mirrored"
+     ]
+    },
+    "underground_belt": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "balancer": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "trash": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "hub": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    }
+   }
+  },
+  {
+   "rewards": [
+    "reward_blueprints",
+    "reward_cutter_and_trash",
+    "reward_cutter_quad",
+    "reward_logic_gates",
+    "reward_painter",
+    "reward_rotator_180",
+    "reward_stacker",
+    "reward_storage",
+    "reward_underground_belt_tier_2",
+    "reward_wires_painter_and_levers"
+   ],
+   "buildings": {
+    "belt": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "storage": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "miner": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "cutter": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "quad"
+     ]
+    },
+    "rotator": {
+     "unlocked": false,
+     "variants": [
+      "default",
+      "rotate180"
+     ]
+    },
+    "stacker": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "mixer": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "painter": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "mirrored",
+      "quad"
+     ]
+    },
+    "underground_belt": {
+     "unlocked": false,
+     "variants": [
+      "default",
+      "tier2"
+     ]
+    },
+    "balancer": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "trash": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "hub": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    }
+   }
+  },
+  {
+   "rewards": [
+    "reward_belt_reader",
+    "reward_constant_signal",
+    "reward_cutter_and_trash",
+    "reward_cutter_quad",
+    "reward_display",
+    "reward_miner_chainable",
+    "reward_painter",
+    "reward_tunnel",
+    "reward_underground_belt_tier_2"
+   ],
+   "buildings": {
+    "belt": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "storage": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "miner": {
+     "unlocked": true,
+     "variants": [
+      "chainable"
+     ]
+    },
+    "cutter": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "quad"
+     ]
+    },
+    "rotator": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "stacker": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "mixer": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "painter": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "mirrored"
+     ]
+    },
+    "underground_belt": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "tier2"
+     ]
+    },
+    "balancer": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "trash": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "hub": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    }
+   }
+  },
+  {
+   "rewards": [
+    "reward_balancer",
+    "reward_blueprints",
+    "reward_cutter_and_trash",
+    "reward_freeplay",
+    "reward_merger",
+    "reward_mixer",
+    "reward_painter",
+    "reward_rotator",
+    "reward_rotator_180",
+    "reward_splitter"
+   ],
+   "buildings": {
+    "belt": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "storage": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "miner": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "cutter": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "rotator": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "rotate180"
+     ]
+    },
+    "stacker": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "mixer": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "painter": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "mirrored"
+     ]
+    },
+    "underground_belt": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "balancer": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "merger",
+      "merger-inverse",
+      "splitter",
+      "splitter-inverse"
+     ]
+    },
+    "trash": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "hub": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    }
+   }
+  },
+  {
+   "rewards": [
+    "no_reward",
+    "reward_blueprints",
+    "reward_cutter_quad",
+    "reward_filter",
+    "reward_freeplay",
+    "reward_merger",
+    "reward_mixer",
+    "reward_rotator_180",
+    "reward_storage"
+   ],
+   "buildings": {
+    "belt": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "storage": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "miner": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "cutter": {
+     "unlocked": false,
+     "variants": [
+      "default",
+      "quad"
+     ]
+    },
+    "rotator": {
+     "unlocked": false,
+     "variants": [
+      "default",
+      "rotate180"
+     ]
+    },
+    "stacker": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "mixer": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "painter": {
+     "unlocked": false,
+     "variants": [
+      "default",
+      "mirrored"
+     ]
+    },
+    "underground_belt": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "balancer": {
+     "unlocked": false,
+     "variants": [
+      "default",
+      "merger",
+      "merger-inverse"
+     ]
+    },
+    "trash": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "hub": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    }
+   }
+  },
+  {
+   "rewards": [
+    "no_reward",
+    "reward_balancer",
+    "reward_blueprints",
+    "reward_cutter_and_trash",
+    "reward_cutter_quad",
+    "reward_painter_double",
+    "reward_rotator",
+    "reward_rotator_180",
+    "reward_rotator_ccw",
+    "reward_splitter",
+    "reward_storage",
+    "reward_virtual_processing"
+   ],
+   "buildings": {
+    "belt": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "storage": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "miner": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "cutter": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "quad"
+     ]
+    },
+    "rotator": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "ccw",
+      "rotate180"
+     ]
+    },
+    "stacker": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "mixer": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "painter": {
+     "unlocked": false,
+     "variants": [
+      "default",
+      "mirrored",
+      "double"
+     ]
+    },
+    "underground_belt": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "balancer": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "splitter",
+      "splitter-inverse"
+     ]
+    },
+    "trash": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "hub": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    }
+   }
+  },
+  {
+   "rewards": [
+    "reward_balancer",
+    "reward_blueprints",
+    "reward_freeplay",
+    "reward_logic_gates",
+    "reward_mixer",
+    "reward_painter",
+    "reward_storage",
+    "reward_underground_belt_tier_2",
+    "reward_virtual_processing"
+   ],
+   "buildings": {
+    "belt": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "storage": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "miner": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "cutter": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "rotator": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "stacker": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "mixer": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "painter": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "mirrored"
+     ]
+    },
+    "underground_belt": {
+     "unlocked": false,
+     "variants": [
+      "default",
+      "tier2"
+     ]
+    },
+    "balancer": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "trash": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "hub": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    }
+   }
+  },
+  {
+   "rewards": [
+    "reward_belt_reader",
+    "reward_cutter_quad",
+    "reward_display",
+    "reward_filter",
+    "reward_merger",
+    "reward_mixer",
+    "reward_painter_double",
+    "reward_splitter"
+   ],
+   "buildings": {
+    "belt": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "storage": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "miner": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "cutter": {
+     "unlocked": false,
+     "variants": [
+      "default",
+      "quad"
+     ]
+    },
+    "rotator": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "stacker": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "mixer": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "painter": {
+     "unlocked": false,
+     "variants": [
+      "default",
+      "mirrored",
+      "double"
+     ]
+    },
+    "underground_belt": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "balancer": {
+     "unlocked": false,
+     "variants": [
+      "default",
+      "merger",
+      "merger-inverse",
+      "splitter",
+      "splitter-inverse"
+     ]
+    },
+    "trash": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "hub": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    }
+   }
+  },
+  {
+   "rewards": [
+    "no_reward",
+    "reward_belt_reader",
+    "reward_blueprints",
+    "reward_cutter_and_trash",
+    "reward_cutter_quad",
+    "reward_display",
+    "reward_filter",
+    "reward_freeplay",
+    "reward_merger",
+    "reward_rotator_180",
+    "reward_rotator_ccw",
+    "reward_underground_belt_tier_2",
+    "reward_wires_painter_and_levers"
+   ],
+   "buildings": {
+    "belt": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "storage": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "miner": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "cutter": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "quad"
+     ]
+    },
+    "rotator": {
+     "unlocked": false,
+     "variants": [
+      "default",
+      "ccw",
+      "rotate180"
+     ]
+    },
+    "stacker": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "mixer": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "painter": {
+     "unlocked": false,
+     "variants": [
+      "default",
+      "mirrored",
+      "quad"
+     ]
+    },
+    "underground_belt": {
+     "unlocked": false,
+     "variants": [
+      "default",
+      "tier2"
+     ]
+    },
+    "balancer": {
+     "unlocked": false,
+     "variants": [
+      "default",
+      "merger",
+      "merger-inverse"
+     ]
+    },
+    "trash": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "hub": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    }
+   }
+  },
+  {
+   "rewards": [
+    "reward_constant_signal",
+    "reward_cutter_quad",
+    "reward_logic_gates",
+    "reward_miner_chainable",
+    "reward_mixer",
+    "reward_rotator",
+    "reward_rotator_180",
+    "reward_rotator_ccw",
+    "reward_stacker",
+    "reward_storage",
+    "reward_tunnel",
+    "reward_virtual_processing"
+   ],
+   "buildings": {
+    "belt": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "storage": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "miner": {
+     "unlocked": true,
+     "variants": [
+      "chainable"
+     ]
+    },
+    "cutter": {
+     "unlocked": false,
+     "variants": [
+      "default",
+      "quad"
+     ]
+    },
+    "rotator": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "ccw",
+      "rotate180"
+     ]
+    },
+    "stacker": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "mixer": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "painter": {
+     "unlocked": false,
+     "variants": [
+      "default",
+      "mirrored"
+     ]
+    },
+    "underground_belt": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "balancer": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "trash": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "hub": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    }
+   }
+  },
+  {
+   "rewards": [
+    "reward_belt_reader",
+    "reward_filter",
+    "reward_freeplay",
+    "reward_painter",
+    "reward_painter_double",
+    "reward_rotator_180",
+    "reward_rotator_ccw",
+    "reward_underground_belt_tier_2",
+    "reward_virtual_processing"
+   ],
+   "buildings": {
+    "belt": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "storage": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "miner": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "cutter": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "rotator": {
+     "unlocked": false,
+     "variants": [
+      "default",
+      "ccw",
+      "rotate180"
+     ]
+    },
+    "stacker": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "mixer": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "painter": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "mirrored",
+      "double"
+     ]
+    },
+    "underground_belt": {
+     "unlocked": false,
+     "variants": [
+      "default",
+      "tier2"
+     ]
+    },
+    "balancer": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "trash": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "hub": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    }
+   }
+  },
+  {
+   "rewards": [
+    "reward_balancer",
+    "reward_display",
+    "reward_logic_gates",
+    "reward_underground_belt_tier_2",
+    "reward_virtual_processing",
+    "reward_wires_painter_and_levers"
+   ],
+   "buildings": {
+    "belt": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "storage": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "miner": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "cutter": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "rotator": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "stacker": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "mixer": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "painter": {
+     "unlocked": false,
+     "variants": [
+      "default",
+      "mirrored",
+      "quad"
+     ]
+    },
+    "underground_belt": {
+     "unlocked": false,
+     "variants": [
+      "default",
+      "tier2"
+     ]
+    },
+    "balancer": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "trash": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "hub": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    }
+   }
+  },
+  {
+   "rewards": [
+    "reward_belt_reader",
+    "reward_filter",
+    "reward_freeplay",
+    "reward_mixer",
+    "reward_rotator",
+    "reward_rotator_ccw",
+    "reward_stacker",
+    "reward_storage"
+   ],
+   "buildings": {
+    "belt": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "storage": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "miner": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "cutter": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "rotator": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "ccw"
+     ]
+    },
+    "stacker": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "mixer": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "painter": {
+     "unlocked": false,
+     "variants": [
+      "default",
+      "mirrored"
+     ]
+    },
+    "underground_belt": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "balancer": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "trash": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "hub": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    }
+   }
+  },
+  {
+   "rewards": [
+    "reward_balancer",
+    "reward_blueprints",
+    "reward_constant_signal",
+    "reward_cutter_quad",
+    "reward_display",
+    "reward_rotator_180",
+    "reward_splitter",
+    "reward_stacker",
+    "reward_tunnel",
+    "reward_virtual_processing"
+   ],
+   "buildings": {
+    "belt": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "storage": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "miner": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "cutter": {
+     "unlocked": false,
+     "variants": [
+      "default",
+      "quad"
+     ]
+    },
+    "rotator": {
+     "unlocked": false,
+     "variants": [
+      "default",
+      "rotate180"
+     ]
+    },
+    "stacker": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "mixer": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "painter": {
+     "unlocked": false,
+     "variants": [
+      "default",
+      "mirrored"
+     ]
+    },
+    "underground_belt": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "balancer": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "splitter",
+      "splitter-inverse"
+     ]
+    },
+    "trash": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "hub": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    }
+   }
+  },
+  {
+   "rewards": [
+    "reward_belt_reader",
+    "reward_blueprints",
+    "reward_constant_signal",
+    "reward_filter",
+    "reward_logic_gates",
+    "reward_mixer",
+    "reward_rotator_180",
+    "reward_rotator_ccw",
+    "reward_splitter",
+    "reward_virtual_processing",
+    "reward_wires_painter_and_levers"
+   ],
+   "buildings": {
+    "belt": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "storage": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "miner": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "cutter": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "rotator": {
+     "unlocked": false,
+     "variants": [
+      "default",
+      "ccw",
+      "rotate180"
+     ]
+    },
+    "stacker": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "mixer": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "painter": {
+     "unlocked": false,
+     "variants": [
+      "default",
+      "mirrored",
+      "quad"
+     ]
+    },
+    "underground_belt": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "balancer": {
+     "unlocked": false,
+     "variants": [
+      "default",
+      "splitter",
+      "splitter-inverse"
+     ]
+    },
+    "trash": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "hub": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    }
+   }
+  },
+  {
+   "rewards": [
+    "no_reward",
+    "reward_belt_reader",
+    "reward_blueprints",
+    "reward_filter",
+    "reward_freeplay",
+    "reward_painter_double",
+    "reward_rotator",
+    "reward_splitter",
+    "reward_stacker",
+    "reward_tunnel",
+    "reward_wires_painter_and_levers"
+   ],
+   "buildings": {
+    "belt": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "storage": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "miner": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "cutter": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "rotator": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "stacker": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "mixer": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "painter": {
+     "unlocked": false,
+     "variants": [
+      "default",
+      "mirrored",
+      "double",
+      "quad"
+     ]
+    },
+    "underground_belt": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "balancer": {
+     "unlocked": false,
+     "variants": [
+      "default",
+      "splitter",
+      "splitter-inverse"
+     ]
+    },
+    "trash": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "hub": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    }
+   }
+  },
+  {
+   "rewards": [
+    "no_reward",
+    "reward_balancer",
+    "reward_belt_reader",
+    "reward_constant_signal",
+    "reward_filter",
+    "reward_freeplay",
+    "reward_logic_gates",
+    "reward_merger",
+    "reward_painter",
+    "reward_rotator_ccw",
+    "reward_splitter",
+    "reward_stacker",
+    "reward_storage",
+    "reward_tunnel",
+    "reward_underground_belt_tier_2"
+   ],
+   "buildings": {
+    "belt": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "storage": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "miner": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "cutter": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "rotator": {
+     "unlocked": false,
+     "variants": [
+      "default",
+      "ccw"
+     ]
+    },
+    "stacker": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "mixer": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "painter": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "mirrored"
+     ]
+    },
+    "underground_belt": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "tier2"
+     ]
+    },
+    "balancer": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "merger",
+      "merger-inverse",
+      "splitter",
+      "splitter-inverse"
+     ]
+    },
+    "trash": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "hub": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    }
+   }
+  },
+  {
+   "rewards": [
+    "reward_blueprints",
+    "reward_display",
+    "reward_rotator",
+    "reward_stacker",
+    "reward_virtual_processing"
+   ],
+   "buildings": {
+    "belt": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "storage": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "miner": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "cutter": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "rotator": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "stacker": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "mixer": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "painter": {
+     "unlocked": false,
+     "variants": [
+      "default",
+      "mirrored"
+     ]
+    },
+    "underground_belt": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "balancer": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "trash": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "hub": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    }
+   }
+  },
+  {
+   "rewards": [
+    "reward_balancer",
+    "reward_cutter_quad",
+    "reward_display",
+    "reward_freeplay",
+    "reward_logic_gates",
+    "reward_merger",
+    "reward_mixer",
+    "reward_painter",
+    "reward_rotator_ccw",
+    "reward_splitter",
+    "reward_underground_belt_tier_2"
+   ],
+   "buildings": {
+    "belt": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "storage": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "miner": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "cutter": {
+     "unlocked": false,
+     "variants": [
+      "default",
+      "quad"
+     ]
+    },
+    "rotator": {
+     "unlocked": false,
+     "variants": [
+      "default",
+      "ccw"
+     ]
+    },
+    "stacker": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "mixer": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "painter": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "mirrored"
+     ]
+    },
+    "underground_belt": {
+     "unlocked": false,
+     "variants": [
+      "default",
+      "tier2"
+     ]
+    },
+    "balancer": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "merger",
+      "merger-inverse",
+      "splitter",
+      "splitter-inverse"
+     ]
+    },
+    "trash": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "hub": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    }
+   }
+  },
+  {
+   "rewards": [
+    "no_reward",
+    "reward_balancer",
+    "reward_belt_reader",
+    "reward_blueprints",
+    "reward_constant_signal",
+    "reward_filter",
+    "reward_freeplay",
+    "reward_logic_gates",
+    "reward_merger",
+    "reward_miner_chainable",
+    "reward_painter",
+    "reward_painter_double",
+    "reward_rotator",
+    "reward_rotator_180",
+    "reward_stacker",
+    "reward_virtual_processing",
+    "reward_wires_painter_and_levers"
+   ],
+   "buildings": {
+    "belt": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "storage": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "miner": {
+     "unlocked": true,
+     "variants": [
+      "chainable"
+     ]
+    },
+    "cutter": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "rotator": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "rotate180"
+     ]
+    },
+    "stacker": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "mixer": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "painter": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "mirrored",
+      "double",
+      "quad"
+     ]
+    },
+    "underground_belt": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "balancer": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "merger",
+      "merger-inverse"
+     ]
+    },
+    "trash": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "hub": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    }
+   }
+  },
+  {
+   "rewards": [
+    "reward_balancer",
+    "reward_logic_gates",
+    "reward_painter_double",
+    "reward_rotator",
+    "reward_virtual_processing"
+   ],
+   "buildings": {
+    "belt": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "storage": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "miner": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "cutter": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "rotator": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "stacker": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "mixer": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "painter": {
+     "unlocked": false,
+     "variants": [
+      "default",
+      "mirrored",
+      "double"
+     ]
+    },
+    "underground_belt": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "balancer": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "trash": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "hub": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    }
+   }
+  },
+  {
+   "rewards": [
+    "reward_belt_reader",
+    "reward_blueprints",
+    "reward_cutter_and_trash",
+    "reward_cutter_quad",
+    "reward_freeplay",
+    "reward_logic_gates",
+    "reward_rotator_180",
+    "reward_splitter",
+    "reward_storage",
+    "reward_underground_belt_tier_2",
+    "reward_wires_painter_and_levers"
+   ],
+   "buildings": {
+    "belt": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "storage": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "miner": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "cutter": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "quad"
+     ]
+    },
+    "rotator": {
+     "unlocked": false,
+     "variants": [
+      "default",
+      "rotate180"
+     ]
+    },
+    "stacker": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "mixer": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "painter": {
+     "unlocked": false,
+     "variants": [
+      "default",
+      "mirrored",
+      "quad"
+     ]
+    },
+    "underground_belt": {
+     "unlocked": false,
+     "variants": [
+      "default",
+      "tier2"
+     ]
+    },
+    "balancer": {
+     "unlocked": false,
+     "variants": [
+      "default",
+      "splitter",
+      "splitter-inverse"
+     ]
+    },
+    "trash": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "hub": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    }
+   }
+  },
+  {
+   "rewards": [
+    "no_reward",
+    "reward_belt_reader",
+    "reward_blueprints",
+    "reward_cutter_and_trash",
+    "reward_cutter_quad",
+    "reward_freeplay",
+    "reward_logic_gates",
+    "reward_miner_chainable",
+    "reward_painter",
+    "reward_rotator",
+    "reward_rotator_ccw",
+    "reward_stacker",
+    "reward_storage",
+    "reward_underground_belt_tier_2"
+   ],
+   "buildings": {
+    "belt": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "storage": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "miner": {
+     "unlocked": true,
+     "variants": [
+      "chainable"
+     ]
+    },
+    "cutter": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "quad"
+     ]
+    },
+    "rotator": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "ccw"
+     ]
+    },
+    "stacker": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "mixer": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "painter": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "mirrored"
+     ]
+    },
+    "underground_belt": {
+     "unlocked": false,
+     "variants": [
+      "default",
+      "tier2"
+     ]
+    },
+    "balancer": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "trash": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "hub": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    }
+   }
+  },
+  {
+   "rewards": [
+    "no_reward",
+    "reward_balancer",
+    "reward_belt_reader",
+    "reward_merger",
+    "reward_mixer",
+    "reward_rotator",
+    "reward_rotator_180",
+    "reward_rotator_ccw",
+    "reward_splitter",
+    "reward_stacker",
+    "reward_virtual_processing"
+   ],
+   "buildings": {
+    "belt": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "storage": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "miner": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "cutter": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "rotator": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "ccw",
+      "rotate180"
+     ]
+    },
+    "stacker": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "mixer": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "painter": {
+     "unlocked": false,
+     "variants": [
+      "default",
+      "mirrored"
+     ]
+    },
+    "underground_belt": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "balancer": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "merger",
+      "merger-inverse",
+      "splitter",
+      "splitter-inverse"
+     ]
+    },
+    "trash": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "hub": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    }
+   }
+  },
+  {
+   "rewards": [
+    "no_reward",
+    "reward_balancer",
+    "reward_constant_signal",
+    "reward_cutter_quad",
+    "reward_painter",
+    "reward_rotator_ccw",
+    "reward_splitter",
+    "reward_tunnel",
+    "reward_virtual_processing"
+   ],
+   "buildings": {
+    "belt": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "storage": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "miner": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "cutter": {
+     "unlocked": false,
+     "variants": [
+      "default",
+      "quad"
+     ]
+    },
+    "rotator": {
+     "unlocked": false,
+     "variants": [
+      "default",
+      "ccw"
+     ]
+    },
+    "stacker": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "mixer": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "painter": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "mirrored"
+     ]
+    },
+    "underground_belt": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "balancer": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "splitter",
+      "splitter-inverse"
+     ]
+    },
+    "trash": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "hub": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    }
+   }
+  },
+  {
+   "rewards": [
+    "reward_cutter_and_trash",
+    "reward_display",
+    "reward_freeplay",
+    "reward_logic_gates",
+    "reward_miner_chainable",
+    "reward_painter",
+    "reward_splitter",
+    "reward_stacker",
+    "reward_tunnel"
+   ],
+   "buildings": {
+    "belt": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "storage": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "miner": {
+     "unlocked": true,
+     "variants": [
+      "chainable"
+     ]
+    },
+    "cutter": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "rotator": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "stacker": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "mixer": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "painter": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "mirrored"
+     ]
+    },
+    "underground_belt": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "balancer": {
+     "unlocked": false,
+     "variants": [
+      "default",
+      "splitter",
+      "splitter-inverse"
+     ]
+    },
+    "trash": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "hub": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    }
+   }
+  },
+  {
+   "rewards": [
+    "reward_cutter_quad",
+    "reward_display",
+    "reward_freeplay",
+    "reward_storage",
+    "reward_virtual_processing"
+   ],
+   "buildings": {
+    "belt": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "storage": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "miner": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "cutter": {
+     "unlocked": false,
+     "variants": [
+      "default",
+      "quad"
+     ]
+    },
+    "rotator": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "stacker": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "mixer": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "painter": {
+     "unlocked": false,
+     "variants": [
+      "default",
+      "mirrored"
+     ]
+    },
+    "underground_belt": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "balancer": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "trash": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "hub": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    }
+   }
+  },
+  {
+   "rewards": [
+    "reward_cutter_and_trash",
+    "reward_cutter_quad",
+    "reward_logic_gates",
+    "reward_merger",
+    "reward_miner_chainable",
+    "reward_mixer",
+    "reward_painter_double",
+    "reward_rotator",
+    "reward_stacker",
+    "reward_underground_belt_tier_2",
+    "reward_wires_painter_and_levers"
+   ],
+   "buildings": {
+    "belt": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "storage": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "miner": {
+     "unlocked": true,
+     "variants": [
+      "chainable"
+     ]
+    },
+    "cutter": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "quad"
+     ]
+    },
+    "rotator": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "stacker": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "mixer": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "painter": {
+     "unlocked": false,
+     "variants": [
+      "default",
+      "mirrored",
+      "double",
+      "quad"
+     ]
+    },
+    "underground_belt": {
+     "unlocked": false,
+     "variants": [
+      "default",
+      "tier2"
+     ]
+    },
+    "balancer": {
+     "unlocked": false,
+     "variants": [
+      "default",
+      "merger",
+      "merger-inverse"
+     ]
+    },
+    "trash": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "hub": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    }
+   }
+  },
+  {
+   "rewards": [
+    "reward_balancer",
+    "reward_belt_reader",
+    "reward_blueprints",
+    "reward_cutter_quad",
+    "reward_display",
+    "reward_filter",
+    "reward_freeplay",
+    "reward_logic_gates",
+    "reward_painter_double",
+    "reward_tunnel",
+    "reward_virtual_processing"
+   ],
+   "buildings": {
+    "belt": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "storage": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "miner": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "cutter": {
+     "unlocked": false,
+     "variants": [
+      "default",
+      "quad"
+     ]
+    },
+    "rotator": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "stacker": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "mixer": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "painter": {
+     "unlocked": false,
+     "variants": [
+      "default",
+      "mirrored",
+      "double"
+     ]
+    },
+    "underground_belt": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "balancer": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "trash": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "hub": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    }
+   }
+  },
+  {
+   "rewards": [
+    "reward_balancer",
+    "reward_constant_signal",
+    "reward_display",
+    "reward_logic_gates",
+    "reward_miner_chainable",
+    "reward_painter_double",
+    "reward_rotator_ccw",
+    "reward_stacker",
+    "reward_storage"
+   ],
+   "buildings": {
+    "belt": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "storage": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "miner": {
+     "unlocked": true,
+     "variants": [
+      "chainable"
+     ]
+    },
+    "cutter": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "rotator": {
+     "unlocked": false,
+     "variants": [
+      "default",
+      "ccw"
+     ]
+    },
+    "stacker": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "mixer": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "painter": {
+     "unlocked": false,
+     "variants": [
+      "default",
+      "mirrored",
+      "double"
+     ]
+    },
+    "underground_belt": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "balancer": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "trash": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "hub": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    }
+   }
+  },
+  {
+   "rewards": [
+    "no_reward",
+    "reward_belt_reader",
+    "reward_constant_signal",
+    "reward_filter",
+    "reward_merger",
+    "reward_painter_double",
+    "reward_splitter",
+    "reward_stacker",
+    "reward_storage",
+    "reward_virtual_processing"
+   ],
+   "buildings": {
+    "belt": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "storage": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "miner": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "cutter": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "rotator": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "stacker": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "mixer": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "painter": {
+     "unlocked": false,
+     "variants": [
+      "default",
+      "mirrored",
+      "double"
+     ]
+    },
+    "underground_belt": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "balancer": {
+     "unlocked": false,
+     "variants": [
+      "default",
+      "merger",
+      "merger-inverse",
+      "splitter",
+      "splitter-inverse"
+     ]
+    },
+    "trash": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "hub": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    }
+   }
+  },
+  {
+   "rewards": [
+    "reward_belt_reader",
+    "reward_filter",
+    "reward_freeplay",
+    "reward_merger",
+    "reward_miner_chainable",
+    "reward_rotator_ccw",
+    "reward_splitter",
+    "reward_tunnel"
+   ],
+   "buildings": {
+    "belt": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "storage": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "miner": {
+     "unlocked": true,
+     "variants": [
+      "chainable"
+     ]
+    },
+    "cutter": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "rotator": {
+     "unlocked": false,
+     "variants": [
+      "default",
+      "ccw"
+     ]
+    },
+    "stacker": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "mixer": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "painter": {
+     "unlocked": false,
+     "variants": [
+      "default",
+      "mirrored"
+     ]
+    },
+    "underground_belt": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "balancer": {
+     "unlocked": false,
+     "variants": [
+      "default",
+      "merger",
+      "merger-inverse",
+      "splitter",
+      "splitter-inverse"
+     ]
+    },
+    "trash": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "hub": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    }
+   }
+  },
+  {
+   "rewards": [
+    "reward_balancer",
+    "reward_blueprints",
+    "reward_cutter_and_trash",
+    "reward_cutter_quad",
+    "reward_filter",
+    "reward_logic_gates",
+    "reward_miner_chainable",
+    "reward_painter",
+    "reward_painter_double",
+    "reward_rotator",
+    "reward_rotator_180",
+    "reward_storage",
+    "reward_tunnel",
+    "reward_virtual_processing"
+   ],
+   "buildings": {
+    "belt": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "storage": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "miner": {
+     "unlocked": true,
+     "variants": [
+      "chainable"
+     ]
+    },
+    "cutter": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "quad"
+     ]
+    },
+    "rotator": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "rotate180"
+     ]
+    },
+    "stacker": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "mixer": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "painter": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "mirrored",
+      "double"
+     ]
+    },
+    "underground_belt": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "balancer": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "trash": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "hub": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    }
+   }
+  },
+  {
+   "rewards": [
+    "reward_constant_signal",
+    "reward_logic_gates",
+    "reward_merger",
+    "reward_painter",
+    "reward_rotator_ccw"
+   ],
+   "buildings": {
+    "belt": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "storage": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "miner": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "cutter": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "rotator": {
+     "unlocked": false,
+     "variants": [
+      "default",
+      "ccw"
+     ]
+    },
+    "stacker": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "mixer": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "painter": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "mirrored"
+     ]
+    },
+    "underground_belt": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "balancer": {
+     "unlocked": false,
+     "variants": [
+      "default",
+      "merger",
+      "merger-inverse"
+     ]
+    },
+    "trash": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "hub": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    }
+   }
+  },
+  {
+   "rewards": [
+    "reward_constant_signal",
+    "reward_cutter_and_trash",
+    "reward_filter",
+    "reward_freeplay",
+    "reward_logic_gates",
+    "reward_mixer",
+    "reward_painter",
+    "reward_rotator_ccw",
+    "reward_splitter",
+    "reward_storage",
+    "reward_tunnel",
+    "reward_virtual_processing"
+   ],
+   "buildings": {
+    "belt": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "storage": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "miner": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "cutter": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "rotator": {
+     "unlocked": false,
+     "variants": [
+      "default",
+      "ccw"
+     ]
+    },
+    "stacker": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "mixer": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "painter": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "mirrored"
+     ]
+    },
+    "underground_belt": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "balancer": {
+     "unlocked": false,
+     "variants": [
+      "default",
+      "splitter",
+      "splitter-inverse"
+     ]
+    },
+    "trash": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "hub": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    }
+   }
+  },
+  {
+   "rewards": [
+    "reward_blueprints",
+    "reward_constant_signal",
+    "reward_cutter_quad",
+    "reward_logic_gates",
+    "reward_underground_belt_tier_2",
+    "reward_virtual_processing",
+    "reward_wires_painter_and_levers"
+   ],
+   "buildings": {
+    "belt": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "storage": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "miner": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "cutter": {
+     "unlocked": false,
+     "variants": [
+      "default",
+      "quad"
+     ]
+    },
+    "rotator": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "stacker": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "mixer": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "painter": {
+     "unlocked": false,
+     "variants": [
+      "default",
+      "mirrored",
+      "quad"
+     ]
+    },
+    "underground_belt": {
+     "unlocked": false,
+     "variants": [
+      "default",
+      "tier2"
+     ]
+    },
+    "balancer": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "trash": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "hub": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    }
+   }
+  },
+  {
+   "rewards": [
+    "no_reward",
+    "reward_balancer",
+    "reward_belt_reader",
+    "reward_blueprints",
+    "reward_constant_signal",
+    "reward_cutter_and_trash",
+    "reward_mixer",
+    "reward_painter",
+    "reward_painter_double",
+    "reward_storage",
+    "reward_virtual_processing",
+    "reward_wires_painter_and_levers"
+   ],
+   "buildings": {
+    "belt": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "storage": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "miner": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "cutter": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "rotator": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "stacker": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "mixer": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "painter": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "mirrored",
+      "double",
+      "quad"
+     ]
+    },
+    "underground_belt": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "balancer": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "trash": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "hub": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    }
+   }
+  },
+  {
+   "rewards": [
+    "reward_belt_reader",
+    "reward_display",
+    "reward_logic_gates",
+    "reward_painter",
+    "reward_rotator",
+    "reward_rotator_ccw",
+    "reward_splitter",
+    "reward_tunnel",
+    "reward_virtual_processing",
+    "reward_wires_painter_and_levers"
+   ],
+   "buildings": {
+    "belt": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "storage": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "miner": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "cutter": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "rotator": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "ccw"
+     ]
+    },
+    "stacker": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "mixer": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "painter": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "mirrored",
+      "quad"
+     ]
+    },
+    "underground_belt": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "balancer": {
+     "unlocked": false,
+     "variants": [
+      "default",
+      "splitter",
+      "splitter-inverse"
+     ]
+    },
+    "trash": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "hub": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    }
+   }
+  },
+  {
+   "rewards": [
+    "no_reward",
+    "reward_balancer",
+    "reward_belt_reader",
+    "reward_blueprints",
+    "reward_constant_signal",
+    "reward_cutter_and_trash",
+    "reward_filter",
+    "reward_logic_gates",
+    "reward_merger",
+    "reward_rotator_180",
+    "reward_storage",
+    "reward_underground_belt_tier_2",
+    "reward_virtual_processing"
+   ],
+   "buildings": {
+    "belt": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "storage": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "miner": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "cutter": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "rotator": {
+     "unlocked": false,
+     "variants": [
+      "default",
+      "rotate180"
+     ]
+    },
+    "stacker": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "mixer": {
+     "unlocked": false,
+     "variants": [
+      "default"
+     ]
+    },
+    "painter": {
+     "unlocked": false,
+     "variants": [
+      "default",
+      "mirrored"
+     ]
+    },
+    "underground_belt": {
+     "unlocked": false,
+     "variants": [
+      "default",
+      "tier2"
+     ]
+    },
+    "balancer": {
+     "unlocked": true,
+     "variants": [
+      "default",
+      "merger",
+      "merger-inverse"
+     ]
+    },
+    "trash": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    },
+    "hub": {
+     "unlocked": true,
+     "variants": [
+      "default"
+     ]
+    }
+   }
+  }
+ ]
+}

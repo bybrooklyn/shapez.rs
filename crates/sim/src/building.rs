@@ -14,8 +14,10 @@ use crate::entity::{
     SlotPos, StaticMapEntity, Storage, UndergroundBelt, UndergroundMode,
 };
 use crate::geometry::{Direction, Rotation, TileVec};
+use crate::hub_goals::HubGoals;
 use crate::item::ItemType;
 use crate::item_processor::{ItemProcessor, ProcessingRequirement, ProcessorType};
+use crate::levels::Reward;
 use crate::map::{BaseMap, Layer};
 
 /// `StaticMapEntity.code`.
@@ -281,6 +283,88 @@ impl MetaBuilding {
     /// `getIsRotateable()`.
     pub fn is_rotateable(self) -> bool {
         !matches!(self, MetaBuilding::Trash | MetaBuilding::Hub)
+    }
+
+    /// `getIsUnlocked(root)` in the regular game mode.
+    pub fn is_unlocked(self, goals: &HubGoals) -> bool {
+        let reward = match self {
+            MetaBuilding::Cutter | MetaBuilding::Trash => Reward::CutterAndTrash,
+            MetaBuilding::Rotator => Reward::Rotator,
+            MetaBuilding::Stacker => Reward::Stacker,
+            MetaBuilding::Mixer => Reward::Mixer,
+            MetaBuilding::Painter => Reward::Painter,
+            MetaBuilding::Balancer => Reward::Balancer,
+            MetaBuilding::UndergroundBelt => Reward::Tunnel,
+            MetaBuilding::Storage => Reward::Storage,
+            MetaBuilding::Belt | MetaBuilding::Miner | MetaBuilding::Hub => return true,
+        };
+        goals.is_reward_unlocked(reward)
+    }
+
+    /// `getAvailableVariants(root)` in the regular game mode (which isn't
+    /// deterministic and supports wires).
+    pub fn available_variants(self, goals: &HubGoals) -> Vec<Variant> {
+        let has = |r| goals.is_reward_unlocked(r);
+        let mut v = vec![Variant::Default];
+        match self {
+            MetaBuilding::Balancer => {
+                if has(Reward::Merger) {
+                    v.extend([Variant::Merger, Variant::MergerInverse]);
+                }
+                if has(Reward::Splitter) {
+                    v.extend([Variant::Splitter, Variant::SplitterInverse]);
+                }
+            }
+            MetaBuilding::UndergroundBelt => {
+                if has(Reward::UndergroundBeltTier2) {
+                    v.push(Variant::Tier2);
+                }
+            }
+            MetaBuilding::Miner => {
+                if has(Reward::MinerChainable) {
+                    v = vec![Variant::Chainable];
+                }
+            }
+            MetaBuilding::Cutter => {
+                if has(Reward::CutterQuad) {
+                    v.push(Variant::Quad);
+                }
+            }
+            MetaBuilding::Rotator => {
+                if has(Reward::RotatorCcw) {
+                    v.push(Variant::Ccw);
+                }
+                if has(Reward::Rotator180) {
+                    v.push(Variant::Rotate180);
+                }
+            }
+            MetaBuilding::Painter => {
+                v.push(Variant::Mirrored);
+                if has(Reward::PainterDouble) {
+                    v.push(Variant::Double);
+                }
+                if has(Reward::WiresPainterAndLevers) {
+                    v.push(Variant::Quad);
+                }
+            }
+            _ => {}
+        }
+        v
+    }
+
+    /// `getHasDirectionLockAvailable(variant)`: drag-placing draws a line.
+    pub fn has_direction_lock(self) -> bool {
+        self == MetaBuilding::Belt
+    }
+
+    /// `getRotateAutomaticallyWhilePlacing(variant)`.
+    pub fn rotates_automatically_while_placing(self) -> bool {
+        self == MetaBuilding::Belt
+    }
+
+    /// `getStayInPlacementMode()`.
+    pub fn stays_in_placement_mode(self) -> bool {
+        matches!(self, MetaBuilding::Belt | MetaBuilding::UndergroundBelt)
     }
 
     /// `createEntity({ origin, rotation, originalRotation, rotationVariant, variant })`:

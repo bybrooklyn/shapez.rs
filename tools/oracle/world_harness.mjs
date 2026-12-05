@@ -147,7 +147,7 @@ for (const metaBuilding of Object.values(BUILDINGS)) {
 }
 buildBuildingCodeCache();
 
-const META = Object.fromEntries(
+export const META = Object.fromEntries(
     Object.entries(BUILDINGS).map(([k, cls]) => [k, gMetaBuildingRegistry.findByClass(cls)])
 );
 
