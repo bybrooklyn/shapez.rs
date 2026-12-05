@@ -70,6 +70,8 @@ const { BOOL_TRUE_SINGLETON, BOOL_FALSE_SINGLETON } = await import(gameUrl("item
 const { ShapeDefinition } = await import(gameUrl("shape_definition.js"));
 const { BeltPath } = await import(gameUrl("belt_path.js"));
 const { ShapeDefinitionManager } = await import(gameUrl("shape_definition_manager.js"));
+const { ProductionAnalytics } = await import(gameUrl("production_analytics.js"));
+const { RegularGameMode } = await import(gameUrl("modes/regular.js"));
 
 const BUILDINGS = {
     belt: (await import(gameUrl("buildings/belt.js"))).MetaBeltBuilding,
@@ -81,6 +83,9 @@ const BUILDINGS = {
     mixer: (await import(gameUrl("buildings/mixer.js"))).MetaMixerBuilding,
     painter: (await import(gameUrl("buildings/painter.js"))).MetaPainterBuilding,
     underground_belt: (await import(gameUrl("buildings/underground_belt.js"))).MetaUndergroundBeltBuilding,
+    balancer: (await import(gameUrl("buildings/balancer.js"))).MetaBalancerBuilding,
+    trash: (await import(gameUrl("buildings/trash.js"))).MetaTrashBuilding,
+    hub: (await import(gameUrl("buildings/hub.js"))).MetaHubBuilding,
     // Never placed; registered because the wire system looks it up every tick.
     wire: (await import(gameUrl("buildings/wire.js"))).MetaWireBuilding,
 };
@@ -94,6 +99,16 @@ const BUILDINGS = {
             this.__boundTarget = result.acceptor ? result.entity.uid : null;
         }
         return result;
+    };
+}
+
+// Instrumentation only: count analytics slices so the snapshot can name them
+// by absolute index (the history arrays shift).
+{
+    const original = ProductionAnalytics.prototype.startNewSlice;
+    ProductionAnalytics.prototype.startNewSlice = function () {
+        this.__sliceCount = (this.__sliceCount ?? 0) + 1;
+        return original.call(this);
     };
 }
 
@@ -151,7 +166,14 @@ export function itemKey(item) {
 
 export const DEFAULT_IMPROVEMENTS = { belt: 1, miner: 1, processors: 1, painting: 1 };
 
-export function createWorld({ seed, tickRate = 60, improvements = DEFAULT_IMPROVEMENTS }) {
+/**
+ * `goals: true` builds the real story machinery instead of the bare speed
+ * table: a regular game mode's level and upgrade tables (RegularGameMode's own
+ * methods), a real HubGoals (constructor and all), a real ProductionAnalytics
+ * updated after every frame like GameCore.tick, and the hub placed at (-2,-2)
+ * before the game counts as initialized, like GameCore.initNewGame.
+ */
+export function createWorld({ seed, tickRate = 60, improvements = DEFAULT_IMPROVEMENTS, goals = false }) {
     const root = {};
     root.gameInitialized = false;
     root.bulkOperationRunning = false;
@@ -177,14 +199,24 @@ export function createWorld({ seed, tickRate = 60, improvements = DEFAULT_IMPROV
         getSupportsWires: () => true,
         getIsDeterministic: () => false,
     };
+    if (goals) {
+        root.gameMode.getUpgrades = RegularGameMode.prototype.getUpgrades;
+        root.gameMode.getLevelDefinitions = RegularGameMode.prototype.getLevelDefinitions;
+        root.gameMode.getIsFreeplayAvailable = RegularGameMode.prototype.getIsFreeplayAvailable;
+        root.gameMode.hasHub = () => true;
+        // Release value (dev builds use 1 second).
+        globalConfig.analyticsSliceDurationSeconds = 10;
+    }
     root.camera = { getIsMapOverlayActive: () => false };
     root.hud = { shouldPauseGame: () => false, parts: {} };
 
     root.time = new GameTime(root);
     root.dynamicTickrate = new DynamicTickrate(root);
-    root.hubGoals = Object.create(HubGoals.prototype);
-    root.hubGoals.root = root;
-    root.hubGoals.upgradeImprovements = { ...improvements };
+    if (!goals) {
+        root.hubGoals = Object.create(HubGoals.prototype);
+        root.hubGoals.root = root;
+        root.hubGoals.upgradeImprovements = { ...improvements };
+    }
 
     root.shapeDefinitionMgr = new ShapeDefinitionManager(root);
     root.map = new BaseMap(root);
@@ -192,6 +224,22 @@ export function createWorld({ seed, tickRate = 60, improvements = DEFAULT_IMPROV
     root.entityMgr = new EntityManager(root);
     root.logic = new GameLogic(root);
     root.systemMgr = new GameSystemManager(root);
+    if (goals) {
+        root.hubGoals = new HubGoals(root);
+        Object.assign(root.hubGoals.upgradeImprovements, improvements);
+        root.productionAnalytics = new ProductionAnalytics(root);
+        // GameCore.initNewGame
+        const hub = META.hub.createEntity({
+            root,
+            origin: new Vector(-2, -2),
+            rotation: 0,
+            originalRotation: 0,
+            rotationVariant: 0,
+            variant: defaultBuildingVariant,
+        });
+        root.map.placeStaticEntity(hub);
+        root.entityMgr.registerEntity(hub);
+    }
     root.gameInitialized = true;
 
     // GameCore.updateLogic(), minus the dev-only switches (all off).
@@ -254,11 +302,27 @@ export function createWorld({ seed, tickRate = 60, improvements = DEFAULT_IMPROV
                 ++ticks;
                 return updateLogic();
             });
+            if (goals) {
+                root.productionAnalytics.update();
+            }
             return ticks;
         },
         /** Exactly one logic tick (a frame of exactly deltaMs). */
         tick() {
             return this.advance(root.dynamicTickrate.deltaMs);
+        },
+        /** HubGoals.handleDefinitionDelivered, as the hub's processor calls it. */
+        deliver(shortKey) {
+            root.hubGoals.handleDefinitionDelivered(root.shapeDefinitionMgr.getShapeFromShortKey(shortKey));
+        },
+        /** HubGoals.tryUnlockUpgrade (the shop's buy button). */
+        unlock(upgradeId) {
+            return root.hubGoals.tryUnlockUpgrade(upgradeId);
+        },
+        /** Jumps to a level (for testing goals deep into freeplay). */
+        setLevel(level) {
+            root.hubGoals.level = level;
+            root.hubGoals.computeNextGoal();
         },
         setImprovement(key, value) {
             root.hubGoals.upgradeImprovements[key] = value;
@@ -309,6 +373,30 @@ function snapshotWorld(root) {
             path.boundAcceptor ? path.__boundTarget : null,
         ];
     });
+    if (root.productionAnalytics) {
+        const hg = root.hubGoals;
+        const goal = hg.currentGoal;
+        out.hg = [
+            hg.level,
+            [goal.definition.getHash(), goal.required, goal.reward, goal.throughputOnly ? 1 : 0],
+            [...hg.gainedRewards],
+            Object.entries(hg.storedShapes),
+            Object.entries(hg.upgradeLevels),
+            Object.entries(hg.upgradeImprovements),
+        ];
+        const pa = root.productionAnalytics;
+        const count = pa.__sliceCount;
+        out.an = [pa.lastAnalyticsSlice, count];
+        for (const source of ["produced", "stored", "delivered"]) {
+            const slices = pa.history[source];
+            slices.forEach((slice, i) => {
+                const entries = Object.entries(slice);
+                if (entries.length) {
+                    out[`an:${source}:${count - slices.length + i}`] = entries;
+                }
+            });
+        }
+    }
     for (const [uid, entity] of root.entityMgr.entities) {
         const c = entity.components;
         const s = c.StaticMapEntity;

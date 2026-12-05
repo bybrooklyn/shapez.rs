@@ -10,8 +10,10 @@
 //! [`World::update_logic`], which updates the systems in upstream's order
 //! (`GameSystemManager.systemUpdateOrder`). The systems ported so far, in
 //! that order: belt, underground belt, miner, storage, item processor, item
-//! ejector. Upstream's other systems either have nothing to do in a world of
-//! these buildings (filter, item producer, hub, wires, logic gates, display,
+//! ejector. After the ticks of a frame, production statistics may start a
+//! new slice. Upstream's other systems either have nothing to do in a world of
+//! these buildings (filter, item producer, hub (only feeds its wire output),
+//! wires, logic gates, display,
 //! constant producer, goal acceptor, ...) or are render-only (item acceptor
 //! animations, map resources, static map entities, belt underlays,
 //! processor overlays); see PARITY.md.
@@ -32,12 +34,14 @@
 //! The stale-area checkers and the miner flag only grow a rectangle or set a
 //! flag, so their order relative to each other doesn't matter.
 
+use crate::analytics::ProductionAnalytics;
 use crate::belt::BeltSystem;
 use crate::building::{MetaBuilding, Variant, building_data};
 use crate::ejector::StaleArea;
 use crate::entity::{Entity, EntityId, EntityManager};
 use crate::geometry::{Rotation, TileVec};
-use crate::hub_goals::Improvements;
+use crate::hub_goals::{HubGoals, Improvements};
+use crate::levels::UpgradeId;
 use crate::map::BaseMap;
 use crate::time::{DynamicTickrate, GameTime};
 
@@ -65,12 +69,18 @@ pub struct World {
     pub game_initialized: bool,
     /// `root.immutableOperationRunning`.
     pub immutable_operation_running: bool,
+    /// `root.hubGoals`: level, rewards, stored shapes, upgrade levels.
+    pub hub_goals: HubGoals,
+    /// `root.productionAnalytics`.
+    pub analytics: ProductionAnalytics,
 }
 
 impl World {
     /// A fresh, initialized world at the given tick rate (the setting
     /// `refreshRate`, default 60) and upgrade levels.
     pub fn new(seed: i64, tick_rate: f64, improvements: Improvements) -> World {
+        let hub_goals = HubGoals::new(seed);
+        let analytics = ProductionAnalytics::new(&hub_goals.stored_shapes);
         World {
             map: BaseMap::new(seed),
             entities: EntityManager::new(),
@@ -84,7 +94,38 @@ impl World {
             enable_tunnel_smartplace: true,
             game_initialized: true,
             immutable_operation_running: false,
+            hub_goals,
+            analytics,
         }
+    }
+
+    /// A new regular game (`GameCore.initNewGame`): a fresh world with the
+    /// hub placed at (-2, -2), before the game counts as initialized (so no
+    /// system reacts to it being added).
+    pub fn new_game(seed: i64, tick_rate: f64, improvements: Improvements) -> World {
+        let mut world = World::new(seed, tick_rate, improvements);
+        world.game_initialized = false;
+        let hub = MetaBuilding::Hub.create_entity(
+            TileVec::new(-2, -2),
+            Rotation::R0,
+            Rotation::R0,
+            0,
+            Variant::Default,
+        );
+        let uid = world.entities.generate_uid();
+        world
+            .map
+            .place_static_entity(uid, hub.static_map.tile_space_bounds(), hub.layer);
+        world.register_entity(hub, uid);
+        world.game_initialized = true;
+        world
+    }
+
+    /// `HubGoals.tryUnlockUpgrade(upgradeId)`: buys the next tier of an
+    /// upgrade if the hub has stored enough shapes.
+    pub fn try_unlock_upgrade(&mut self, id: UpgradeId) -> bool {
+        self.hub_goals
+            .try_unlock_upgrade(id, &mut self.improvements)
     }
 
     /// A fresh world with upstream's defaults: 60 ticks per second, no
@@ -311,6 +352,9 @@ impl World {
             self.update_logic();
             self.time.advance_clock(&self.tickrate);
         }
+        // GameCore.tick: productionAnalytics.update() after the ticks.
+        self.analytics
+            .update(self.time.now(), &self.hub_goals.stored_shapes);
         ticks
     }
 

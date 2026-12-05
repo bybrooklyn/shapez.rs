@@ -144,7 +144,7 @@ impl Shape {
     ///
     /// Internal constructor mirroring `new ShapeDefinition({ layers })`. Panics
     /// in debug if more than [`MAX_LAYERS`] layers are supplied.
-    fn from_layers(src: &[Layer]) -> Shape {
+    pub(crate) fn from_layers(src: &[Layer]) -> Shape {
         debug_assert!(src.len() <= MAX_LAYERS, "too many layers: {}", src.len());
         let mut layers = [EMPTY_LAYER; MAX_LAYERS];
         let len = src.len().min(MAX_LAYERS);

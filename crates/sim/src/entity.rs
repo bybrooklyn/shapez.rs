@@ -469,6 +469,9 @@ pub struct Entity {
     pub underground_belt: Option<UndergroundBelt>,
     pub miner: Option<Miner>,
     pub item_processor: Option<ItemProcessor>,
+    /// `HubComponent` (a marker; the hub system only feeds the goal to its
+    /// wire output, which is not ported).
+    pub hub: bool,
 }
 
 /// `EntityManager`: owns all registered entities.

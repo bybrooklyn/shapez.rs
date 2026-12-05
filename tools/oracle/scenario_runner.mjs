@@ -3,7 +3,9 @@
 // full simulation state (see snapshotWorld in world_harness.mjs for the keys).
 //
 // Scenario spec:
-//   { name, params: { seed, tickRate, improvements }, ops: [...], lowerLayerProbes: [[x, y]...] }
+//   { name, params: { seed, tickRate, improvements, goals? }, ops: [...], lowerLayerProbes: [[x, y]...] }
+// (goals: true = a new regular game with the hub and the real goal/upgrade
+// machinery and production statistics; see createWorld.)
 // Operations:
 //   { op: "place", building, variant?, x, y, rotation }  -> uid | null
 //   { op: "remove", x, y }                               -> bool
@@ -11,6 +13,10 @@
 //   { op: "tick", n }                                    -> logic ticks run (n)
 //   { op: "advance", ms }                                -> logic ticks run (GameTime.performTicks)
 //   { op: "improve", key, value }                        -> null (sets upgradeImprovements[key])
+//   { op: "deliver", shape, n? }                         -> null (hub receives the shape n times)
+//   { op: "deliverGoal", n? }                            -> null (hub receives the current goal shape n times)
+//   { op: "unlock", upgrade }                            -> bool (HubGoals.tryUnlockUpgrade)
+//   { op: "setLevel", level }                            -> null (jump to a level, recompute the goal)
 // Recorded per op: `result` and `d` = { set: {key: row}, del: [key] } relative
 // to the state after the previous op (the first delta is relative to {}).
 
@@ -46,6 +52,25 @@ export function runScenario(spec, integrityReports) {
                 break;
             case "improve":
                 world.setImprovement(op.key, op.value);
+                result = null;
+                break;
+            case "deliver":
+                for (let i = 0; i < (op.n ?? 1); ++i) {
+                    world.deliver(op.shape);
+                }
+                result = null;
+                break;
+            case "deliverGoal":
+                for (let i = 0; i < (op.n ?? 1); ++i) {
+                    world.deliver(world.root.hubGoals.currentGoal.definition.getHash());
+                }
+                result = null;
+                break;
+            case "unlock":
+                result = world.unlock(op.upgrade);
+                break;
+            case "setLevel":
+                world.setLevel(op.level);
                 result = null;
                 break;
             default:

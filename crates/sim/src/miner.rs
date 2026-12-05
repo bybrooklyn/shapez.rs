@@ -69,7 +69,8 @@ impl World {
                 let buffer = f64::min(time_since_mine - mine_duration, self.tickrate.delta_seconds);
                 let item = self.miner_mut(id).cached_mined_item.expect("set above");
                 if self.miner_try_perform_eject(id, item) {
-                    // (Upstream dispatches itemProduced for statistics.)
+                    // signals.itemProduced
+                    self.analytics.on_item_produced(&item);
                     self.miner_mut(id).last_mining_time = now - buffer;
                 }
             }

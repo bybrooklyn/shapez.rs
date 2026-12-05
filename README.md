@@ -11,9 +11,10 @@ minimal game-specific runtime — while preserving the original game's identity,
 mechanics, progression, appearance, audio, terminology and controls. It is a
 port, **not** a new or "inspired" factory game.
 
-> **Status: early development (Phase 0 → 1).** The headless shape model is
-> implemented and verified bit-for-bit against upstream; the simulation loop,
-> rendering and UI are not built yet. See [`docs/ROADMAP.md`](docs/ROADMAP.md)
+> **Status: early development (Phase 1).** The headless simulation (shapes,
+> world generation, belts, tunnels, miners, every processor, balancers, trash,
+> the hub, goals, upgrades and statistics) is verified against the real
+> upstream game loop; saves, rendering and UI are not built yet. See [`docs/ROADMAP.md`](docs/ROADMAP.md)
 > and [`docs/PARITY.md`](docs/PARITY.md).
 
 ## Goals
@@ -53,9 +54,10 @@ cargo test
 node --import ./tools/oracle/register.mjs tools/oracle/gen_shape_fixture.mjs
 ```
 
-The differential suite currently verifies the Rust shape implementation against
-**43,011** cases produced by the real upstream JavaScript (parse, hash, validity,
-rotation, cutting, painting and stacking).
+The differential suite checks the Rust code against fixtures recorded from the
+real upstream JavaScript: 43,011 shape cases, 20,000 RNG draws, 110,080
+generated tiles, and 155 whole-world scenarios (22,474 ops) covering belts,
+machines, the hub and progression, compared exactly after every op.
 
 ## License
 

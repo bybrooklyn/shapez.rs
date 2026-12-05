@@ -16,7 +16,7 @@
 // Upstream uses extensionless imports and a mix of .js / .ts files; resolution
 // below tries .js, then .ts, then .tsx. Node strips the TypeScript types.
 
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { dirname, resolve as pathResolve } from "node:path";
 
@@ -54,7 +54,7 @@ const STUBS = [
          export const types = new Proxy({}, { get: () => new Proxy(typeFn, { apply: () => ({}), get: () => ({}) }) });`,
     ],
     [/(^|\/)game\/root$|^\.\.?\/root$/, `export class GameRoot {}`],
-    [/(^|\/)tutorial_goals$/, `export const enumHubGoalRewards = new Proxy({}, { get: (_, k) => String(k) });`],
+    [/(^|\/)hud\/base_hud_part$/, `export class BaseHUDPart {}`],
     [
         /(^|\/)map_chunk_view$/,
         `export { MapChunk as MapChunkView } from ${JSON.stringify("__GAME__/map_chunk.js")};
@@ -68,7 +68,21 @@ export async function initialize(data) {
     gameDirUrl = data.gameDirUrl;
 }
 
+// HUD parts (UI only) are replaced by empty classes with the same exported
+// names, so that game modes (modes/regular.js) can be imported for their
+// level and upgrade tables.
+const HUD_PART = /(^|\/)hud\/parts\/[a-z_]+$/;
+
 export async function resolve(specifier, context, next) {
+    if (HUD_PART.test(specifier) && context.parentURL) {
+        const parent = fileURLToPath(context.parentURL);
+        const base = pathResolve(dirname(parent), specifier);
+        for (const ext of [".js", ".ts"]) {
+            if (existsSync(base + ext)) {
+                return { url: "hudstub:" + pathToFileURL(base + ext).href, shortCircuit: true };
+            }
+        }
+    }
     for (let i = 0; i < STUBS.length; ++i) {
         if (STUBS[i][0].test(specifier)) {
             return { url: "stub:" + i, shortCircuit: true };
@@ -97,6 +111,12 @@ export async function resolve(specifier, context, next) {
 }
 
 export async function load(url, context, next) {
+    if (url.startsWith("hudstub:")) {
+        const text = readFileSync(fileURLToPath(url.slice(8)), "utf8");
+        const names = [...text.matchAll(/^export (?:class|const|function) ([A-Za-z_$][\w$]*)/gm)].map(m => m[1]);
+        const source = names.map(n => `export class ${n} {}`).join("\n");
+        return { format: "module", shortCircuit: true, source };
+    }
     if (url.startsWith("stub:")) {
         const index = Number(url.slice(5));
         const source = STUBS[index][1].replaceAll("__GAME__", gameDirUrl);

@@ -15,8 +15,9 @@ is first-class and is where most differential testing happens.
 
 - **`crates/sim`** — the simulation core and data model. No GPU/audio/windowing/
   platform dependencies; `unsafe` is forbidden. Contains shapes/colors, RNG,
-  world gen, map/chunks, entities, placement and belts today; will grow to
-  processors, wires and the save pipeline. Deterministic and portable (native + WASM).
+  world gen, map/chunks, entities, placement, belts, tunnels, miners,
+  processors, the hub, goals, upgrades and statistics today; will grow to
+  wires and the save pipeline. Deterministic and portable (native + WASM).
 - *(planned)* `crates/render` — wgpu + WESL 2D renderer, consuming read-only
   views of simulation state.
 - *(planned)* `crates/app` — the binary: window (winit), input, audio, and the
@@ -85,8 +86,12 @@ real upstream `.js`/`.ts` modules (map, chunks, entity manager, logic, belt
 system, buildings) and stub only render, audio, i18n, serialization and wire
 modules. `world_harness.mjs` builds a `GameRoot` (a plain object) with the real
 `GameTime`, `DynamicTickrate` and every upstream game system, and reproduces
-`core.js`'s `updateLogic`; only the `HubGoals` constructor is bypassed (upgrade
-levels are set directly). `gen_belt_fixture.mjs` and `gen_machine_fixture.mjs`
+`core.js`'s `updateLogic`. The belt and machine fixtures bypass the `HubGoals`
+constructor (upgrade levels are set directly); with `goals: true` the harness
+builds the real `HubGoals`, `ProductionAnalytics` and hub, borrowing the level
+and upgrade tables from `RegularGameMode`, and the HUD part modules are
+replaced by empty class stubs. `gen_belt_fixture.mjs`, `gen_machine_fixture.mjs`
+and `gen_hub_fixture.mjs`
 script and fuzz place/remove/insert/frame ops and record the state changes
 after each; `differential_world` replays them in Rust and compares everything. Run it with:
 

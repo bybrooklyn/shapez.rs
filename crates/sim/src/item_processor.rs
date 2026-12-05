@@ -1,8 +1,8 @@
 //! Item processors: upstream `components/item_processor.js` and
 //! `systems/item_processor.js`, for the processor types whose buildings are
-//! ported (cutter, quad cutter, the three rotators, stacker, mixer and the
-//! painters). The balancer, trash, hub, reader and goal handlers arrive with
-//! their buildings.
+//! ported (balancer, cutter, quad cutter, the three rotators, stacker,
+//! trash, mixer, the painters and the hub). The reader and goal acceptor
+//! handlers arrive with their buildings.
 //!
 //! How a processor works, per upstream: items are taken into numbered input
 //! slots (one item per acceptor slot). Once enough have arrived
@@ -36,6 +36,8 @@ pub enum ProcessorType {
     Painter,
     PainterDouble,
     PainterQuad,
+    Trash,
+    Hub,
 }
 
 impl ProcessorType {
@@ -52,6 +54,8 @@ impl ProcessorType {
             ProcessorType::Painter => "painter",
             ProcessorType::PainterDouble => "painterDouble",
             ProcessorType::PainterQuad => "painterQuad",
+            ProcessorType::Trash => "trash",
+            ProcessorType::Hub => "hub",
         }
     }
 }
@@ -145,9 +149,17 @@ impl ItemProcessor {
             .map(|(_, i)| *i)
     }
 
-    /// `tryTakeItem(item, sourceSlot)` (hub, trash and goal take any number
-    /// of items; they are not ported yet).
+    /// `tryTakeItem(item, sourceSlot)`.
     pub fn try_take_item(&mut self, item: Item, source_slot: usize) -> bool {
+        if matches!(
+            self.processor_type,
+            ProcessorType::Hub | ProcessorType::Trash
+        ) {
+            // "Hub has special logic": any number of items, keyed by arrival.
+            self.input_slots.push((self.input_count, item));
+            self.input_count += 1;
+            return true;
+        }
         if self.input(source_slot).is_some() {
             return false;
         }
@@ -178,8 +190,14 @@ impl ItemProcessor {
     }
 
     /// The type's handler (`process_CUTTER` and friends): computes the
-    /// outputs of a charge from the input slots.
-    fn process(&self) -> Vec<OutItem> {
+    /// outputs of a charge from the input slots. `ejector_slots` is the
+    /// number of ejector slots (the balancer distributes over them); shapes
+    /// the hub receives are pushed to `delivered`.
+    fn process(
+        &mut self,
+        ejector_slots: usize,
+        delivered: &mut Vec<crate::shape::Shape>,
+    ) -> Vec<OutItem> {
         let shape = |slot: usize| match self.input(slot) {
             Some(Item::Shape(s)) => s,
             other => panic!(
@@ -263,7 +281,31 @@ impl ItemProcessor {
                 )));
             }
             ProcessorType::Balancer => {
-                panic!("balancer processing arrives with the balancer building")
+                assert!(
+                    ejector_slots > 0,
+                    "To be a balancer, the building needs to have an ejector"
+                );
+                for i in 0..2 {
+                    let Some(item) = self.input(i) else { continue };
+                    let preferred = self.next_output_slot % ejector_slots as u64;
+                    self.next_output_slot += 1;
+                    out.push(OutItem {
+                        item,
+                        required_slot: None,
+                        preferred_slot: Some(preferred as usize),
+                        do_not_track: true,
+                    });
+                }
+            }
+            ProcessorType::Trash => {}
+            ProcessorType::Hub => {
+                for i in 0..self.input_count {
+                    let Some(item) = self.input(i) else { continue };
+                    let Item::Shape(shape) = item else {
+                        panic!("hub received a non-shape: {item:?}");
+                    };
+                    delivered.push(shape);
+                }
             }
         }
         out
@@ -274,7 +316,7 @@ impl World {
     /// `ItemProcessorSystem.update()`.
     pub(crate) fn item_processor_update(&mut self) {
         let delta_seconds = self.tickrate.delta_seconds;
-        let improvements = self.improvements;
+        let seed = self.map.seed;
         let ids: Vec<EntityId> = self
             .entities
             .iter()
@@ -300,8 +342,22 @@ impl World {
 
             if processor.ongoing_charges.len() < MAX_QUEUED_CHARGES && processor.can_process() {
                 // startNewCharge
-                let items = processor.process();
-                let base_speed = improvements.processor_base_speed(processor.processor_type);
+                let ejector_slots = entity.item_ejector.as_ref().map_or(0, |e| e.slots.len());
+                let mut delivered = Vec::new();
+                let items = processor.process(ejector_slots, &mut delivered);
+                for shape in &delivered {
+                    self.hub_goals
+                        .handle_definition_delivered(shape, &mut self.analytics, seed);
+                }
+                // Track produced items
+                for out in &items {
+                    if !out.do_not_track {
+                        self.analytics.on_item_produced(&out.item);
+                    }
+                }
+                let base_speed = self
+                    .improvements
+                    .processor_base_speed(processor.processor_type);
                 let original_time = 1.0 / base_speed;
                 let bonus_time_to_apply = f64::min(original_time, processor.bonus_time);
                 let time_to_process = original_time - bonus_time_to_apply;
@@ -314,6 +370,9 @@ impl World {
                 processor.input_count = 0;
             }
 
+            if processor.queued_ejects.is_empty() {
+                continue;
+            }
             let ejector = entity
                 .item_ejector
                 .as_mut()

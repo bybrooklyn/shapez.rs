@@ -2,8 +2,9 @@
 //!
 //! Ports `meta_building.js` (the logic parts), `building_codes.js`,
 //! `meta_building_registry.js` (variant registration) and the buildings
-//! ported so far: belt, storage, miner, cutter, rotator, stacker, mixer,
-//! painter and underground belt (`buildings/*.js`).
+//! ported so far: belt, balancer (with merger and splitter variants),
+//! storage, miner, cutter, rotator, stacker, trash, mixer, painter,
+//! underground belt and hub (`buildings/*.js`).
 //!
 //! Building codes are upstream's `internalId`s, which are what savegames
 //! store in `StaticMapEntity.code`; they must never change.
@@ -39,6 +40,14 @@ pub enum Variant {
     Double,
     /// Underground belt.
     Tier2,
+    /// Balancer.
+    Merger,
+    /// Balancer.
+    MergerInverse,
+    /// Balancer.
+    Splitter,
+    /// Balancer.
+    SplitterInverse,
 }
 
 impl Variant {
@@ -52,6 +61,10 @@ impl Variant {
             Variant::Mirrored => "mirrored",
             Variant::Double => "double",
             Variant::Tier2 => "tier2",
+            Variant::Merger => "merger",
+            Variant::MergerInverse => "merger-inverse",
+            Variant::Splitter => "splitter",
+            Variant::SplitterInverse => "splitter-inverse",
         }
     }
 
@@ -65,6 +78,10 @@ impl Variant {
             "mirrored" => Variant::Mirrored,
             "double" => Variant::Double,
             "tier2" => Variant::Tier2,
+            "merger" => Variant::Merger,
+            "merger-inverse" => Variant::MergerInverse,
+            "splitter" => Variant::Splitter,
+            "splitter-inverse" => Variant::SplitterInverse,
             _ => return None,
         })
     }
@@ -82,6 +99,9 @@ pub enum MetaBuilding {
     Mixer,
     Painter,
     UndergroundBelt,
+    Balancer,
+    Trash,
+    Hub,
 }
 
 /// `gBuildingVariants[code]`.
@@ -99,6 +119,11 @@ const REGISTRY: &[(u32, MetaBuilding, Variant, u8)] = &[
     (1, MetaBuilding::Belt, Variant::Default, 0),
     (2, MetaBuilding::Belt, Variant::Default, 1),
     (3, MetaBuilding::Belt, Variant::Default, 2),
+    (4, MetaBuilding::Balancer, Variant::Default, 0),
+    (5, MetaBuilding::Balancer, Variant::Merger, 0),
+    (6, MetaBuilding::Balancer, Variant::MergerInverse, 0),
+    (47, MetaBuilding::Balancer, Variant::Splitter, 0),
+    (48, MetaBuilding::Balancer, Variant::SplitterInverse, 0),
     (7, MetaBuilding::Miner, Variant::Default, 0),
     (8, MetaBuilding::Miner, Variant::Chainable, 0),
     (9, MetaBuilding::Cutter, Variant::Default, 0),
@@ -112,11 +137,13 @@ const REGISTRY: &[(u32, MetaBuilding, Variant, u8)] = &[
     (17, MetaBuilding::Painter, Variant::Mirrored, 0),
     (18, MetaBuilding::Painter, Variant::Double, 0),
     (19, MetaBuilding::Painter, Variant::Quad, 0),
+    (20, MetaBuilding::Trash, Variant::Default, 0),
     (21, MetaBuilding::Storage, Variant::Default, 0),
     (22, MetaBuilding::UndergroundBelt, Variant::Default, 0),
     (23, MetaBuilding::UndergroundBelt, Variant::Default, 1),
     (24, MetaBuilding::UndergroundBelt, Variant::Tier2, 0),
     (25, MetaBuilding::UndergroundBelt, Variant::Tier2, 1),
+    (26, MetaBuilding::Hub, Variant::Default, 0),
 ];
 
 /// `getBuildingDataFromCode(code)`. Panics on unknown codes (upstream asserts).
@@ -176,6 +203,9 @@ impl MetaBuilding {
             MetaBuilding::Mixer => "mixer",
             MetaBuilding::Painter => "painter",
             MetaBuilding::UndergroundBelt => "underground_belt",
+            MetaBuilding::Balancer => "balancer",
+            MetaBuilding::Trash => "trash",
+            MetaBuilding::Hub => "hub",
         }
     }
 
@@ -191,6 +221,9 @@ impl MetaBuilding {
             "mixer" => MetaBuilding::Mixer,
             "painter" => MetaBuilding::Painter,
             "underground_belt" => MetaBuilding::UndergroundBelt,
+            "balancer" => MetaBuilding::Balancer,
+            "trash" => MetaBuilding::Trash,
+            "hub" => MetaBuilding::Hub,
             _ => return None,
         })
     }
@@ -198,6 +231,8 @@ impl MetaBuilding {
     /// `getDimensions(variant)`.
     pub fn dimensions(self, variant: Variant) -> TileVec {
         match (self, variant) {
+            (MetaBuilding::Hub, _) => TileVec::new(4, 4),
+            (MetaBuilding::Balancer, Variant::Default) => TileVec::new(2, 1),
             (MetaBuilding::Storage, _) | (MetaBuilding::Painter, Variant::Double) => {
                 TileVec::new(2, 2)
             }
@@ -211,6 +246,8 @@ impl MetaBuilding {
             (MetaBuilding::Belt, _)
             | (MetaBuilding::Miner, _)
             | (MetaBuilding::Rotator, _)
+            | (MetaBuilding::Balancer, _)
+            | (MetaBuilding::Trash, _)
             | (MetaBuilding::UndergroundBelt, _) => TileVec::new(1, 1),
         }
     }
@@ -227,12 +264,12 @@ impl MetaBuilding {
 
     /// `getIsRemovable(root)`.
     pub fn is_removable(self) -> bool {
-        true
+        self != MetaBuilding::Hub
     }
 
     /// `getIsRotateable()`.
     pub fn is_rotateable(self) -> bool {
-        true
+        !matches!(self, MetaBuilding::Trash | MetaBuilding::Hub)
     }
 
     /// `createEntity({ origin, rotation, originalRotation, rotationVariant, variant })`:
@@ -261,6 +298,7 @@ impl MetaBuilding {
             underground_belt: None,
             miner: None,
             item_processor: None,
+            hub: false,
         };
         self.setup_entity_components(&mut entity);
         self.update_variants(&mut entity, rotation_variant, variant);
@@ -351,6 +389,36 @@ impl MetaBuilding {
                 entity.underground_belt = Some(UndergroundBelt::new());
                 entity.item_acceptor = Some(ItemAcceptor { slots: vec![] });
             }
+            MetaBuilding::Balancer => {
+                entity.item_acceptor = Some(ItemAcceptor { slots: vec![] });
+                entity.item_processor = Some(ItemProcessor::new(ProcessorType::Balancer, None, 1));
+                entity.item_ejector = Some(ItemEjector::new(&[]));
+                // (BeltUnderlays: render only.)
+            }
+            MetaBuilding::Trash => {
+                entity.item_acceptor = Some(ItemAcceptor {
+                    slots: vec![
+                        input(0, 0, Direction::Top, None),
+                        input(0, 0, Direction::Right, None),
+                        input(0, 0, Direction::Bottom, None),
+                        input(0, 0, Direction::Left, None),
+                    ],
+                });
+                entity.item_processor = Some(ItemProcessor::new(ProcessorType::Trash, None, 1));
+            }
+            MetaBuilding::Hub => {
+                entity.hub = true;
+                entity.item_processor = Some(ItemProcessor::new(ProcessorType::Hub, None, 1));
+                // (WiredPins: the hub's goal output; wires are not ported.)
+                let mut slots = Vec::new();
+                for i in 0..4 {
+                    slots.push(input(i, 0, Direction::Top, shape));
+                    slots.push(input(i, 3, Direction::Bottom, shape));
+                    slots.push(input(0, i, Direction::Left, shape));
+                    slots.push(input(3, i, Direction::Right, shape));
+                }
+                entity.item_acceptor = Some(ItemAcceptor { slots });
+            }
         }
     }
 
@@ -373,7 +441,53 @@ impl MetaBuilding {
                     belt.direction = BELT_VARIANT_TO_DIRECTION[rotation_variant as usize];
                 }
             }
-            MetaBuilding::Storage | MetaBuilding::Stacker | MetaBuilding::Mixer => {}
+            MetaBuilding::Storage
+            | MetaBuilding::Stacker
+            | MetaBuilding::Mixer
+            | MetaBuilding::Trash
+            | MetaBuilding::Hub => {}
+            MetaBuilding::Balancer => {
+                let side = |inverse: bool| {
+                    if inverse {
+                        Direction::Left
+                    } else {
+                        Direction::Right
+                    }
+                };
+                let (acceptors, ejectors) = match variant {
+                    Variant::Default => (
+                        vec![
+                            input(0, 0, Direction::Bottom, None),
+                            input(1, 0, Direction::Bottom, None),
+                        ],
+                        vec![top(0), top(1)],
+                    ),
+                    Variant::Merger | Variant::MergerInverse => (
+                        vec![
+                            input(0, 0, Direction::Bottom, None),
+                            input(0, 0, side(variant == Variant::MergerInverse), None),
+                        ],
+                        vec![top(0)],
+                    ),
+                    Variant::Splitter | Variant::SplitterInverse => (
+                        vec![input(0, 0, Direction::Bottom, None)],
+                        vec![
+                            top(0),
+                            SlotPos {
+                                pos: TileVec::new(0, 0),
+                                direction: side(variant == Variant::SplitterInverse),
+                            },
+                        ],
+                    ),
+                    _ => panic!("Unknown balancer variant: {}", variant.name()),
+                };
+                entity.item_acceptor.as_mut().expect("acceptor").slots = acceptors;
+                entity
+                    .item_ejector
+                    .as_mut()
+                    .expect("ejector")
+                    .set_slots(&ejectors);
+            }
             MetaBuilding::Miner => {
                 entity.miner.as_mut().expect("miner component").chainable =
                     variant == Variant::Chainable;

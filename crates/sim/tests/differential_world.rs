@@ -1,7 +1,8 @@
 //! Differential test: the whole simulation against REAL upstream code.
 //!
-//! Fixtures come from `tools/oracle/gen_belt_fixture.mjs` and
-//! `tools/oracle/gen_machine_fixture.mjs`, which run upstream's own game loop
+//! Fixtures come from `tools/oracle/gen_belt_fixture.mjs`,
+//! `tools/oracle/gen_machine_fixture.mjs` and `tools/oracle/gen_hub_fixture.mjs`,
+//! which run upstream's own game loop
 //! (`GameTime`, `DynamicTickrate`, `GameSystemManager` with every system in
 //! upstream's order), map, entity manager, placement logic, belt paths and
 //! the buildings in scope under Node.
@@ -12,16 +13,20 @@
 //! map, and compares the COMPLETE Rust state against it after every op: the
 //! clock, the stale areas, every belt path and item (exact f64), every
 //! entity, ejector slot, acceptor slot, storage, tunnel, miner and item
-//! processor. Op results, chunk bookkeeping, lower-layer lookups and the
-//! system update order are compared too.
+//! processor, and in games with the hub the goals, rewards, stored shapes,
+//! upgrade levels and every production statistics slice. Op results, chunk
+//! bookkeeping, lower-layer lookups and the system update order are compared
+//! too.
 
 use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
+use shapez_sim::analytics::{CountMap, DataSource};
 use shapez_sim::entity::{ChainedMiner, Entity};
 use shapez_sim::geometry::{Rotation, TileRect, TileVec};
 use shapez_sim::item::Item;
 use shapez_sim::item_processor::OutItem;
+use shapez_sim::levels::{REGULAR_MODE_LEVELS, UpgradeId, upgrades};
 use shapez_sim::map::Layer;
 use shapez_sim::{Color, Improvements, MapResource, MetaBuilding, Shape, Variant, World};
 
@@ -71,9 +76,59 @@ fn out_item_row(o: &OutItem) -> Value {
     ])
 }
 
+fn count_rows(map: &CountMap) -> Value {
+    Value::Array(map.entries.iter().map(|(k, v)| json!([k, v])).collect())
+}
+
 /// The Rust counterpart of upstream `snapshotWorld`.
-fn snapshot(world: &World) -> BTreeMap<String, Value> {
+fn snapshot(world: &World, goals: bool) -> BTreeMap<String, Value> {
     let mut out = BTreeMap::new();
+    if goals {
+        let hg = &world.hub_goals;
+        let goal = &hg.current_goal;
+        out.insert(
+            "hg".into(),
+            json!([
+                hg.level,
+                [
+                    goal.definition.to_short_key(),
+                    goal.required,
+                    goal.reward.name(),
+                    if goal.throughput_only { 1 } else { 0 }
+                ],
+                hg.gained_rewards
+                    .iter()
+                    .map(|r| r.name())
+                    .collect::<Vec<_>>(),
+                count_rows(&hg.stored_shapes),
+                UpgradeId::ALL
+                    .iter()
+                    .map(|&u| json!([u.name(), hg.upgrade_level(u)]))
+                    .collect::<Vec<_>>(),
+                UpgradeId::ALL
+                    .iter()
+                    .map(|&u| json!([u.name(), world.improvements.get(u)]))
+                    .collect::<Vec<_>>(),
+            ]),
+        );
+        let pa = &world.analytics;
+        out.insert(
+            "an".into(),
+            json!([pa.last_analytics_slice, pa.slices_started]),
+        );
+        for source in DataSource::ALL {
+            let slices = &pa.history[source as usize];
+            let first = pa.slices_started - slices.len() as u64;
+            for (i, slice) in slices.iter().enumerate() {
+                if !slice.is_empty() {
+                    out.insert(
+                        format!("an:{}:{}", source.name(), first + i as u64),
+                        count_rows(slice),
+                    );
+                }
+            }
+        }
+    }
     let t = &world.tickrate;
     out.insert(
         "time".into(),
@@ -309,7 +364,8 @@ fn run_scenario(scenario: &Value, stats: &mut Stats) -> Result<(), String> {
         processors: imp["processors"].as_f64().unwrap(),
         painting: imp["painting"].as_f64().unwrap(),
     };
-    let mut world = World::new(
+    let goals = params["goals"].as_bool().unwrap_or(false);
+    let mut world = (if goals { World::new_game } else { World::new })(
         params["seed"].as_i64().unwrap(),
         params["tickRate"].as_f64().unwrap(),
         improvements,
@@ -328,7 +384,7 @@ fn run_scenario(scenario: &Value, stats: &mut Stats) -> Result<(), String> {
 
     let mut expected = BTreeMap::new();
     apply_delta(&mut expected, &scenario["init"]);
-    compare(&snapshot(&world), &expected).map_err(|e| format!("initial state: {e}"))?;
+    compare(&snapshot(&world, goals), &expected).map_err(|e| format!("initial state: {e}"))?;
 
     for (oi, op) in scenario["ops"].as_array().unwrap().iter().enumerate() {
         let x = op["x"].as_i64().unwrap_or(0) as i32;
@@ -389,13 +445,37 @@ fn run_scenario(scenario: &Value, stats: &mut Stats) -> Result<(), String> {
                 );
                 Value::Null
             }
+            "deliver" | "deliverGoal" => {
+                let seed = world.map.seed;
+                for _ in 0..op["n"].as_u64().unwrap_or(1) {
+                    let shape = if op["op"] == "deliver" {
+                        Shape::parse(op["shape"].as_str().unwrap()).unwrap()
+                    } else {
+                        world.hub_goals.current_goal.definition
+                    };
+                    world
+                        .hub_goals
+                        .handle_definition_delivered(&shape, &mut world.analytics, seed);
+                }
+                Value::Null
+            }
+            "unlock" => {
+                let id = UpgradeId::from_name(op["upgrade"].as_str().unwrap()).unwrap();
+                json!(world.try_unlock_upgrade(id))
+            }
+            "setLevel" => {
+                world.hub_goals.level = op["level"].as_u64().unwrap();
+                let seed = world.map.seed;
+                world.hub_goals.compute_next_goal(seed);
+                Value::Null
+            }
             other => panic!("unknown op {other}"),
         };
         if !same(&actual_result, result) {
             return Err(ctx(format!("result {actual_result} != upstream {result}")));
         }
         apply_delta(&mut expected, &op["d"]);
-        let actual = snapshot(&world);
+        let actual = snapshot(&world, goals);
         compare(&actual, &expected).map_err(ctx)?;
         stats.ops += 1;
         stats.rows_compared += expected.len();
@@ -516,4 +596,96 @@ fn machines_match_upstream() {
             "too little {kind} activity in the machine fixture: {stats:?}"
         );
     }
+}
+
+#[test]
+fn hub_goals_and_buildings_match_upstream() {
+    let stats = run_fixture("hub_oracle.json");
+    assert!(stats.ticks > 50_000, "too few ticks: {stats:?}");
+    for (kind, min) in [("hg", 300), ("an", 200), ("ip", 1000), ("ej", 1000)] {
+        assert!(
+            changes(&stats, kind) >= min,
+            "too little {kind} activity in the hub fixture: {stats:?}"
+        );
+    }
+}
+
+/// The level list, the upgrade tiers and freeplay goals for several seeds.
+#[test]
+fn goal_tables_match_upstream() {
+    let path = format!(
+        "{}/../../tests/fixtures/hub_oracle.json",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let doc: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let tables = &doc["tables"];
+
+    let levels: Vec<Value> = REGULAR_MODE_LEVELS
+        .iter()
+        .map(|l| {
+            json!([
+                l.shape,
+                l.required,
+                l.reward.name(),
+                if l.throughput_only { 1 } else { 0 }
+            ])
+        })
+        .collect();
+    assert!(
+        same(&Value::Array(levels), &tables["levels"]),
+        "level table differs"
+    );
+
+    let mut tiers_checked = 0;
+    for id in UpgradeId::ALL {
+        let expected = &tables["upgrades"][id.name()];
+        let tiers = &upgrades()[id.index()];
+        assert_eq!(
+            tiers.len() as u64,
+            expected["count"].as_u64().unwrap(),
+            "{}",
+            id.name()
+        );
+        for row in expected["tiers"].as_array().unwrap() {
+            let i = row[0].as_u64().unwrap() as usize;
+            let t = &tiers[i];
+            let actual = json!([
+                i,
+                t.improvement,
+                if t.exclude_previous { 1 } else { 0 },
+                t.required
+                    .iter()
+                    .map(|r| json!([r.shape, r.amount]))
+                    .collect::<Vec<_>>()
+            ]);
+            assert!(
+                same(&actual, row),
+                "{} tier {i}: {actual} != upstream {row}",
+                id.name()
+            );
+            tiers_checked += 1;
+        }
+    }
+    assert!(tiers_checked >= 4 * 40);
+
+    let mut goals_checked = 0;
+    for (seed, rows) in tables["freeplay"].as_object().unwrap() {
+        let seed: i64 = seed.parse().unwrap();
+        let mut goals = shapez_sim::HubGoals::new(seed);
+        for row in rows.as_array().unwrap() {
+            goals.level = row[0].as_u64().unwrap();
+            goals.compute_next_goal(seed);
+            let actual = json!([
+                goals.level,
+                goals.current_goal.definition.to_short_key(),
+                goals.current_goal.required
+            ]);
+            assert!(
+                same(&actual, row),
+                "seed {seed}: {actual} != upstream {row}"
+            );
+            goals_checked += 1;
+        }
+    }
+    assert!(goals_checked > 1500);
 }

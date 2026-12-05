@@ -7,6 +7,7 @@
 //! See `docs/ARCHITECTURE.md` and `docs/PARITY.md` in the repository root for
 //! how modules here map onto upstream shapez-community-edition subsystems.
 
+pub mod analytics;
 pub mod belt;
 pub mod building;
 pub mod color;
@@ -16,6 +17,7 @@ pub mod geometry;
 pub mod hub_goals;
 pub mod item;
 pub mod item_processor;
+pub mod levels;
 pub mod map;
 pub mod miner;
 pub mod rng;
@@ -25,13 +27,15 @@ pub mod underground;
 pub mod world;
 pub mod worldgen;
 
+pub use analytics::ProductionAnalytics;
 pub use belt::{BeltPath, BeltSystem, BoundAcceptor};
 pub use building::{BuildingCode, MetaBuilding, Variant};
 pub use color::Color;
 pub use entity::{Entity, EntityId, EntityManager, PathId};
 pub use geometry::{Direction, Rotation, TileRect, TileVec, Vec2};
-pub use hub_goals::Improvements;
+pub use hub_goals::{HubGoals, Improvements};
 pub use item::{Item, ItemType};
+pub use levels::{Reward, UpgradeId};
 pub use map::{BaseMap, Layer, MapChunk};
 pub use rng::Rng;
 pub use shape::{Part, Shape, SubShape};
