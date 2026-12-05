@@ -281,7 +281,7 @@ impl World {
     }
 
     /// `EntityManager.registerEntity` + the `entityAdded` signal.
-    fn register_entity(&mut self, entity: Entity, uid: EntityId) {
+    pub(crate) fn register_entity(&mut self, entity: Entity, uid: EntityId) {
         self.entities.register(entity, uid);
         self.belt_on_entity_added(uid);
         let bounds = self
@@ -338,6 +338,18 @@ impl World {
         self.storage_update();
         self.item_processor_update();
         self.ejector_update();
+        // (mapResources only draws.)
+        self.hub_update();
+    }
+
+    /// `HubSystem.update()`: feeds the current goal to each hub's wire output.
+    fn hub_update(&mut self) {
+        let goal = crate::Item::Shape(self.hub_goals.current_goal.definition);
+        for entity in self.entities.iter_mut() {
+            if entity.hub {
+                entity.wired_pins.as_mut().expect("hub has wired pins")[0] = Some(goal);
+            }
+        }
     }
 
     /// `GameTime.performTicks(deltaMs, updateLogic)`: adds a frame of

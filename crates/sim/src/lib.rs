@@ -21,6 +21,7 @@ pub mod levels;
 pub mod map;
 pub mod miner;
 pub mod rng;
+pub mod save;
 pub mod shape;
 pub mod time;
 pub mod underground;

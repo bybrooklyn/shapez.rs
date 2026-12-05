@@ -28,6 +28,7 @@ use shapez_sim::item::Item;
 use shapez_sim::item_processor::OutItem;
 use shapez_sim::levels::{REGULAR_MODE_LEVELS, UpgradeId, upgrades};
 use shapez_sim::map::Layer;
+use shapez_sim::save::{self, SaveExtras, msgpack};
 use shapez_sim::{Color, Improvements, MapResource, MetaBuilding, Shape, Variant, World};
 
 fn parse_item(key: &str) -> Item {
@@ -167,6 +168,12 @@ fn snapshot(world: &World, goals: bool) -> BTreeMap<String, Value> {
     }
     for e in world.entities.iter() {
         entity_rows(world, e, &path_ids, &mut out);
+        if goals && let Some(pins) = &e.wired_pins {
+            out.insert(
+                format!("wp:{}", e.uid.0),
+                Value::Array(pins.iter().map(opt_item).collect()),
+            );
+        }
     }
     out
 }
@@ -306,6 +313,51 @@ fn same(a: &Value, b: &Value) -> bool {
     }
 }
 
+/// A fixture's JSON as the savegame value type (key order kept).
+fn to_save_value(v: &Value) -> save::Value {
+    match v {
+        Value::Null => save::Value::Null,
+        Value::Bool(b) => save::Value::Bool(*b),
+        Value::Number(n) => save::Value::Number(n.as_f64().unwrap()),
+        Value::String(s) => save::Value::String(s.clone()),
+        Value::Array(a) => save::Value::Array(a.iter().map(to_save_value).collect()),
+        Value::Object(o) => save::Value::Object(
+            o.iter()
+                .map(|(k, v)| (k.clone(), to_save_value(v)))
+                .collect(),
+        ),
+    }
+}
+
+/// The first difference between two dumps, as a path, or `None`. Key order
+/// counts: it decides the msgpack bytes.
+fn dump_diff(a: &save::Value, b: &save::Value, path: &str) -> Option<String> {
+    use save::Value as V;
+    match (a, b) {
+        (V::Number(x), V::Number(y)) if x.to_bits() == y.to_bits() || (x == y && *x != 0.0) => None,
+        (V::Array(x), V::Array(y)) => {
+            if x.len() != y.len() {
+                return Some(format!("{path}: {} items != upstream {}", x.len(), y.len()));
+            }
+            x.iter()
+                .zip(y)
+                .enumerate()
+                .find_map(|(i, (p, q))| dump_diff(p, q, &format!("{path}[{i}]")))
+        }
+        (V::Object(x), V::Object(y)) => {
+            let kx: Vec<&str> = x.keys().collect();
+            let ky: Vec<&str> = y.keys().collect();
+            if kx != ky {
+                return Some(format!("{path}: keys {kx:?} != upstream {ky:?}"));
+            }
+            x.iter()
+                .find_map(|(k, v)| dump_diff(v, y.get(k).unwrap(), &format!("{path}.{k}")))
+        }
+        _ if a == b => None,
+        _ => Some(format!("{path}: {a:?} != upstream {b:?}")),
+    }
+}
+
 fn apply_delta(state: &mut BTreeMap<String, Value>, delta: &Value) {
     for (k, v) in delta["set"].as_object().expect("delta.set") {
         state.insert(k.clone(), v.clone());
@@ -344,6 +396,9 @@ struct Stats {
     changes: BTreeMap<String, usize>,
     probes: usize,
     chunks: usize,
+    saves: usize,
+    loads: usize,
+    save_bytes: usize,
 }
 
 const SYSTEMS_PORTED: &[&str] = &[
@@ -381,6 +436,9 @@ fn run_scenario(scenario: &Value, stats: &mut Stats) -> Result<(), String> {
     if order != SYSTEMS_PORTED {
         return Err(format!("upstream system order changed: {order:?}"));
     }
+
+    let mut extras = SaveExtras::default();
+    let mut last_dump: Option<save::Value> = None;
 
     let mut expected = BTreeMap::new();
     apply_delta(&mut expected, &scenario["init"]);
@@ -467,6 +525,35 @@ fn run_scenario(scenario: &Value, stats: &mut Stats) -> Result<(), String> {
                 world.hub_goals.level = op["level"].as_u64().unwrap();
                 let seed = world.map.seed;
                 world.hub_goals.compute_next_goal(seed);
+                Value::Null
+            }
+            "save" => {
+                let dump = world.to_dump(&extras);
+                let upstream = to_save_value(result);
+                if let Some(diff) = dump_diff(&dump, &upstream, "dump") {
+                    return Err(ctx(diff));
+                }
+                let bytes = msgpack::encode(&dump);
+                stats.saves += 1;
+                stats.save_bytes += bytes.len();
+                last_dump = Some(dump);
+                result.clone()
+            }
+            "load" => {
+                let dump = last_dump.as_ref().expect("load before any save");
+                let decoded = msgpack::decode(&msgpack::encode(dump))
+                    .map_err(|e| ctx(format!("msgpack: {e}")))?;
+                if let Some(diff) = dump_diff(&decoded, dump, "msgpack round trip") {
+                    return Err(ctx(diff));
+                }
+                let (loaded, loaded_extras) =
+                    World::from_dump(&decoded, params["tickRate"].as_f64().unwrap())
+                        .map_err(|e| ctx(format!("load failed: {e}")))?;
+                world = loaded;
+                extras = loaded_extras;
+                // (Saving again needn't give the same dump: round4Digits
+                // isn't idempotent, 9.761 saves as 9.7609, in upstream too.)
+                stats.loads += 1;
                 Value::Null
             }
             other => panic!("unknown op {other}"),
@@ -608,6 +695,63 @@ fn hub_goals_and_buildings_match_upstream() {
             "too little {kind} activity in the hub fixture: {stats:?}"
         );
     }
+}
+
+#[test]
+fn saves_match_upstream() {
+    let stats = run_fixture("save_oracle.json");
+    assert!(
+        stats.saves >= 200 && stats.loads >= 150,
+        "too few saves: {stats:?}"
+    );
+    for (kind, min) in [
+        ("ip", 800),
+        ("ub", 500),
+        ("mi", 200),
+        ("st", 75),
+        ("hg", 120),
+    ] {
+        assert!(
+            changes(&stats, kind) >= min,
+            "too little {kind} activity in the save fixture: {stats:?}"
+        );
+    }
+}
+
+/// The msgpack bytes of upstream's dumps, from an independent encoder
+/// (`tools/oracle/gen_msgpack_interop.py`): ours must be identical, and
+/// decoding theirs must give the dump back.
+#[test]
+fn savegame_bytes_match_another_msgpack_encoder() {
+    let dir = format!("{}/../../tests/fixtures", env!("CARGO_MANIFEST_DIR"));
+    let doc: Value =
+        serde_json::from_str(&std::fs::read_to_string(format!("{dir}/save_oracle.json")).unwrap())
+            .unwrap();
+    let blob = std::fs::read(format!("{dir}/save_msgpack_interop.bin")).unwrap();
+    let mut rest = &blob[..];
+    let mut checked = 0;
+    for scenario in doc["scenarios"].as_array().unwrap() {
+        let name = scenario["name"].as_str().unwrap();
+        let dump = scenario["ops"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .rfind(|op| op["op"] == "save")
+            .map(|op| to_save_value(&op["result"]))
+            .unwrap();
+        let len = u32::from_le_bytes(rest[..4].try_into().unwrap()) as usize;
+        let theirs = &rest[4..4 + len];
+        rest = &rest[4 + len..];
+        let ours = msgpack::encode(&dump);
+        if let Some(at) = ours.iter().zip(theirs).position(|(a, b)| a != b) {
+            panic!("{name}: msgpack differs at byte {at} of {}", theirs.len());
+        }
+        assert_eq!(ours.len(), theirs.len(), "{name}: msgpack length");
+        let decoded = msgpack::decode(theirs).unwrap();
+        assert_eq!(dump_diff(&decoded, &dump, "decoded"), None, "{name}");
+        checked += 1;
+    }
+    assert!(rest.is_empty() && checked == 27, "fixture out of date");
 }
 
 /// The level list, the upgrade tiers and freeplay goals for several seeds.

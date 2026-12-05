@@ -522,6 +522,22 @@ impl World {
         id
     }
 
+    /// `BeltPath.fromSerialized(root, data)` + pushing it to `beltPaths`:
+    /// a saved path with its items and spacing (`init(false)` keeps the
+    /// saved spacing; the bound acceptor and length are recomputed).
+    pub(crate) fn belt_restore_path(
+        &mut self,
+        entity_path: Vec<EntityId>,
+        items: Vec<(f64, Item)>,
+        spacing_to_first_item: f64,
+    ) {
+        let id = self.belt_create_path(entity_path);
+        let path = self.belts.slot_mut(id).as_mut().expect("just created");
+        path.items = items;
+        path.spacing_to_first_item = spacing_to_first_item;
+        self.belts.order.push(id);
+    }
+
     /// `findFollowUpEntity(entity)`.
     pub fn belt_find_follow_up_entity(&self, entity: EntityId) -> Option<EntityId> {
         let e = self.entities.get(entity)?;

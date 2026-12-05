@@ -469,9 +469,14 @@ pub struct Entity {
     pub underground_belt: Option<UndergroundBelt>,
     pub miner: Option<Miner>,
     pub item_processor: Option<ItemProcessor>,
-    /// `HubComponent` (a marker; the hub system only feeds the goal to its
-    /// wire output, which is not ported).
+    /// `HubComponent` (a marker; the hub system feeds the current goal to
+    /// its wire output).
     pub hub: bool,
+    /// `WiredPinsComponent`: the value of each pin slot (the storage, the hub
+    /// and the quad painter have one). Wire networks are not ported, so only
+    /// the values that the storage and hub systems write are tracked; they
+    /// are part of savegames.
+    pub wired_pins: Option<Vec<Option<Item>>>,
 }
 
 /// `EntityManager`: owns all registered entities.
@@ -503,6 +508,11 @@ impl EntityManager {
     /// `nextUid` (persisted in saves).
     pub fn next_uid(&self) -> u64 {
         self.next_uid
+    }
+
+    /// Sets `nextUid` (when loading a savegame).
+    pub(crate) fn set_next_uid(&mut self, next_uid: u64) {
+        self.next_uid = next_uid;
     }
 
     /// `generateUid()`.
@@ -550,6 +560,11 @@ impl EntityManager {
     /// All entities in upstream iteration order.
     pub fn iter(&self) -> impl Iterator<Item = &Entity> {
         self.entities.values()
+    }
+
+    /// All entities in upstream iteration order, mutably.
+    pub fn iter_mut(&mut self) -> impl Iterator<Item = &mut Entity> {
+        self.entities.values_mut()
     }
 
     /// `getEntitiesWithComponent(BeltComponent)` in upstream order.

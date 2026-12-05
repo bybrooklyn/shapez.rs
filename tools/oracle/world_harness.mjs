@@ -17,11 +17,14 @@
 //   - app.settings: refreshRate (tick rate), simplifiedBelts = false,
 //     enableTunnelSmartplace = true (upstream defaults).
 //   - gameMode: a regular game (resources, no zones, throughput matters).
-//   - hud/camera: never paused, map overview never active.
+//   - hud/camera: never paused, map overview never active. For savegames the
+//     camera, the game mode and the pinned shapes / waypoints HUD parts are
+//     small stand-ins that keep upstream's serialized form.
 //
 // Usage: `import { createWorld } from "./world_harness.mjs"` after registering
 // world_loader.mjs (see world_register.mjs).
 
+import { readdirSync } from "node:fs";
 import { dirname, resolve as pathResolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -72,6 +75,23 @@ const { BeltPath } = await import(gameUrl("belt_path.js"));
 const { ShapeDefinitionManager } = await import(gameUrl("shape_definition_manager.js"));
 const { ProductionAnalytics } = await import(gameUrl("production_analytics.js"));
 const { RegularGameMode } = await import(gameUrl("modes/regular.js"));
+const { SavegameSerializer } = await import(pathToFileURL(pathResolve(upstreamRoot, "src/js/savegame/savegame_serializer.js")).href);
+const { gComponentRegistry, gItemRegistry } = await import(coreUrl("global_registries.ts"));
+const { initItemRegistry } = await import(gameUrl("item_registry.js"));
+
+// What main.js does at startup: register every component and item class
+// (component_registry.js itself needs webpack's require.context).
+for (const file of readdirSync(pathResolve(gameDir, "components")).sort()) {
+    const mod = await import(gameUrl("components/" + file));
+    for (const [name, cls] of Object.entries(mod)) {
+        if (name.endsWith("Component") && typeof cls.getId === "function" && !gComponentRegistry.hasId(cls.getId())) {
+            gComponentRegistry.register(cls);
+        }
+    }
+}
+if (!gItemRegistry.hasId("shape")) {
+    initItemRegistry();
+}
 
 const BUILDINGS = {
     belt: (await import(gameUrl("buildings/belt.js"))).MetaBeltBuilding,
@@ -173,7 +193,7 @@ export const DEFAULT_IMPROVEMENTS = { belt: 1, miner: 1, processors: 1, painting
  * updated after every frame like GameCore.tick, and the hub placed at (-2,-2)
  * before the game counts as initialized, like GameCore.initNewGame.
  */
-export function createWorld({ seed, tickRate = 60, improvements = DEFAULT_IMPROVEMENTS, goals = false }) {
+export function createWorld({ seed, tickRate = 60, improvements = DEFAULT_IMPROVEMENTS, goals = false, dump = null }) {
     const root = {};
     root.gameInitialized = false;
     root.bulkOperationRunning = false;
@@ -207,8 +227,47 @@ export function createWorld({ seed, tickRate = 60, improvements = DEFAULT_IMPROV
         // Release value (dev builds use 1 second).
         globalConfig.analyticsSliceDurationSeconds = 10;
     }
-    root.camera = { getIsMapOverlayActive: () => false };
-    root.hud = { shouldPauseGame: () => false, parts: {} };
+    root.gameMode.serialize = () => ({ $: "regularMode", data: {} });
+    root.gameMode.deserialize = () => {};
+    // A new game's camera on a 1920x1080 screen (center = (-5, 2) tiles).
+    root.camera = {
+        getIsMapOverlayActive: () => false,
+        zoomLevel: 1.875,
+        center: { x: -160, y: 64 },
+        serialize() {
+            return { zoomLevel: this.zoomLevel, center: { ...this.center } };
+        },
+        deserialize(data) {
+            this.zoomLevel = data.zoomLevel;
+            this.center = { ...data.center };
+        },
+    };
+    // HUDPinnedShapes / HUDWaypoints: their serialize/deserialize, verbatim.
+    const pinnedShapes = {
+        pinnedShapes: [],
+        serialize() {
+            return { shapes: this.pinnedShapes };
+        },
+        deserialize(data) {
+            if (!data || !data.shapes || !Array.isArray(data.shapes)) {
+                return "Invalid pinned shapes data: " + JSON.stringify(data);
+            }
+            this.pinnedShapes = data.shapes;
+        },
+    };
+    const waypoints = {
+        waypoints: [{ label: null, center: { x: 0, y: 0 }, zoomLevel: 3, layer: "regular" }],
+        serialize() {
+            return { waypoints: this.waypoints };
+        },
+        deserialize(data) {
+            if (!data || !data.waypoints || !Array.isArray(data.waypoints)) {
+                return "Invalid waypoints data";
+            }
+            this.waypoints = data.waypoints;
+        },
+    };
+    root.hud = { shouldPauseGame: () => false, parts: goals ? { pinnedShapes, waypoints } : {} };
 
     root.time = new GameTime(root);
     root.dynamicTickrate = new DynamicTickrate(root);
@@ -224,7 +283,18 @@ export function createWorld({ seed, tickRate = 60, improvements = DEFAULT_IMPROV
     root.entityMgr = new EntityManager(root);
     root.logic = new GameLogic(root);
     root.systemMgr = new GameSystemManager(root);
-    if (goals) {
+    if (dump) {
+        // InGameState: initializeRoot, then GameCore.initExistingGame and
+        // GameCore.postLoadHook.
+        root.hubGoals = new HubGoals(root);
+        root.productionAnalytics = new ProductionAnalytics(root);
+        const status = new SavegameSerializer().deserialize(dump, root);
+        if (!status.isGood()) {
+            throw new Error("upstream refused the savegame: " + status.reason);
+        }
+        root.signals.postLoadHook.dispatch();
+        root.signals.gameRestored.dispatch();
+    } else if (goals) {
         root.hubGoals = new HubGoals(root);
         Object.assign(root.hubGoals.upgradeImprovements, improvements);
         root.productionAnalytics = new ProductionAnalytics(root);
@@ -324,6 +394,19 @@ export function createWorld({ seed, tickRate = 60, improvements = DEFAULT_IMPROV
             root.hubGoals.level = level;
             root.hubGoals.computeNextGoal();
         },
+        /**
+         * SavegameSerializer.generateDumpFromGameRoot, plus upstream's own
+         * sanity check, as the plain data a savegame file would hold.
+         */
+        save() {
+            const serializer = new SavegameSerializer();
+            const dump = serializer.generateDumpFromGameRoot(root, false);
+            const sanity = serializer.verifyLogicalErrors(dump);
+            if (!sanity.result) {
+                throw new Error("upstream made an invalid savegame: " + sanity.reason);
+            }
+            return JSON.parse(JSON.stringify(dump));
+        },
         setImprovement(key, value) {
             root.hubGoals.upgradeImprovements[key] = value;
         },
@@ -348,6 +431,7 @@ const outItemRow = o => [itemKey(o.item), o.requiredSlot ?? null, o.preferredSlo
  *   "st:<uid>"      [storedItem, storedCount]
  *   "ub:<uid>"      [mode, tier, linked: null|[uid|null, distance], pending [[item, time]...]]
  *   "mi:<uid>"      [chainable, lastMiningTime, cachedMinedItem, chained: null|false|uid, buffer]
+ *   "wp:<uid>"      wired pin values [item...] (games with the hub only)
  *   "ip:<uid>"      [type, requirement, inputsPerCharge, nextOutputSlot, inputCount,
  *                    inputSlots [[slot, item]...], charges [[remaining, outItems]...],
  *                    bonusTime, queuedEjects]
@@ -435,6 +519,9 @@ function snapshotWorld(root) {
                 m.cachedChainedMiner === null ? null : m.cachedChainedMiner === false ? false : m.cachedChainedMiner.uid,
                 m.itemChainBuffer.map(itemKey),
             ];
+        }
+        if (c.WiredPins && root.productionAnalytics) {
+            out["wp:" + uid] = c.WiredPins.slots.map(slot => itemKey(slot.value));
         }
         if (c.ItemProcessor) {
             const p = c.ItemProcessor;

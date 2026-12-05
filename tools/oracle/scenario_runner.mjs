@@ -17,13 +17,16 @@
 //   { op: "deliverGoal", n? }                            -> null (hub receives the current goal shape n times)
 //   { op: "unlock", upgrade }                            -> bool (HubGoals.tryUnlockUpgrade)
 //   { op: "setLevel", level }                            -> null (jump to a level, recompute the goal)
+//   { op: "save" }                                       -> the savegame dump (SavegameSerializer)
+//   { op: "load" }                                       -> null (a fresh game loaded from the last save)
 // Recorded per op: `result` and `d` = { set: {key: row}, del: [key] } relative
 // to the state after the previous op (the first delta is relative to {}).
 
 import { createWorld, diffSnapshots, snapshotChunks, itemKey } from "./world_harness.mjs";
 
 export function runScenario(spec, integrityReports) {
-    const world = createWorld(spec.params);
+    let world = createWorld(spec.params);
+    let lastDump = null;
     const ops = [];
     let prev = {};
     const init = world.snapshot();
@@ -71,6 +74,13 @@ export function runScenario(spec, integrityReports) {
                 break;
             case "setLevel":
                 world.setLevel(op.level);
+                result = null;
+                break;
+            case "save":
+                result = lastDump = world.save();
+                break;
+            case "load":
+                world = createWorld({ ...spec.params, dump: JSON.parse(JSON.stringify(lastDump)) });
                 result = null;
                 break;
             default:

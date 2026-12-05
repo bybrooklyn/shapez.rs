@@ -149,11 +149,35 @@ Last updated: 2026-12-05.
     (5 seeds, levels 27–420). Mutation checks (slice length, freeplay layer cap,
     hub base speed, balancer slot order) each make it fail.
 
+- **Savegame dump (v1010)** — `crates/sim/src/save/`:
+  - `World::to_dump` writes upstream's `SavegameSerializer` dump: the same
+    keys in the same order, `round4Digits` on every float and vector, and the
+    same omissions (components whose saved form is empty).
+  - `World::from_dump` loads it in upstream's order (entity manager, time,
+    camera, map, game mode, hub goals, entities, belt paths, then
+    `postLoadHook`), with upstream's consequences: processors lose their
+    charges, statistics restart, ejector caches rebuild, the time budget is
+    empty, and floats come back rounded. Pinned shapes, waypoints, camera,
+    mod data and upgrade levels from mods are kept and saved again.
+  - It refuses what upstream refuses or would crash on, and broken states
+    upstream would load anyway (overlaps, belts in no path or two, paths
+    that don't connect, uids at or past `nextUid`, components a building
+    lacks, bad items), with the place in the dump (`save_loader` tests).
+  - `msgpack.rs`: `@msgpack/msgpack`'s encoding byte for byte; `value.rs`:
+    JavaScript values with JavaScript's key order (integer keys first).
+  - **Verification:** a new oracle (`gen_save_fixture.mjs`) saves and loads
+    with upstream's real serializer: **27 games, 233 saves, 165 loads,
+    5,822 ops, 38,784 ticks**. Every Rust dump equals upstream's exactly
+    (keys, order, every number's bits); after every load the whole Rust
+    state equals upstream's freshly loaded game, and play continues in step.
+    The msgpack bytes of the 27 final dumps match an independent encoder
+    (`gen_msgpack_interop.py`) byte for byte.
+
 ### Next
 
-1. **Save round-trip** (v1010) — read and write upstream savegames
-   (SPEC §19), round-trip and differential tested against upstream's
-   serializer.
+1. **Savegame files** — the gzip container, `savegames.bin` index and
+   atomic writes (`crates/save`), checked against upstream's
+   `read_write_proxy.js`.
 2. **Renderer + app** (`crates/render`, `crates/app`): window, camera, map
    and building drawing, input, placement, HUD for goals and upgrades — the
    first playable build.
@@ -164,7 +188,7 @@ Last updated: 2026-12-05.
 
 ### Known open questions / to investigate
 
-- Not yet ported or verified: filters (need wires); `WiredPins` (the quad painter behaves as if no wire is connected)
+- Not yet ported or verified: filters (need wires); wire networks (pins exist and storage sets its pin values, but the quad painter behaves as if no wire is connected)
   and `prePlacementCheck`; acceptor animations and `lastItem` (render-only);
   puzzle mode (fixed 300 Hz, `throughputDoesNotMatter`); the HUD pause path;
   the demo-end check (always false in this build, as upstream's standalone

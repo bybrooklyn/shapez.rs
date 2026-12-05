@@ -146,6 +146,17 @@ const REGISTRY: &[(u32, MetaBuilding, Variant, u8)] = &[
     (26, MetaBuilding::Hub, Variant::Default, 0),
 ];
 
+/// `getBuildingDataFromCode(code)`, or `None` for a code no building has.
+pub fn try_building_data(code: BuildingCode) -> Option<BuildingData> {
+    let &(_, meta, variant, rotation_variant) = REGISTRY.iter().find(|(c, ..)| *c == code.0)?;
+    Some(BuildingData {
+        meta,
+        variant,
+        rotation_variant,
+        tile_size: meta.dimensions(variant),
+    })
+}
+
 /// `getBuildingDataFromCode(code)`. Panics on unknown codes (upstream asserts).
 pub fn building_data(code: BuildingCode) -> BuildingData {
     let &(_, meta, variant, rotation_variant) = REGISTRY
@@ -299,6 +310,7 @@ impl MetaBuilding {
             miner: None,
             item_processor: None,
             hub: false,
+            wired_pins: None,
         };
         self.setup_entity_components(&mut entity);
         self.update_variants(&mut entity, rotation_variant, variant);
@@ -334,8 +346,8 @@ impl MetaBuilding {
                     ],
                 });
                 entity.storage = Some(Storage::new(STORAGE_SIZE));
-                // Upstream also adds WiredPins (two logical ejectors); wires are
-                // not ported yet.
+                // WiredPins: two logical ejectors (stored item, full flag).
+                entity.wired_pins = Some(vec![None, None]);
             }
             MetaBuilding::Miner => {
                 entity.miner = Some(Miner::new(false));
@@ -409,7 +421,8 @@ impl MetaBuilding {
             MetaBuilding::Hub => {
                 entity.hub = true;
                 entity.item_processor = Some(ItemProcessor::new(ProcessorType::Hub, None, 1));
-                // (WiredPins: the hub's goal output; wires are not ported.)
+                // WiredPins: one logical ejector with the current goal.
+                entity.wired_pins = Some(vec![None]);
                 let mut slots = Vec::new();
                 for i in 0..4 {
                     slots.push(input(i, 0, Direction::Top, shape));
@@ -572,8 +585,8 @@ impl MetaBuilding {
                     ),
                     _ => panic!("Unknown painter variant: {}", variant.name()),
                 };
-                // (Upstream adds four WiredPins for the quad painter and
-                // removes them otherwise; wires are not ported.)
+                // Four logical acceptors for the quad painter, none otherwise.
+                entity.wired_pins = (variant == Variant::Quad).then(|| vec![None; 4]);
                 entity.item_acceptor.as_mut().expect("acceptor").slots = acceptors;
                 entity
                     .item_ejector

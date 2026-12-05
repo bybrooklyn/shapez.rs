@@ -167,23 +167,27 @@ impl World {
         for id in ids {
             let entity = self.entities.get_mut(id).expect("listed");
             let storage = entity.storage.as_mut().expect("listed");
-            let Some(stored) = storage.stored_item else {
-                continue;
-            };
-            if storage.stored_count == 0 {
-                continue;
-            }
-            let ejector = entity
-                .item_ejector
-                .as_mut()
-                .expect("storage has an ejector");
-            if let Some(slot) = ejector.first_free_slot() {
-                if ejector.try_eject(slot, stored) {
+            if let Some(stored) = storage.stored_item
+                && storage.stored_count > 0
+            {
+                let ejector = entity
+                    .item_ejector
+                    .as_mut()
+                    .expect("storage has an ejector");
+                if let Some(slot) = ejector.first_free_slot()
+                    && ejector.try_eject(slot, stored)
+                {
                     storage.stored_count -= 1;
                     if storage.stored_count == 0 {
                         storage.stored_item = None;
                     }
                 }
+            }
+            // A wired pins component is not guaranteed, but if it's there,
+            // set its values.
+            if let Some(pins) = entity.wired_pins.as_mut() {
+                pins[0] = storage.stored_item;
+                pins[1] = Some(Item::Boolean(storage.is_full()));
             }
         }
     }

@@ -8,8 +8,8 @@
 // game/systems/belt.js, game/buildings/{belt,storage}.js, game/meta_building.js,
 // game/building_codes.js and the components they use.
 //
-// Only modules that are rendering, audio, i18n, save-serialization or wire
-// related are stubbed. None of the stubbed exports are reached by the logic we
+// Only modules that are rendering, audio, i18n or wire related are stubbed
+// (the savegame serializer runs for real, for the save oracle). None of the stubbed exports are reached by the logic we
 // exercise (placement, belt path maintenance, belt item transport) except as
 // inert values (e.g. a Logger whose methods do nothing).
 //
@@ -42,16 +42,6 @@ const STUBS = [
         /(^|\/)theme$/,
         `const deep = () => new Proxy(function () {}, { get: (_, k) => (k === Symbol.toPrimitive ? () => "" : deep()) });
          export const THEME = deep();`,
-    ],
-    [
-        /(^|\/)savegame\/serialization$/,
-        `export class BasicSerializableObject {
-             constructor() {}
-             static getId() { return "stub"; }
-             static getSchema() { return {}; }
-         }
-         const typeFn = () => ({});
-         export const types = new Proxy({}, { get: () => new Proxy(typeFn, { apply: () => ({}), get: () => ({}) }) });`,
     ],
     [/(^|\/)game\/root$|^\.\.?\/root$/, `export class GameRoot {}`],
     [/(^|\/)hud\/base_hud_part$/, `export class BaseHUDPart {}`],
