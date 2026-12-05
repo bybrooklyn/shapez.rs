@@ -58,10 +58,26 @@ fn single_layer_key(layer: &[Option<Part>; 4]) -> String {
     s
 }
 
+/// A generated resource patch (`MapChunk.patches`), kept for the map
+/// overview, which draws one item per shape patch.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Patch {
+    /// Mean position of the tiles the patch filled, in chunk tiles; `None`
+    /// where upstream divides by zero (a patch that filled nothing).
+    pub pos: Option<(f64, f64)>,
+    pub item: MapResource,
+    pub size: i32,
+}
+
 struct ChunkGen {
     x: i32,
     y: i32,
     lower: LowerLayer,
+    patches: Vec<Patch>,
+    /// Upstream's `y <= mapChunkSize` bound lets a patch write the phantom
+    /// slot `lowerLayer[x][16]`; it is never read for tiles, but it counts
+    /// toward the patch's average position once per column.
+    phantom: [bool; MAP_CHUNK_SIZE],
 }
 
 impl ChunkGen {
@@ -88,6 +104,7 @@ impl ChunkGen {
         }
 
         let num_circles = patch_size;
+        let (mut sum_x, mut sum_y, mut drawn) = (0.0, 0.0, 0u32);
 
         for i in 0..=num_circles {
             let circle_radius = (1 + i).min(patch_size) as f64;
@@ -110,18 +127,29 @@ impl ChunkGen {
                     let x = js_round(circle_x + dx);
                     let y = js_round(circle_y + dy);
                     // Upstream condition: 0<=x<size && 0<=y<=size (the y==size
-                    // case writes a phantom slot never read for valid tiles and
-                    // consumes no RNG, so we simply skip it).
-                    if x >= 0.0 && x < size && y >= 0.0 && y < size {
+                    // case writes a phantom slot never read for tiles and
+                    // consumes no RNG; it only counts toward the patch's
+                    // average position).
+                    if x >= 0.0 && x < size && y >= 0.0 && y <= size {
                         let original_dx = dx / circle_scale_x;
                         let original_dy = dy / circle_scale_y;
                         if original_dx * original_dx + original_dy * original_dy
                             <= circle_radius_square
                         {
                             let xi = x as usize;
-                            let yi = y as usize;
-                            if self.lower[xi][yi].is_none() {
-                                self.lower[xi][yi] = Some(item);
+                            let slot = if y < size {
+                                &mut self.lower[xi][y as usize]
+                            } else if self.phantom[xi] {
+                                &mut Some(item)
+                            } else {
+                                self.phantom[xi] = true;
+                                &mut None
+                            };
+                            if slot.is_none() {
+                                *slot = Some(item);
+                                drawn += 1;
+                                sum_x += x;
+                                sum_y += y;
                             }
                         }
                     }
@@ -130,6 +158,12 @@ impl ChunkGen {
                 dx += 1.0;
             }
         }
+
+        self.patches.push(Patch {
+            pos: (drawn > 0).then(|| (sum_x / drawn as f64, sum_y / drawn as f64)),
+            item,
+            size: patch_size,
+        });
     }
 
     /// Port of `internalGenerateColorPatch`.
@@ -284,16 +318,23 @@ impl ChunkGen {
 /// Generate the lower (resource) layer of chunk `(chunk_x, chunk_y)` for the
 /// given map `seed`, identical to upstream.
 pub fn generate_lower_layer(seed: i64, chunk_x: i32, chunk_y: i32) -> LowerLayer {
+    generate_chunk(seed, chunk_x, chunk_y).0
+}
+
+/// [`generate_lower_layer`] plus the patches it placed, in order.
+pub fn generate_chunk(seed: i64, chunk_x: i32, chunk_y: i32) -> (LowerLayer, Vec<Patch>) {
     let mut chunk = ChunkGen {
         x: chunk_x,
         y: chunk_y,
         lower: EMPTY_LAYER,
+        patches: Vec::new(),
+        phantom: [false; MAP_CHUNK_SIZE],
     };
     // Per-chunk RNG seed string, exactly as upstream builds it.
     let mut rng = Rng::new(&format!("{chunk_x}|{chunk_y}|{seed}"));
 
     if chunk.generate_predefined(&mut rng) {
-        return chunk.lower;
+        return (chunk.lower, chunk.patches);
     }
 
     // chunkCenter = (x + 0.5, y + 0.5); distance = round(|chunkCenter|).
@@ -302,7 +343,7 @@ pub fn generate_lower_layer(seed: i64, chunk_x: i32, chunk_y: i32) -> LowerLayer
     let distance_to_origin = js_round((cx * cx + cy * cy).sqrt());
 
     chunk.generate_patches(&mut rng, distance_to_origin);
-    chunk.lower
+    (chunk.lower, chunk.patches)
 }
 
 #[cfg(test)]

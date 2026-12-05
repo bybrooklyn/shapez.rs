@@ -18,7 +18,7 @@ use std::collections::HashMap;
 
 use crate::entity::EntityId;
 use crate::geometry::TileRect;
-use crate::worldgen::{LowerLayer, MAP_CHUNK_SIZE, MapResource, generate_lower_layer};
+use crate::worldgen::{LowerLayer, MAP_CHUNK_SIZE, MapResource, Patch, generate_chunk};
 
 /// `globalConfig.mapChunkSize` as a signed tile count.
 pub const CHUNK_SIZE: i32 = MAP_CHUNK_SIZE as i32;
@@ -50,6 +50,8 @@ pub struct MapChunk {
     pub tile_y: i32,
     /// Generated resources, indexed `[local_x][local_y]`.
     pub lower_layer: LowerLayer,
+    /// `patches`: where each resource patch was drawn (for the map overview).
+    pub patches: Vec<Patch>,
     contents: Grid,
     wire_contents: Grid,
     /// `containedEntities`: every entity touching this chunk (both layers).
@@ -62,12 +64,14 @@ pub struct MapChunk {
 
 impl MapChunk {
     fn new(seed: i64, x: i32, y: i32) -> MapChunk {
+        let (lower_layer, patches) = generate_chunk(seed, x, y);
         MapChunk {
             x,
             y,
             tile_x: x * CHUNK_SIZE,
             tile_y: y * CHUNK_SIZE,
-            lower_layer: generate_lower_layer(seed, x, y),
+            lower_layer,
+            patches,
             contents: [[None; MAP_CHUNK_SIZE]; MAP_CHUNK_SIZE],
             wire_contents: [[None; MAP_CHUNK_SIZE]; MAP_CHUNK_SIZE],
             contained_entities: Vec::new(),

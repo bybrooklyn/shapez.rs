@@ -9,7 +9,8 @@
 //     layer, and getShapeItemFromShortKey(k) is just k (verified against
 //     shape_definition_manager.js);
 //   * `globalConfig.mapChunkSize` is inlined as 16;
-//   * patch bookkeeping unrelated to tile contents (avgPos/patches) is dropped.
+//   * the patch list keeps `pos` (null where upstream divides by zero), the
+//     item token and the size, for the map overview.
 // The RNG is the verbatim Alea (proven bit-exact in rng_oracle).
 //
 // Output: tests/fixtures/worldgen_oracle.json  (committed)
@@ -83,6 +84,7 @@ class MapChunk {
         this.x = x;
         this.y = y;
         this.lowerLayer = Array.from({ length: MAP_CHUNK_SIZE }, () => new Array(MAP_CHUNK_SIZE).fill(null));
+        this.patches = [];
         this.generateLowerLayer();
     }
 
@@ -92,6 +94,8 @@ class MapChunk {
         if (overrideX !== null) patchX = overrideX;
         if (overrideY !== null) patchY = overrideY;
 
+        const avgPos = { x: 0, y: 0 };
+        let patchesDrawn = 0;
         const numCircles = patchSize;
         for (let i = 0; i <= numCircles; ++i) {
             const circleRadius = Math.min(1 + i, patchSize);
@@ -109,15 +113,21 @@ class MapChunk {
                         const originalDx = dx / circleScaleX;
                         const originalDy = dy / circleScaleY;
                         if (originalDx * originalDx + originalDy * originalDy <= circleRadiusSquare) {
-                            // Skip the phantom y===MAP_CHUNK_SIZE slot (never a valid tile).
-                            if (y < MAP_CHUNK_SIZE && !this.lowerLayer[x][y]) {
+                            // Verbatim: y === MAP_CHUNK_SIZE writes a phantom
+                            // slot past the column's end (JS arrays grow).
+                            if (!this.lowerLayer[x][y]) {
                                 this.lowerLayer[x][y] = item;
+                                ++patchesDrawn;
+                                avgPos.x += x;
+                                avgPos.y += y;
                             }
                         }
                     }
                 }
             }
         }
+        const pos = patchesDrawn > 0 ? [avgPos.x / patchesDrawn, avgPos.y / patchesDrawn] : null;
+        this.patches.push({ pos, item, size: patchSize });
     }
 
     internalGenerateColorPatch(rng, colorPatchSize, distanceToOriginInChunks) {
@@ -248,11 +258,16 @@ for (let cx = -3; cx <= 5; cx++) {
 for (const [cx, cy] of [[20, 0], [0, 18], [14, 14], [-16, -16], [30, -5]]) {
     chunks.push([cx, cy]);
 }
+// Far chunks have the largest patches, which can reach past the bottom row
+// (upstream's phantom y === 16 slot, which shifts a patch's mean position).
+for (let i = 0; i < 40; i++) {
+    chunks.push([40 + i, -2 * i]);
+}
 
 for (const seed of seeds) {
     for (const [cx, cy] of chunks) {
         const chunk = new MapChunk(seed, cx, cy);
-        entries.push({ seed, cx, cy, tiles: chunk.tiles() });
+        entries.push({ seed, cx, cy, tiles: chunk.tiles(), patches: chunk.patches });
     }
 }
 

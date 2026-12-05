@@ -183,6 +183,9 @@ impl World {
                     }
                 }
             }
+            // lerp(overlayOpacity, target, 0.05)
+            let target = if storage.stored_count > 0 { 1.0 } else { 0.0 };
+            storage.overlay_opacity = storage.overlay_opacity * (1.0 - 0.05) + target * 0.05;
             // A wired pins component is not guaranteed, but if it's there,
             // set its values.
             if let Some(pins) = entity.wired_pins.as_mut() {

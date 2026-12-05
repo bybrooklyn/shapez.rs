@@ -413,6 +413,10 @@ pub struct Storage {
     pub maximum_storage: f64,
     pub stored_item: Option<Item>,
     pub stored_count: u64,
+    /// `overlayOpacity`: the stored-item overlay fades in and out so it
+    /// doesn't flicker. Render-only state, not saved (upstream doesn't
+    /// serialize it either).
+    pub overlay_opacity: f64,
 }
 
 impl Storage {
@@ -421,6 +425,7 @@ impl Storage {
             maximum_storage,
             stored_item: None,
             stored_count: 0,
+            overlay_opacity: 0.0,
         }
     }
 

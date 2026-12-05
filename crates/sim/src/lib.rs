@@ -41,4 +41,4 @@ pub use map::{BaseMap, Layer, MapChunk};
 pub use rng::Rng;
 pub use shape::{Part, Shape, SubShape};
 pub use world::World;
-pub use worldgen::{MapResource, generate_lower_layer};
+pub use worldgen::{MapResource, Patch, generate_chunk, generate_lower_layer};
