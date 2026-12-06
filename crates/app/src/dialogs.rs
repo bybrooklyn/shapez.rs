@@ -41,6 +41,8 @@ pub enum Purpose {
     MassCut,
     /// The main menu's delete of a savegame (`delete` deletes).
     DeleteSavegame,
+    /// `requestRenameSavegame`: `ok` names the savegame.
+    RenameSavegame,
     /// The settings screen's option chooser for an enum setting.
     SettingOption,
     /// `showRestartRequiredDialog` after the language changed.
@@ -146,12 +148,14 @@ pub enum Validator {
     /// A marker's name: not empty, and shorter than 71 (UTF-16 units)
     /// unless it is a shape's short key.
     MarkerName,
+    /// A savegame's name: `/^[a-zA-Z0-9_\- ]{1,20}$/`, not only spaces.
+    SavegameName,
 }
 
 impl Validator {
     fn parse(self, value: &str) -> Option<Item> {
         match self {
-            Validator::None | Validator::MarkerName => None,
+            Validator::None | Validator::MarkerName | Validator::SavegameName => None,
             Validator::SignalCode { wired } => {
                 crate::constant_signal::parse_signal_code(value, wired)
             }
@@ -167,6 +171,13 @@ impl Validator {
                 len > 0
                     && (len < crate::waypoints::MAX_LABEL_LENGTH
                         || shapez_sim::shape::Shape::is_valid_short_key(value))
+            }
+            Validator::SavegameName => {
+                (1..=20).contains(&value.chars().count())
+                    && value
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | ' '))
+                    && !value.trim().is_empty()
             }
         }
     }
@@ -636,6 +647,45 @@ impl Dialogs {
     pub fn input_key(&mut self, key: Key, ctrl: bool, shift: bool, now: f64) -> bool {
         self.focused_input()
             .is_some_and(|input| input.key(key, ctrl, shift, now))
+    }
+
+    /// A focused form text box's keys, with the clipboard (Ctrl+C, X, V,
+    /// the browser's own); whether the key was one. `clipboard` is opened
+    /// on first use and kept, so what we copied stays there.
+    pub fn edit_key(
+        &mut self,
+        key: Key,
+        ctrl: bool,
+        shift: bool,
+        clipboard: &mut Option<arboard::Clipboard>,
+        now: f64,
+    ) -> bool {
+        if ctrl && matches!(key, Key::Char('C' | 'X' | 'V')) {
+            let Some(input) = self.focused_input() else {
+                return false;
+            };
+            if clipboard.is_none() {
+                *clipboard = arboard::Clipboard::new().ok();
+            }
+            if key == Key::Char('V') {
+                let text = clipboard.as_mut().and_then(|c| c.get_text().ok());
+                if let Some(text) = text {
+                    input.insert(&text, now);
+                }
+            } else {
+                let selected = input.selected_text().to_string();
+                if !selected.is_empty() {
+                    if let Some(clipboard) = clipboard {
+                        let _ = clipboard.set_text(selected);
+                    }
+                    if key == Key::Char('X') {
+                        input.insert("", now);
+                    }
+                }
+            }
+            return true;
+        }
+        self.input_key(key, ctrl, shift, now)
     }
 
     /// `closeDialog`: closes the top dialog with no answer.

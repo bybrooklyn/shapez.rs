@@ -5,6 +5,7 @@
 pub mod audio;
 pub mod blueprint_placer;
 pub mod building_info;
+pub mod changelog_data;
 pub mod color_blind;
 pub mod constant_signal;
 pub mod controls;

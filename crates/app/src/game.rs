@@ -487,35 +487,10 @@ impl Game {
     /// A focused form text box's keys, with the clipboard (Ctrl+C, X, V);
     /// whether the key was one.
     fn form_edit_key(&mut self, key: Key) -> bool {
-        let now = self.realtime;
         let ctrl = self.pressed.contains(&Key::Ctrl);
-        if ctrl && matches!(key, Key::Char('C' | 'X' | 'V')) {
-            let Some(input) = self.dialogs.focused_input() else {
-                return false;
-            };
-            if self.clipboard.is_none() {
-                self.clipboard = arboard::Clipboard::new().ok();
-            }
-            if key == Key::Char('V') {
-                let text = self.clipboard.as_mut().and_then(|c| c.get_text().ok());
-                if let Some(text) = text {
-                    input.insert(&text, now);
-                }
-            } else {
-                let selected = input.selected_text().to_string();
-                if !selected.is_empty() {
-                    if let Some(clipboard) = &mut self.clipboard {
-                        let _ = clipboard.set_text(selected);
-                    }
-                    if key == Key::Char('X') {
-                        input.insert("", now);
-                    }
-                }
-            }
-            return true;
-        }
         let shift = self.pressed.contains(&Key::Shift);
-        self.dialogs.input_key(key, ctrl, shift, now)
+        self.dialogs
+            .edit_key(key, ctrl, shift, &mut self.clipboard, self.realtime)
     }
 
     /// `HUDConstantSignalEdit.downPreHandler`: a left click on a constant

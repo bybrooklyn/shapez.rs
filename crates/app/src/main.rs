@@ -577,6 +577,32 @@ impl ApplicationHandler for App {
                 ShellRequest::Fullscreen(on) => r
                     .window
                     .set_fullscreen(on.then_some(winit::window::Fullscreen::Borderless(None))),
+                ShellRequest::OpenSavegameFile => {
+                    // `openExternal("bin")`: its filter, then all files.
+                    let picked = rfd::FileDialog::new()
+                        .set_parent(&r.window)
+                        .add_filter("BIN files", &["bin"])
+                        .add_filter("All files", &["*"])
+                        .pick_file();
+                    let file = picked.map(|path| std::fs::read(path).map_err(|e| e.to_string()));
+                    r.shell.import_savegame(file);
+                    r.window.request_redraw();
+                }
+                ShellRequest::SaveFile { filename, bytes } => {
+                    // `saveExternal`: its guess at the extension only takes
+                    // names without a dot past the first character, so a
+                    // savegame's `<name>.bin` gets just "All files".
+                    let picked = rfd::FileDialog::new()
+                        .set_parent(&r.window)
+                        .set_file_name(&filename)
+                        .add_filter("All files", &["*"])
+                        .save_file();
+                    if let Some(path) = picked
+                        && let Err(e) = std::fs::write(&path, &bytes)
+                    {
+                        eprintln!("shapez: writing {} failed: {e}", path.display());
+                    }
+                }
             }
         }
     }

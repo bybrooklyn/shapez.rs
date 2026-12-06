@@ -3,7 +3,7 @@
 //! the social links and the top-right buttons, the play/continue box with
 //! the savegame list, the puzzle DLC box and the footer.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use shapez_render::bg_video::BgVideo;
 use shapez_render::canvas::Canvas;
@@ -15,7 +15,7 @@ use shapez_save::file::SavegameMetadata;
 use shapez_save::store::SaveStore;
 
 use crate::audio::{self, Sound};
-use crate::dialogs::{Dialogs, Purpose};
+use crate::dialogs::{Dialogs, Form, Purpose, Validator};
 use crate::hud::{BODY_TEXT, GREEN, S, Ui, text_line, wrap};
 use crate::input::Key;
 
@@ -143,6 +143,24 @@ mod t {
     pub fn load_failure_text() -> String {
         t("dialogs.gameLoadFailure.text")
     }
+    pub fn rename_title() -> String {
+        t("dialogs.renameSavegame.title")
+    }
+    pub fn rename_desc() -> String {
+        t("dialogs.renameSavegame.desc")
+    }
+    pub fn import_success_title() -> String {
+        t("dialogs.importSavegameSuccess.title")
+    }
+    pub fn import_success_text() -> String {
+        t("dialogs.importSavegameSuccess.text")
+    }
+    pub fn import_error_title() -> String {
+        t("dialogs.importSavegameError.title")
+    }
+    pub fn import_error_text() -> String {
+        t("dialogs.importSavegameError.text")
+    }
     pub fn puzzle_title() -> String {
         t("dialogs.puzzlePlayRegularRecommendation.title")
     }
@@ -192,6 +210,12 @@ pub enum MenuAction {
     /// A language picked in the language chooser: stored, then the app
     /// restarts in it.
     Language(String),
+    /// `requestImportSavegame`: the "open file" dialog for a `.bin`.
+    Import,
+    /// `downloadGame`: the "save file" dialog for a savegame's file.
+    Download { filename: String, bytes: Vec<u8> },
+    /// `onChangelogClicked`.
+    Changelog,
 }
 
 /// Something on the menu that can be hovered or clicked.
@@ -275,6 +299,11 @@ pub struct MainMenu {
     scroll: f32,
     /// The savegame a delete dialog is asking about.
     pending_delete: Option<String>,
+    /// The savegame the rename dialog names.
+    pending_rename: Option<String>,
+    /// Keys held down (for the rename box's Ctrl and Shift, and repeats).
+    held: HashSet<Key>,
+    clipboard: Option<arboard::Clipboard>,
     pub mouse: Option<[f32; 2]>,
     /// The dark theme (`html[data-theme=dark]`).
     pub dark: bool,
@@ -300,6 +329,9 @@ impl MainMenu {
             hovered: None,
             scroll: 0.0,
             pending_delete: None,
+            pending_rename: None,
+            held: HashSet::new(),
+            clipboard: None,
             mouse: None,
             dark: false,
             language: "en".to_string(),
@@ -682,13 +714,65 @@ impl MainMenu {
         }
     }
 
+    /// A key went down (repeats included).
     pub fn key_down(&mut self, key: Key, now: f64) -> Option<MenuAction> {
+        let repeat = !self.held.insert(key);
         if self.dialogs.is_open() {
+            // A focused text box edits first (held keys repeat there).
+            let ctrl = self.held.contains(&Key::Ctrl);
+            let shift = self.held.contains(&Key::Shift);
+            if self
+                .dialogs
+                .edit_key(key, ctrl, shift, &mut self.clipboard, now)
+            {
+                return None;
+            }
+            if repeat {
+                return None;
+            }
             let answer = self.dialogs.key_down(key)?;
             return self.on_answer(answer.purpose, answer.button, answer.option, now);
         }
+        if repeat {
+            return None;
+        }
         // `onBackButton`: Escape leaves the app.
         (key == Key::Escape).then_some(MenuAction::Exit)
+    }
+
+    pub fn key_up(&mut self, key: Key) {
+        self.held.remove(&key);
+    }
+
+    /// Text typed on the keyboard, for the rename box.
+    pub fn text_input(&mut self, text: &str, now: f64) {
+        self.dialogs.text_input(text, now);
+    }
+
+    /// `requestImportSavegame`'s end: the picked file (`None` when the
+    /// dialog was cancelled, an error when it couldn't be read) imported.
+    pub fn import(&mut self, file: Option<Result<Vec<u8>, String>>, now: f64) {
+        let result = match file {
+            None => return,
+            Some(Ok(bytes)) => self.store.import(&bytes).map_err(|e| e.to_string()),
+            Some(Err(e)) => Err(e),
+        };
+        match result {
+            Ok(_) => self.dialogs.show_warning(
+                Purpose::Info,
+                &t::import_success_title(),
+                &t::import_success_text(),
+                &["ok:good"],
+                now,
+            ),
+            Err(e) => self.dialogs.show_warning(
+                Purpose::Info,
+                &t::import_error_title(),
+                &format!("{}:<br><br>{e}", t::import_error_text()),
+                &["ok:good"],
+                now,
+            ),
+        }
     }
 
     fn click(&mut self, target: Target, now: f64) -> Option<MenuAction> {
@@ -758,10 +842,40 @@ impl MainMenu {
                 );
                 None
             }
-            // Not ported yet (see docs/PARITY.md): importing, downloading
-            // and renaming savegames and the changelog.
             Target::Mods => Some(MenuAction::Mods),
-            Target::Import | Target::Rename(_) | Target::Download(_) | Target::Changelog => None,
+            Target::Import => Some(MenuAction::Import),
+            Target::Changelog => Some(MenuAction::Changelog),
+            Target::Rename(i) => {
+                // `requestRenameSavegame`.
+                let game = &self.games()[i];
+                let form = Form::new(
+                    Vec::new(),
+                    "",
+                    None,
+                    game.name.as_deref().unwrap_or(""),
+                    Validator::SavegameName,
+                    now,
+                );
+                self.pending_rename = Some(game.internal_id.clone());
+                self.dialogs.show_form(
+                    Purpose::RenameSavegame,
+                    &t::rename_title(),
+                    &t::rename_desc(),
+                    form,
+                    &["cancel:bad:escape", "ok:good:enter"],
+                    now,
+                );
+                None
+            }
+            Target::Download(i) => {
+                // `downloadGame`: the file as stored, once it reads.
+                let game = &self.games()[i];
+                let id = game.internal_id.clone();
+                let filename = format!("{}.bin", game.name.as_deref().unwrap_or("unnamed"));
+                self.store.read(&id).ok()?;
+                let bytes = std::fs::read(self.store.path_of(&id)).ok()?;
+                Some(MenuAction::Download { filename, bytes })
+            }
         }
     }
 
@@ -777,6 +891,17 @@ impl MainMenu {
             // `updateLanguage` and the restart.
             let id = translations::LANGUAGES.get(option?)?.0;
             return (id != self.language).then(|| MenuAction::Language(id.to_string()));
+        }
+        if purpose == Purpose::RenameSavegame {
+            let id = self.pending_rename.take()?;
+            let text = self.dialogs.answered_text.take();
+            if button == "ok"
+                && let Some(text) = text
+                && let Err(e) = self.store.rename(&id, Some(text.trim().to_string()))
+            {
+                eprintln!("shapez: renaming the savegame failed: {e}");
+            }
+            return None;
         }
         if purpose == Purpose::DeleteSavegame {
             let id = self.pending_delete.take()?;
@@ -1322,6 +1447,7 @@ impl MainMenu {
             "exit" => l.exit,
             "language" => l.language,
             "puzzle" => l.puzzle_play,
+            "changelog" => l.changelog,
             "resume" | "delete" | "rename" | "download" => {
                 if index >= self.games().len() {
                     return None;

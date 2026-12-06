@@ -45,6 +45,12 @@ pub enum ShellRequest {
     OpenUrl(String),
     /// The `fullscreen` setting: go fullscreen or back to a window.
     Fullscreen(bool),
+    /// `storage.requestOpenFile("bin")` for the menu's import: the answer
+    /// goes to `Shell::import_savegame`.
+    OpenSavegameFile,
+    /// `storage.requestSaveFile(filename, contents)`: a "save file" dialog
+    /// that writes `bytes` where the player picks.
+    SaveFile { filename: String, bytes: Vec<u8> },
 }
 
 /// A state change on its way.
@@ -215,6 +221,11 @@ impl Shell {
             }
             Some(MenuAction::Settings) => self.leave(Change::Settings),
             Some(MenuAction::Mods) => self.leave(Change::Open(Page::Mods)),
+            Some(MenuAction::Import) => self.requests.push(ShellRequest::OpenSavegameFile),
+            Some(MenuAction::Download { filename, bytes }) => self
+                .requests
+                .push(ShellRequest::SaveFile { filename, bytes }),
+            Some(MenuAction::Changelog) => self.leave(Change::Open(Page::Changelog)),
             Some(MenuAction::Language(id)) => {
                 // `updateLanguage`, then `performRestart`.
                 if self.settings.set("language", SettingValue::Enum(id)) {
@@ -625,14 +636,25 @@ impl Shell {
 
     /// Text a key typed (for a focused text box).
     pub fn text_input(&mut self, text: &str) {
-        if let Screen::Game(g) = &mut self.screen {
-            g.text_input(text);
+        match &mut self.screen {
+            Screen::Game(g) => g.text_input(text),
+            Screen::Menu(m) => m.text_input(text, self.realtime),
+            _ => {}
         }
     }
 
     pub fn key_up(&mut self, key: Key) {
-        if let Screen::Game(g) = &mut self.screen {
-            g.key_up(key);
+        match &mut self.screen {
+            Screen::Game(g) => g.key_up(key),
+            Screen::Menu(m) => m.key_up(key),
+            _ => {}
+        }
+    }
+
+    /// The file picked for the menu's import (`None`: cancelled).
+    pub fn import_savegame(&mut self, file: Option<Result<Vec<u8>, String>>) {
+        if let Screen::Menu(m) = &mut self.screen {
+            m.import(file, self.realtime);
         }
     }
 
@@ -978,6 +1000,7 @@ impl Shell {
                 Page::Keybindings => "keybindings",
                 Page::Mods => "mods",
                 Page::About => "about",
+                Page::Changelog => "changelog",
             },
             Screen::Game(_) => "game",
             Screen::Empty => "none",
@@ -1003,6 +1026,7 @@ pub fn open_url(url: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use shapez_render::translations::t;
 
     fn temp_saves(name: &str) -> PathBuf {
         let dir =
@@ -1092,6 +1116,129 @@ mod tests {
             unreachable!()
         };
         assert!(g.savegame.as_ref().unwrap().internal_id.is_some());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn menu(shell: &mut Shell) -> &mut MainMenu {
+        match &mut shell.screen {
+            Screen::Menu(m) => m,
+            _ => panic!("not on the menu"),
+        }
+    }
+
+    #[test]
+    fn savegames_rename_download_and_import() {
+        let dir = temp_saves("files");
+        let assets = Assets::load_default().unwrap();
+        let mut shell = Shell::menu(dir.clone(), assets, [1280.0, 720.0], 1.0, 7).unwrap();
+        run(&mut shell, 300.0);
+        click(&mut shell, "main");
+        run(&mut shell, 250.0);
+        let Screen::Game(g) = &mut shell.screen else {
+            unreachable!()
+        };
+        g.request = Some(StateRequest::Menu);
+        run(&mut shell, 600.0);
+        assert_eq!(shell.state_name(), "menu");
+
+        // Rename: a name the validator refuses keeps the dialog open.
+        click(&mut shell, "rename:0");
+        assert!(menu(&mut shell).dialogs.is_open());
+        shell.text_input("my base!");
+        shell.key_down(Key::Enter);
+        shell.key_up(Key::Enter);
+        assert!(menu(&mut shell).dialogs.is_open());
+        shell.key_down(Key::Code(8));
+        shell.key_up(Key::Code(8));
+        shell.key_down(Key::Enter);
+        shell.key_up(Key::Enter);
+        assert!(!menu(&mut shell).dialogs.is_open());
+        assert_eq!(menu(&mut shell).games()[0].name.as_deref(), Some("my base"));
+        // The name is in the list file, too.
+        let reopened = SaveStore::open(dir.clone()).unwrap();
+        assert_eq!(reopened.savegames()[0].name.as_deref(), Some("my base"));
+        // Escape cancels.
+        click(&mut shell, "rename:0");
+        shell.text_input("other");
+        shell.key_down(Key::Escape);
+        shell.key_up(Key::Escape);
+        assert!(!menu(&mut shell).dialogs.is_open());
+        assert_eq!(menu(&mut shell).games()[0].name.as_deref(), Some("my base"));
+
+        // Download: the stored file, named after the savegame.
+        shell.requests.clear();
+        click(&mut shell, "download:0");
+        let id = menu(&mut shell).games()[0].internal_id.clone();
+        let stored = std::fs::read(menu(&mut shell).store.path_of(&id)).unwrap();
+        let bytes = match shell.requests.as_slice() {
+            [ShellRequest::SaveFile { filename, bytes }] => {
+                assert_eq!(filename, "my base.bin");
+                bytes.clone()
+            }
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(bytes, stored);
+
+        // Import: the menu asks for a file, and what comes back becomes a
+        // new savegame (or an error dialog).
+        shell.requests.clear();
+        click(&mut shell, "import");
+        assert_eq!(shell.requests, vec![ShellRequest::OpenSavegameFile]);
+        shell.import_savegame(None);
+        assert!(!menu(&mut shell).dialogs.is_open());
+        shell.import_savegame(Some(Ok(bytes)));
+        assert_eq!(menu(&mut shell).games().len(), 2);
+        let title = menu(&mut shell).dialogs.stack[0].title.clone();
+        assert_eq!(title, t("dialogs.importSavegameSuccess.title"));
+        menu(&mut shell).dialogs.close_top();
+        shell.import_savegame(Some(Ok(b"not a savegame".to_vec())));
+        assert_eq!(menu(&mut shell).games().len(), 2);
+        let d = &menu(&mut shell).dialogs.stack[0];
+        assert_eq!(d.title, t("dialogs.importSavegameError.title"));
+        assert!(d.content.starts_with(&format!(
+            "{}:<br><br>",
+            t("dialogs.importSavegameError.text")
+        )));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_menus_changelog_lists_every_version_and_opens_its_links() {
+        use shapez_render::canvas::{log_text, take_text_log};
+        let dir = temp_saves("changelog");
+        let assets = Assets::load_default().unwrap();
+        let mut shell = Shell::menu(dir.clone(), assets, [1280.0, 720.0], 1.0, 7).unwrap();
+        run(&mut shell, 300.0);
+        click(&mut shell, "changelog");
+        run(&mut shell, 450.0);
+        assert_eq!(shell.state_name(), "changelog");
+        log_text();
+        shell.draw();
+        let text = take_text_log();
+        assert!(text.iter().any(|t| t == "CHANGELOG"), "{text:?}");
+        assert!(text.iter().any(|t| t == "1.5.6"));
+        assert!(text.iter().any(|t| t == " | 09.12.2022"));
+        // The first entry's "Click here" opens its page.
+        let r = shell.textual_rect("link:0").expect("a link");
+        shell.requests.clear();
+        press_at(&mut shell, r);
+        assert_eq!(
+            shell.requests,
+            vec![ShellRequest::OpenUrl(
+                "https://tobspr.io/shapez-2?utm_medium=s1_steam".to_string()
+            )]
+        );
+        // The oldest version is at the bottom of the scroll.
+        shell.textual_scroll(f32::MAX);
+        log_text();
+        shell.draw();
+        let text = take_text_log();
+        let oldest = crate::changelog_data::CHANGELOG.last().unwrap().version;
+        assert!(text.iter().any(|t| t == oldest), "{oldest} in {text:?}");
+        let r = shell.textual_rect("back").unwrap();
+        press_at(&mut shell, r);
+        run(&mut shell, 450.0);
+        assert_eq!(shell.state_name(), "menu");
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -1269,6 +1416,7 @@ mod tests {
         // The warning is up. Neither button is bound to Escape, so the
         // dialog takes the key and nothing happens.
         shell.key_down(Key::Escape);
+        shell.key_up(Key::Escape);
         assert!(shell.requests.is_empty());
         assert!(shell.menu_dialog_button(0).is_some());
         // Cancel keeps the savegame.

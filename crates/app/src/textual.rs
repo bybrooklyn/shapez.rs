@@ -5,8 +5,12 @@
 //! keybinding, each one changeable and resettable; `ModsState`
 //! (`states/mods.tsx`): the installed mods, which here are none; and
 //! `AboutState` (`states/about.js`, `about.scss`): the logo and the credits.
+//! The main menu's footer opens `ChangelogState` (`states/changelog.js`,
+//! `changelog.scss`): every version's changes.
 
+use std::cell::RefCell;
 use std::path::PathBuf;
+use std::rc::Rc;
 
 use shapez_render::canvas::Canvas;
 use shapez_render::draw::{Rect, Rgba};
@@ -15,6 +19,7 @@ use shapez_render::translations::t;
 use shapez_save::AppSettings;
 
 use crate::audio::{self, Sound};
+use crate::changelog_data::CHANGELOG;
 use crate::dialogs::{Dialogs, Purpose};
 use crate::hud::{S, Ui, text_line, wrap};
 use crate::input::{Key, MouseButton, keymap, label_of_code};
@@ -26,6 +31,7 @@ pub enum Page {
     Keybindings,
     Mods,
     About,
+    Changelog,
 }
 
 /// What the screen asks of the app.
@@ -49,7 +55,7 @@ enum Target {
     Edit(usize),
     /// A keybinding's reset button.
     ResetOne(usize),
-    /// A link in the about text.
+    /// A link in the about text or the changelog.
     Link(usize),
     ScrollThumb,
 }
@@ -61,6 +67,10 @@ const TITLE: Rgba = Rgba::from_rgba(51, 52, 56, 1.0);
 const BODY_TEXT: Rgba = Rgba::hex(0x555555);
 /// `$colorBlueBright`.
 const BLUE: Rgba = Rgba::from_rgba(74, 151, 223, 1.0);
+/// The changelog's `.date`.
+const DATE: Rgba = Rgba::hex(0xaaabaf);
+/// The changelog's `strong`.
+const STRONG: Rgba = Rgba::hex(0xaaaaaa);
 /// `$darkModeControlsBackground`.
 const DARK_CONTROLS: Rgba = Rgba::from_rgba(72, 76, 88, 1.0);
 const SCROLL_TRACK: Rgba = Rgba::from_rgba(0, 0, 0, 0.05);
@@ -107,14 +117,43 @@ enum Row {
     Entry(usize, f32),
 }
 
-/// A run of the about text: its words, a link (index) or not, and the
-/// link's margins around it.
+/// A run of rich text (the about text, a changelog line): its letters,
+/// a link (index) or not, `<strong>` or not, and the margins and padding
+/// around it, in rem.
 #[derive(Debug, Clone)]
 struct Run {
     text: String,
     link: Option<usize>,
+    strong: bool,
     margin_left: f32,
     margin_right: f32,
+}
+
+/// A paragraph of rich text: its words (`None` is a `<br>`).
+type Words = Vec<Option<Vec<Run>>>;
+
+/// One changelog entry's markup, parsed.
+struct ChangelogEntry {
+    version: &'static str,
+    date: &'static str,
+    items: Vec<Words>,
+}
+
+/// One changelog entry laid out: its top (from the content's inner top),
+/// its header line's height and baseline, and its items' lines with each
+/// item's top.
+struct EntryLayout {
+    top: f32,
+    header_h: f32,
+    baseline: f32,
+    items: Vec<(f32, Vec<Vec<Placed>>)>,
+}
+
+/// The changelog laid out for one width (and rem).
+struct ChangelogLayout {
+    key: (f32, f32),
+    entries: Vec<EntryLayout>,
+    height: f32,
 }
 
 /// A laid-out run: where it starts on its line.
@@ -152,8 +191,10 @@ pub struct TextualScreen {
     /// The keybinding the open "change keybinding" dialog is for.
     editing: Option<usize>,
     pub mouse: Option<[f32; 2]>,
-    /// The about text's links.
+    /// The about text's or the changelog's links.
     links: Vec<String>,
+    changelog: Vec<ChangelogEntry>,
+    changelog_layout: RefCell<Option<Rc<ChangelogLayout>>>,
 }
 
 impl TextualScreen {
@@ -170,12 +211,28 @@ impl TextualScreen {
             editing: None,
             mouse: None,
             links: Vec::new(),
+            changelog: Vec::new(),
+            changelog_layout: RefCell::new(None),
         };
         screen.dialogs.dark = screen.is_dark();
-        screen.links = about_runs(&about_body())
-            .1
-            .into_iter()
-            .collect::<Vec<String>>();
+        if page == Page::Changelog {
+            let mut links = Vec::new();
+            screen.changelog = CHANGELOG
+                .iter()
+                .map(|e| ChangelogEntry {
+                    version: e.version,
+                    date: e.date,
+                    items: e
+                        .entries
+                        .iter()
+                        .map(|text| rich_runs(text, 0.0, &mut links))
+                        .collect(),
+                })
+                .collect();
+            screen.links = links;
+        } else {
+            rich_runs(&about_body(), ABOUT_LINK_MARGIN, &mut screen.links);
+        }
         screen
     }
 
@@ -188,6 +245,7 @@ impl TextualScreen {
             Page::Keybindings => t("keybindings.title"),
             Page::Mods => t("mods.title"),
             Page::About => t("about.title"),
+            Page::Changelog => t("changelog.title"),
         }
     }
 
@@ -205,12 +263,19 @@ impl TextualScreen {
         let mut content = Rect::new(pad, top, ui.w - 2.0 * pad, ui.h - top - pad);
         // `.content`: `padding: 1rem` (none on the about page, whose box is
         // at most `60rem` wide and centered).
-        let p = if self.page == Page::About {
-            let w = content.w.min(r(60.0));
-            content = Rect::new(content.x + (content.w - w) / 2.0, content.y, w, content.h);
-            0.0
-        } else {
-            r(1.0)
+        let p = match self.page {
+            Page::About => {
+                let w = content.w.min(r(60.0));
+                content = Rect::new(content.x + (content.w - w) / 2.0, content.y, w, content.h);
+                0.0
+            }
+            Page::Changelog => {
+                // `max-width: 80rem`, centered by the flex container.
+                let w = content.w.min(r(80.0));
+                content = Rect::new(content.x + (content.w - w) / 2.0, content.y, w, content.h);
+                r(1.0)
+            }
+            _ => r(1.0),
         };
         // `::-webkit-scrollbar { width: 0.6rem }`, in whole pixels, when
         // the content overflows.
@@ -259,7 +324,66 @@ impl TextualScreen {
                 let _ = logo;
                 text_top + lines.len() as f32 * ui.r(1.7) + ui.r(1.0) - l.content.y
             }
+            Page::Changelog => {
+                let cl = self.changelog_layout(canvas, ui, l);
+                l.inner.y - l.content.y + cl.height + ui.r(1.0)
+            }
         }
+    }
+
+    /// The changelog laid out at `l`'s width (kept until that changes).
+    fn changelog_layout(&self, canvas: &Canvas, ui: &Ui, l: &Layout) -> Rc<ChangelogLayout> {
+        let key = (l.inner.w, ui.r(1.0));
+        if let Some(cl) = &*self.changelog_layout.borrow()
+            && cl.key == key
+        {
+            return cl.clone();
+        }
+        let r = |v: f32| ui.r(v);
+        let font = &canvas.assets.font;
+        // A line box's extent above and below the baseline for an inline
+        // box of `size` and `line_h` (half-leading on both sides).
+        let extent = |size: f32, line_h: f32| {
+            let (asc, desc) = font.line_metrics(size);
+            let half = (line_h - (asc + desc)) / 2.0;
+            (asc + half, desc + half)
+        };
+        // `.entry`'s line: its strut (the root font, `line-height:
+        // normal`), `.version` (Heading) and `.date` (PlainText).
+        let (sa, sd) = font.line_metrics(r(1.0));
+        let (va, vd) = extent(r(1.9), r(2.1));
+        let (da, dd) = extent(r(1.3), r(1.7));
+        let above = sa.max(va).max(da);
+        let header_h = above + sd.max(vd).max(dd);
+        // `.entry { padding: 20px }`, `.changes { padding-left: 2rem }`.
+        let text_w = l.inner.w - 40.0 - r(2.0);
+        let mut y = 0.0;
+        let mut entries = Vec::new();
+        for entry in &self.changelog {
+            let top = y;
+            let mut item_y = top + 20.0 + header_h;
+            let mut items = Vec::new();
+            for words in &entry.items {
+                let lines = lay_out_words(canvas, ui, words, text_w);
+                let h = lines.len() as f32 * r(1.7);
+                items.push((item_y, lines));
+                item_y += h;
+            }
+            y = item_y + 20.0;
+            entries.push(EntryLayout {
+                top,
+                header_h,
+                baseline: above,
+                items,
+            });
+        }
+        let cl = Rc::new(ChangelogLayout {
+            key,
+            entries,
+            height: y,
+        });
+        *self.changelog_layout.borrow_mut() = Some(cl.clone());
+        cl
     }
 
     fn max_scroll(&self, canvas: &Canvas, ui: &Ui) -> f32 {
@@ -400,24 +524,47 @@ impl TextualScreen {
                 None
             }
             Page::Mods => None,
-            Page::About => {
-                let (_, text_top) = about_head(&ui, &l);
-                let x0 = l.inner.x + ui.r(1.0);
-                let lines = about_lines(canvas, &ui, l.inner.w - 2.0 * ui.r(1.0));
-                for (k, line) in lines.iter().enumerate() {
-                    let y = text_top + k as f32 * ui.r(1.7) + dy;
-                    for p in line {
-                        if let Some(link) = p.run.link {
-                            let rect = Rect::new(x0 + p.x, y, p.w, ui.r(1.7));
-                            if inside(&rect) {
-                                return Some(Target::Link(link));
-                            }
-                        }
+            Page::About | Page::Changelog => self
+                .link_boxes(canvas, &ui, &l)
+                .into_iter()
+                .find(|(_, rect)| inside(rect))
+                .map(|(link, _)| Target::Link(link)),
+        }
+    }
+
+    /// Every link's run boxes on screen (scrolled), with its index.
+    fn link_boxes(&self, canvas: &Canvas, ui: &Ui, l: &Layout) -> Vec<(usize, Rect)> {
+        let dy = -self.scroll;
+        let line_h = ui.r(1.7);
+        let mut out = Vec::new();
+        let mut add = |lines: &[Vec<Placed>], x0: f32, top: f32| {
+            for (k, line) in lines.iter().enumerate() {
+                let y = top + k as f32 * line_h;
+                for p in line {
+                    if let Some(link) = p.run.link {
+                        out.push((link, Rect::new(x0 + p.x, y, p.w, line_h)));
                     }
                 }
-                None
             }
+        };
+        match self.page {
+            Page::About => {
+                let (_, text_top) = about_head(ui, l);
+                let lines = about_lines(canvas, ui, l.inner.w - 2.0 * ui.r(1.0));
+                add(&lines, l.inner.x + ui.r(1.0), text_top + dy);
+            }
+            Page::Changelog => {
+                let cl = self.changelog_layout(canvas, ui, l);
+                let x0 = l.inner.x + 20.0 + ui.r(2.0);
+                for e in &cl.entries {
+                    for (top, lines) in &e.items {
+                        add(lines, x0, l.inner.y + top + dy);
+                    }
+                }
+            }
+            _ => {}
         }
+        out
     }
 
     // ---- input -------------------------------------------------------------
@@ -692,6 +839,7 @@ impl TextualScreen {
                 );
             }
             Page::About => self.draw_about(canvas, &ui, &l, p, dy),
+            Page::Changelog => self.draw_changelog(canvas, &ui, &l, p, dy),
         }
         canvas.list.clip = old_clip;
 
@@ -892,6 +1040,84 @@ impl TextualScreen {
         }
     }
 
+    fn draw_changelog(&self, canvas: &mut Canvas, ui: &Ui, l: &Layout, p: &Palette, dy: f32) {
+        let r = |v: f32| ui.r(v);
+        let cl = self.changelog_layout(canvas, ui, l);
+        let x = l.inner.x + 20.0;
+        let x0 = x + r(2.0);
+        let (clip_top, clip_bottom) = (l.content.y, l.content.y + l.content.h);
+        for (entry, e) in self.changelog.iter().zip(&cl.entries) {
+            let top = l.inner.y + e.top + dy;
+            let bottom = e
+                .items
+                .last()
+                .map_or(top + 20.0 + e.header_h, |(t, lines)| {
+                    l.inner.y + t + dy + lines.len() as f32 * r(1.7)
+                });
+            if bottom < clip_top || top > clip_bottom {
+                continue;
+            }
+            // `.version`, then `.date` with its `" | "` (`::before`).
+            let baseline = top + 20.0 + e.baseline;
+            canvas.text(
+                S,
+                entry.version,
+                x,
+                baseline,
+                r(1.9),
+                false,
+                p.text,
+                Align::Left,
+            );
+            let w = canvas.measure(S, entry.version, r(1.9), false);
+            let date = format!(" | {}", entry.date);
+            canvas.text(S, &date, x + w, baseline, r(1.3), false, DATE, Align::Left);
+            for (item_top, lines) in &e.items {
+                let item_top = l.inner.y + item_top + dy;
+                // The `disc` marker, outside, as Chrome draws a symbol
+                // marker (`list_marker.cc`): a circle `(A·2/3 + 1) / 2`
+                // across for the font's whole-pixel ascent `A`, its box
+                // `A·2/3 + 8` left of the text, 1 px in and
+                // `3·(A − A·2/3) / 2` down from the ascent's top.
+                let (asc, desc) = canvas.assets.font.line_metrics(r(1.3));
+                let a = asc.round() as i32;
+                let offset = a * 2 / 3;
+                let bullet = ((offset + 1) / 2) as f32;
+                let baseline = item_top + (r(1.7) - (asc + desc)) / 2.0 + asc;
+                let disc = Rect::new(
+                    x0 - (offset + 8) as f32 + 1.0,
+                    baseline - a as f32 + (3 * (a - offset) / 2) as f32,
+                    bullet,
+                    bullet,
+                );
+                canvas.rounded_rect(S, disc, bullet / 2.0, p.text);
+                for (k, line) in lines.iter().enumerate() {
+                    let y = item_top + k as f32 * r(1.7);
+                    for placed in line {
+                        let color = if placed.run.link.is_some() {
+                            BLUE
+                        } else if placed.run.strong {
+                            STRONG
+                        } else {
+                            p.text
+                        };
+                        text_line(
+                            canvas,
+                            &placed.run.text,
+                            x0 + placed.x,
+                            y,
+                            r(1.7),
+                            r(1.3),
+                            false,
+                            color,
+                            Align::Left,
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     /// The box of a part of the screen, for tests and tools: `back`,
     /// `reset`, `edit:<id>`, `resetOne:<id>`, `link:<i>`.
     pub fn rect(&self, canvas: &Canvas, name: &str) -> Option<Rect> {
@@ -912,6 +1138,13 @@ impl TextualScreen {
             None if name == "reset" => Some(shift(self.top_entries(canvas, &ui, &l).2)),
             Some(("edit", id)) => entry(id).map(|c| shift(c.2)),
             Some(("resetOne", id)) => entry(id).map(|c| shift(c.3)),
+            Some(("link", i)) => {
+                let i: usize = i.parse().ok()?;
+                self.link_boxes(canvas, &ui, &l)
+                    .into_iter()
+                    .find(|(link, _)| *link == i)
+                    .map(|(_, r)| r)
+            }
             _ => None,
         }
     }
@@ -946,11 +1179,19 @@ fn about_head(ui: &Ui, l: &Layout) -> (Rect, f32) {
     (logo, logo.y + h + r(2.0) + r(1.0))
 }
 
+/// `about.scss`'s `a { margin: 0 0.3rem }`.
+const ABOUT_LINK_MARGIN: f32 = 0.3;
+
 /// The about text's lines, laid out `max_w` wide.
 fn about_lines(canvas: &Canvas, ui: &Ui, max_w: f32) -> Vec<Vec<Placed>> {
+    let words = rich_runs(&about_body(), ABOUT_LINK_MARGIN, &mut Vec::new());
+    lay_out_words(canvas, ui, &words, max_w)
+}
+
+/// Rich text's lines at `PlainText` (1.3rem), `max_w` wide.
+fn lay_out_words(canvas: &Canvas, ui: &Ui, words: &Words, max_w: f32) -> Vec<Vec<Placed>> {
     let size = ui.r(1.3);
-    let (words, _) = about_runs(&about_body());
-    let margin = ui.r(0.3);
+    let rem = ui.r(1.0);
     let space = canvas.measure(S, " ", size, false);
     let mut lines: Vec<Vec<Placed>> = vec![Vec::new()];
     let mut x = 0.0;
@@ -967,7 +1208,7 @@ fn about_lines(canvas: &Canvas, ui: &Ui, max_w: f32) -> Vec<Vec<Placed>> {
         let word_w: f32 = word
             .iter()
             .zip(&widths)
-            .map(|(run, w)| run.margin_left * margin + w + run.margin_right * margin)
+            .map(|(run, w)| run.margin_left * rem + w + run.margin_right * rem)
             .sum();
         let line = lines.last_mut().expect("one line");
         let mut start = if line.is_empty() { 0.0 } else { x + space };
@@ -977,42 +1218,35 @@ fn about_lines(canvas: &Canvas, ui: &Ui, max_w: f32) -> Vec<Vec<Placed>> {
         }
         let line = lines.last_mut().expect("one line");
         let mut cx = start;
-        for (run, w) in word.into_iter().zip(widths) {
-            cx += run.margin_left * margin;
-            let margin_right = run.margin_right;
-            line.push(Placed { run, x: cx, w });
-            cx += w + margin_right * margin;
+        for (run, w) in word.iter().zip(widths) {
+            cx += run.margin_left * rem;
+            line.push(Placed {
+                run: run.clone(),
+                x: cx,
+                w,
+            });
+            cx += w + run.margin_right * rem;
         }
         x = cx;
     }
     lines
 }
 
-/// The about markup (`<a href>`, `<br>`) as words of runs (`None` is a
-/// `<br>`), with the links' addresses. Margins are in units of `0.3rem`.
-fn about_runs(markup: &str) -> (Vec<Option<Vec<Run>>>, Vec<String>) {
-    let mut words: Vec<Option<Vec<Run>>> = Vec::new();
-    let mut links = Vec::new();
+/// Rich markup (`<a href>`, `<strong>`, `<br>`) as words of runs, its
+/// links' addresses added to `links` (run links index it). Margins are in
+/// rem: `link_margin` on each side of a link, and a `<strong>`'s
+/// `padding: 0.1rem 0.2rem; margin-right: 0.3rem` (changelog.scss); its
+/// text is `uppercase`.
+fn rich_runs(markup: &str, link_margin: f32, links: &mut Vec<String>) -> Words {
+    let mut words: Words = Vec::new();
     let mut word: Vec<Run> = Vec::new();
     let mut link: Option<usize> = None;
-    // A link edge waiting to become a margin on the next run.
+    let mut strong = false;
+    // An element edge waiting to become a margin on the next run.
     let mut pending_left = 0.0;
+    // Starts a new run at the next letter (an element's edge).
+    let mut split = false;
     let mut rest = markup;
-    let push_char =
-        |word: &mut Vec<Run>, c: char, link: Option<usize>, pending_left: &mut f32| match word
-            .last_mut()
-        {
-            Some(run) if run.link == link && *pending_left == 0.0 => run.text.push(c),
-            _ => {
-                word.push(Run {
-                    text: c.to_string(),
-                    link,
-                    margin_left: *pending_left,
-                    margin_right: 0.0,
-                });
-                *pending_left = 0.0;
-            }
-        };
     while !rest.is_empty() {
         if let Some(r) = rest.strip_prefix("<br>") {
             if !word.is_empty() {
@@ -1024,22 +1258,39 @@ fn about_runs(markup: &str) -> (Vec<Option<Vec<Run>>>, Vec<String>) {
             let end = rest.find('>').map_or(rest.len(), |i| i + 1);
             let tag = &rest[..end];
             let href = tag
-                .split("href=\"")
-                .nth(1)
-                .and_then(|s| s.split('"').next())
+                .split_once("href=")
+                .and_then(|(_, v)| {
+                    let quote = v.chars().next()?;
+                    v[1..].split(quote).next()
+                })
                 .unwrap_or("");
             links.push(href.to_string());
             link = Some(links.len() - 1);
-            pending_left += 1.0;
+            pending_left += link_margin;
+            split = true;
             rest = &rest[end..];
         } else if let Some(r) = rest.strip_prefix("</a>") {
             link = None;
             // The link's right margin: on its last run if the word goes on,
             // or before whatever follows.
             match word.last_mut() {
-                Some(run) => run.margin_right += 1.0,
-                None => pending_left += 1.0,
+                Some(run) => run.margin_right += link_margin,
+                None => pending_left += link_margin,
             }
+            split = true;
+            rest = r;
+        } else if let Some(r) = rest.strip_prefix("<strong>") {
+            strong = true;
+            pending_left += 0.2;
+            split = true;
+            rest = r;
+        } else if let Some(r) = rest.strip_prefix("</strong>") {
+            strong = false;
+            match word.last_mut() {
+                Some(run) => run.margin_right += 0.2 + 0.3,
+                None => pending_left += 0.2 + 0.3,
+            }
+            split = true;
             rest = r;
         } else {
             let c = rest.chars().next().expect("not empty");
@@ -1048,9 +1299,28 @@ fn about_runs(markup: &str) -> (Vec<Option<Vec<Run>>>, Vec<String>) {
                 if !word.is_empty() {
                     words.push(Some(std::mem::take(&mut word)));
                 }
-            } else {
-                push_char(&mut word, c, link, &mut pending_left);
+                split = false;
+                continue;
             }
+            let text: String = if strong {
+                c.to_uppercase().collect()
+            } else {
+                c.to_string()
+            };
+            match word.last_mut() {
+                Some(run) if !split && pending_left == 0.0 => run.text.push_str(&text),
+                _ => {
+                    word.push(Run {
+                        text,
+                        link,
+                        strong,
+                        margin_left: pending_left,
+                        margin_right: 0.0,
+                    });
+                    pending_left = 0.0;
+                }
+            }
+            split = false;
         }
     }
     if !word.is_empty() {
@@ -1058,7 +1328,7 @@ fn about_runs(markup: &str) -> (Vec<Option<Vec<Run>>>, Vec<String>) {
     }
     // A margin left pending at a space belongs to nothing visible but
     // still takes room; drop it, as it sits at a line end.
-    (words, links)
+    words
 }
 
 #[cfg(test)]
@@ -1067,8 +1337,11 @@ mod tests {
 
     #[test]
     fn about_markup_splits_into_words_and_links() {
-        let (words, links) = about_runs(
+        let mut links = Vec::new();
+        let words = rich_runs(
             "by <a href=\"https://x\" target=\"_blank\">T S</a> (me).<br><br>Hi <a href=\"y\">G</a>.",
+            1.0,
+            &mut links,
         );
         assert_eq!(links, vec!["https://x".to_string(), "y".to_string()]);
         type Words = Vec<Option<Vec<(String, Option<usize>, f32, f32)>>>;
@@ -1094,6 +1367,45 @@ mod tests {
                 None,
                 Some(vec![run("Hi", None, 0.0, 0.0)]),
                 Some(vec![run("G", Some(1), 1.0, 1.0), run(".", None, 0.0, 0.0)]),
+            ]
+        );
+    }
+
+    #[test]
+    fn changelog_markup_takes_single_quoted_links_and_strong() {
+        let mut links = vec!["earlier".to_string()];
+        let words = rich_runs(
+            "Now <strong>45 Steam</strong> - see <a target='_blank'  href='https://a/b'>here</a>!",
+            0.0,
+            &mut links,
+        );
+        assert_eq!(
+            links,
+            vec!["earlier".to_string(), "https://a/b".to_string()]
+        );
+        type Flat = Vec<Vec<(String, Option<usize>, bool, f32, f32)>>;
+        let runs: Flat = words
+            .into_iter()
+            .map(|w| {
+                w.unwrap()
+                    .into_iter()
+                    .map(|r| (r.text, r.link, r.strong, r.margin_left, r.margin_right))
+                    .collect()
+            })
+            .collect();
+        let run = |s: &str, l, st, ml, mr| (s.to_string(), l, st, ml, mr);
+        assert_eq!(
+            runs,
+            vec![
+                vec![run("Now", None, false, 0.0, 0.0)],
+                vec![run("45", None, true, 0.2, 0.0)],
+                vec![run("STEAM", None, true, 0.0, 0.5)],
+                vec![run("-", None, false, 0.0, 0.0)],
+                vec![run("see", None, false, 0.0, 0.0)],
+                vec![
+                    run("here", Some(1), false, 0.0, 0.0),
+                    run("!", None, false, 0.0, 0.0)
+                ],
             ]
         );
     }

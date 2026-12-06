@@ -1,8 +1,12 @@
 //! Renders the main menu offscreen, for comparing with upstream's
 //! (`tools/parity/upstream_shot.mjs` with `MAIN_MENU=1`).
 //!
-//!   [SHAPEZ_LANG=id] menu_shot SAVES_DIR OUT.png [MS [W H]] [move X Y]
+//!   [SHAPEZ_LANG=id] menu_shot SAVES_DIR OUT.png [MS [W H]] [move X Y] [click X Y]
+//!       [press NAME] [scroll Y]
 //!
+//! `press NAME` clicks a part of the menu by name (`changelog`, `import`,
+//! ...) once it has faded in, and gives the next state its fade; `scroll Y`
+//! scrolls a textual state's box.
 //! Runs `MS` milliseconds of frames (default 3000) and prints the boxes of
 //! the main parts as JSON.
 
@@ -33,7 +37,31 @@ fn main() {
     }
     let frame: f64 = 1000.0 / 60.0;
     let mut i = 6;
-    while i + 2 < args.len() {
+    while i + 1 < args.len() {
+        if args[i] == "press" {
+            let mut left = 500.0;
+            while left > 0.0 {
+                shell.frame(frame);
+                left -= frame;
+            }
+            let (x, y) = shell.menu_rect(&args[i + 1]).expect("a menu part").center();
+            shell.mouse_move([x, y]);
+            shell.mouse_down([x, y], MouseButton::Left);
+            shell.mouse_up([x, y], MouseButton::Left);
+            shell.mouse_move([w - 2.0, h - 2.0]);
+            i += 2;
+            continue;
+        }
+        if args[i] == "scroll" {
+            let mut left = 600.0;
+            while left > 0.0 {
+                shell.frame(frame);
+                left -= frame;
+            }
+            shell.textual_scroll(args[i + 1].parse().expect("a y"));
+            i += 2;
+            continue;
+        }
         let (x, y) = (args[i + 1].parse().unwrap(), args[i + 2].parse().unwrap());
         match args[i].as_str() {
             "move" => shell.mouse_move([x, y]),
