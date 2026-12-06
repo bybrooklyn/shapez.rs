@@ -47,7 +47,12 @@ pub fn reward_title(reward: Reward) -> String {
 /// `T.storyRewards[reward].desc` as plain text: markup dropped, each
 /// `<br>` a line break.
 pub fn reward_description(reward: Reward) -> String {
-    plain_text(&t(&format!("storyRewards.{}.desc", reward_key(reward))))
+    plain_text(&reward_description_html(reward))
+}
+
+/// `T.storyRewards[reward].desc` as written (`<strong>`, `<br>`).
+pub fn reward_description_html(reward: Reward) -> String {
+    t(&format!("storyRewards.{}.desc", reward_key(reward)))
 }
 
 /// Rich text as plain text: `<br>` (any spelling) breaks the line, other

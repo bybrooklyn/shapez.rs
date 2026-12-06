@@ -120,6 +120,16 @@ fn shot(dir: PathBuf, out: PathBuf, w: u32, h: u32) {
             game.hud.unlock = None;
             game.after_level_closed();
         }
+        // `unlock:N`: level N's level-complete screen, its button unlocked.
+        Ok(v) if v.starts_with("unlock:") => {
+            let level: u64 = v[7..].parse().expect("a level");
+            game.hud.unlock = Some(shapez_app::hud::UnlockScreen {
+                level,
+                reward: shapez_sim::levels::REGULAR_MODE_LEVELS[level as usize - 1].reward,
+                shown_at: game.realtime - 10.0,
+                delay: 0.0,
+            });
+        }
         Ok(other) => panic!("unknown PARITY_OPEN {other}"),
         Err(_) => {}
     }

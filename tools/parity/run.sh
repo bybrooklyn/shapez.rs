@@ -8,7 +8,7 @@
 # Scenes: fresh, factory, blueprints, wires (see
 # crates/app/examples/parity_shot.rs).
 # $PARITY_SETTINGS (id=value,...) gives both games the same app settings;
-# $PARITY_OPEN (shop, statistics, signal, viewer:KEY, intro:LEVEL) opens that dialog in both;
+# $PARITY_OPEN (shop, statistics, signal, viewer:KEY, intro:LEVEL, unlock:LEVEL) opens that dialog in both;
 # $PARITY_LAYER=wires shows the wires layer in both; $PARITY_ZOOM
 # sets both cameras' zoom level; $PARITY_PLACE (id or id:variant) picks a
 # building for placement in both; $PARITY_REWARDS (reward keys) grants
@@ -37,6 +37,7 @@ for scene in "${scenes[@]}"; do
         shop) setup="root.hud.parts.shop.show();$setup" ;;
         statistics) setup="root.hud.parts.statistics.show();$setup" ;;
         viewer:*) setup="root.hud.signals.viewShapeDetailsRequested.dispatch(root.shapeDefinitionMgr.getShapeFromShortKey('${PARITY_OPEN#viewer:}'));$setup" ;;
+        unlock:*) setup="root.hud.parts.unlockNotification.showForLevel(${PARITY_OPEN#unlock:},root.gameMode.getLevelDefinitions()[${PARITY_OPEN#unlock:}-1].reward);$setup" ;;
         intro:*) setup="root.hubGoals.level=${PARITY_OPEN#intro:};root.hud.parts.unlockNotification.requestClose();$setup" ;;
         signal) setup="root.hud.parts.constantSignalEdit.editConstantSignal([...root.entityMgr.entities.values()].find(e=>e.components.ConstantSignal),{deleteOnCancel:false});$setup" ;;
     esac

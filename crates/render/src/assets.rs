@@ -541,6 +541,33 @@ impl Assets {
         })
     }
 
+    /// [`Assets::ui_image`] scaled to `tile` x `tile` pixels and repeated
+    /// `count` times each way (`background-repeat: repeat`), so a pattern
+    /// covers the screen with few sprites.
+    pub fn ui_image_tiled(&mut self, rel: &str, tile: u32, count: u32) -> Option<Region> {
+        let key = format!("res_ui_tiled/{rel}@{tile}x{count}");
+        if let Some(r) = self.atlas.get(&key) {
+            return Some(r);
+        }
+        let one = load(
+            &self.resources,
+            &format!("res/ui/{rel}"),
+            Some((tile, tile)),
+        )
+        .ok()?;
+        let size = tile * count;
+        let mut image = Image::new(size, size);
+        let row = (tile * 4) as usize;
+        for y in 0..size {
+            let src = ((y % tile) * tile * 4) as usize;
+            for k in 0..count {
+                let dst = ((y * size + k * tile) * 4) as usize;
+                image.data[dst..dst + row].copy_from_slice(&one.data[src..src + row]);
+            }
+        }
+        Some(self.cached(&key, || image))
+    }
+
     /// [`Assets::ui_image`] through CSS `filter: invert(1)`.
     pub fn ui_image_inverted(&mut self, rel: &str, w: u32, h: u32) -> Option<Region> {
         let key = format!("res_ui_inverted/{rel}@{w}x{h}");

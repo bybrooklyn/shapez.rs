@@ -529,6 +529,12 @@ pub(crate) fn layout_rich_text_kbd(
         } else if let Some(r) = rest.strip_prefix("</strong>") {
             bold = false;
             rest = r;
+        } else if let Some(r) = rest
+            .strip_prefix("<b>")
+            .or_else(|| rest.strip_prefix("</b>"))
+        {
+            // Bold, which upstream's one regular face doesn't show.
+            rest = r;
         } else if let Some(r) = rest.strip_prefix("<link>") {
             link = true;
             rest = r;
@@ -695,7 +701,7 @@ struct UnlockLayout {
     title_top: f32,
     subtitle_top: f32,
     desc_top: f32,
-    desc_lines: Vec<String>,
+    desc_lines: Vec<Vec<RichFragment>>,
     images: Vec<Rect>,
     button: Rect,
 }
@@ -1301,11 +1307,10 @@ impl Hud {
         let title_top = r(3.0);
         let subtitle_top = title_top + r(2.4) + r(0.5);
         let desc_top = subtitle_top + r(1.7) + r(2.0);
-        let desc_lines = wrap(
+        let desc_lines = layout_rich_text(
             canvas,
-            &strings::reward_description(screen.reward),
+            &strings::reward_description_html(screen.reward),
             r(1.3),
-            false,
             r(40.0),
         );
         let desc_h = desc_lines.len() as f32 * r(1.7);
@@ -2725,11 +2730,30 @@ impl Hud {
         now: f64,
     ) {
         let r = |v: f32| ui.r(v);
+        // `background: rgba(#333538, 0.98) dialog_bg_pattern.png top left /
+        // 1rem repeat`: the pattern over the color.
         canvas.fill(
             S,
             Rect::new(0.0, 0.0, ui.w, ui.h),
             Rgba::from_rgba(0x33, 0x35, 0x38, 0.98),
         );
+        let tile = (r(1.0) * canvas.dpr).round().max(1.0) as u32;
+        const TILES: u32 = 16;
+        if let Some(pattern) = canvas
+            .assets
+            .ui_image_tiled("dialog_bg_pattern.png", tile, TILES)
+        {
+            let step = tile as f32 / canvas.dpr * TILES as f32;
+            let mut y = 0.0;
+            while y < ui.h {
+                let mut x = 0.0;
+                while x < ui.w {
+                    canvas.sprite(S, &pattern, Rect::new(x, y, step, step), Rgba::WHITE);
+                    x += step;
+                }
+                y += step;
+            }
+        }
         let layout = Self::unlock_layout(ui, canvas, screen);
         let cx = ui.w / 2.0;
         let title = strings::level_title()
@@ -2758,28 +2782,39 @@ impl Hud {
             Align::Center,
         );
         let left = cx - r(20.0);
+        // `.rewardDesc`: #aaacaf, its `<strong>` white.
         for (i, line) in layout.desc_lines.iter().enumerate() {
-            text_line(
-                canvas,
-                line,
-                left,
-                layout.desc_top + i as f32 * r(1.7),
-                r(1.7),
-                r(1.3),
-                false,
-                Rgba::hex(0xaaacaf),
-                Align::Left,
-            );
+            for frag in line {
+                let color = if frag.bold {
+                    Rgba::WHITE
+                } else {
+                    Rgba::hex(0xaaacaf)
+                };
+                text_line(
+                    canvas,
+                    &frag.text,
+                    left + frag.x,
+                    layout.desc_top + i as f32 * r(1.7),
+                    r(1.7),
+                    r(1.3),
+                    false,
+                    color,
+                    Align::Left,
+                );
+            }
         }
         let px = (r(20.0) * canvas.dpr).round() as u32;
         for (rect, name) in layout.images.iter().zip(reward_pictures(screen.reward)) {
+            // `border-radius: 0.6rem`, `box-shadow: 0.2rem 0.3rem 0 0
+            // rgba(0, 0, 0, 0.15)`.
             let shadow = Rect::new(rect.x + r(0.2), rect.y + r(0.3), rect.w, rect.h);
             canvas.rounded_rect(S, shadow, r(0.6), Rgba::from_rgba(0, 0, 0, 0.15));
-            if let Some(region) =
-                canvas
-                    .assets
-                    .ui_image(&format!("building_tutorials/{name}.png"), px, px)
-            {
+            if let Some(region) = canvas.assets.ui_image_rounded(
+                &format!("building_tutorials/{name}.png"),
+                px,
+                px,
+                r(0.6) * canvas.dpr,
+            ) {
                 canvas.sprite(S, &region, *rect, Rgba::WHITE);
             }
         }
