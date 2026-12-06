@@ -13,10 +13,11 @@ use shapez_render::translations;
 use shapez_save::store::SaveStore;
 use shapez_save::{AppSettings, SettingValue};
 
-use crate::game::{Game, Savegame, StateRequest, TICK_RATE};
+use crate::game::{Game, PuzzleCreation, Savegame, StateRequest, TICK_RATE};
 use crate::hud::{S, set_ui_scale};
 use crate::input::{Key, MouseButton};
 use crate::main_menu::{MainMenu, MenuAction};
+use crate::puzzle_menu::{LoginAction, LoginScreen, PuzzleMenuAction, PuzzleMenuScreen};
 use crate::settings_screen::{SettingsAction, SettingsScreen};
 use crate::textual::{Page, TextualAction, TextualScreen};
 
@@ -32,6 +33,11 @@ pub enum Screen {
     /// The keybindings, mods or about state.
     Textual(Box<TextualScreen>),
     Game(Box<Game>),
+    /// `LoginState`: the puzzle API's token, on the way to the puzzle
+    /// menu.
+    Login(Box<LoginScreen>),
+    /// `PuzzleMenuState`.
+    PuzzleMenu(Box<PuzzleMenuScreen>),
     /// Only while one state is swapped for the next.
     Empty,
 }
@@ -78,6 +84,16 @@ enum Change {
     /// `performRestart`: the app starts over (on the main menu) in the
     /// language the settings now hold.
     Restart,
+    /// The main menu's puzzle button: `LoginState`.
+    Login,
+    /// `PuzzleMenuState` with its payload: the queue to continue and an
+    /// error to show.
+    PuzzleMenu {
+        queue: Vec<i64>,
+        error: Option<(String, String)>,
+    },
+    /// `InGameState` with a puzzle mode.
+    Puzzle(PuzzleCreation),
 }
 
 /// Where a textual state goes back to.
@@ -98,6 +114,9 @@ enum ReturnTo {
     /// The game, reloaded from its savegame (`backToStateId: InGameState`
     /// with `loadSavegame`).
     Game(SaveStore, String),
+    /// A puzzle game, started again from its creation payload (puzzle
+    /// games aren't saved).
+    Puzzle(PuzzleCreation),
 }
 
 pub struct Shell {
@@ -198,18 +217,24 @@ impl Shell {
     pub fn camera(&self) -> Camera {
         match &self.screen {
             Screen::Game(g) => g.camera,
-            Screen::Menu(_) | Screen::Settings(_) | Screen::Textual(_) | Screen::Empty => {
-                self.camera
-            }
+            Screen::Menu(_)
+            | Screen::Settings(_)
+            | Screen::Textual(_)
+            | Screen::Login(_)
+            | Screen::PuzzleMenu(_)
+            | Screen::Empty => self.camera,
         }
     }
 
     pub fn assets_mut(&mut self) -> &mut Assets {
         match &mut self.screen {
             Screen::Game(g) => &mut g.assets,
-            Screen::Menu(_) | Screen::Settings(_) | Screen::Textual(_) | Screen::Empty => {
-                self.assets.as_mut().expect("the menu holds the assets")
-            }
+            Screen::Menu(_)
+            | Screen::Settings(_)
+            | Screen::Textual(_)
+            | Screen::Login(_)
+            | Screen::PuzzleMenu(_)
+            | Screen::Empty => self.assets.as_mut().expect("the menu holds the assets"),
         }
     }
 
@@ -241,6 +266,7 @@ impl Shell {
                 .requests
                 .push(ShellRequest::SaveFile { filename, bytes }),
             Some(MenuAction::Changelog) => self.leave(Change::Open(Page::Changelog)),
+            Some(MenuAction::Puzzle) => self.leave(Change::Login),
             Some(MenuAction::Language(id)) => {
                 // `updateLanguage`, then `performRestart`.
                 if self.settings.set("language", SettingValue::Enum(id)) {
@@ -297,6 +323,26 @@ impl Shell {
         }
     }
 
+    fn act_login(&mut self, action: Option<LoginAction>) {
+        if let Some(LoginAction::Finish) = action {
+            self.leave(Change::PuzzleMenu {
+                queue: Vec::new(),
+                error: None,
+            });
+        }
+    }
+
+    fn act_puzzle_menu(&mut self, action: Option<PuzzleMenuAction>) {
+        match action {
+            Some(PuzzleMenuAction::Back) => self.leave(Change::Menu),
+            Some(PuzzleMenuAction::Create) => self.leave(Change::Puzzle(PuzzleCreation::Edit)),
+            Some(PuzzleMenuAction::Play(puzzle, next)) => {
+                self.leave(Change::Puzzle(PuzzleCreation::Play(puzzle, next)))
+            }
+            None => {}
+        }
+    }
+
     fn leave(&mut self, change: Change) {
         if self.leaving.is_none() {
             self.leaving = Some((change, self.realtime));
@@ -328,6 +374,15 @@ impl Shell {
             },
             (Screen::Menu(menu), Change::Settings) => {
                 self.return_to = Some(ReturnTo::Menu(menu.store));
+                self.new_settings()
+            }
+            (Screen::Game(game), Change::Settings) if game.creation.is_some() => {
+                // A puzzle isn't saved: back from the settings starts it
+                // again from its creation payload.
+                let creation = game.creation.clone().expect("checked");
+                let (assets, _) = game.into_parts();
+                self.assets = Some(assets);
+                self.return_to = Some(ReturnTo::Puzzle(creation));
                 self.new_settings()
             }
             (Screen::Game(mut game), Change::Settings) => {
@@ -384,6 +439,7 @@ impl Shell {
                         }
                     },
                     Some(ReturnTo::Menu(store)) => Screen::Menu(Box::new(self.new_menu(store))),
+                    Some(ReturnTo::Puzzle(creation)) => self.start_puzzle(creation),
                     None => match SaveStore::open(self.dir.clone()) {
                         Ok(store) => Screen::Menu(Box::new(self.new_menu(store))),
                         Err(e) => {
@@ -477,7 +533,9 @@ impl Shell {
                 // starts on the menu.
                 let store = match self.return_to.take() {
                     Some(ReturnTo::Game(store, _) | ReturnTo::Menu(store)) => Ok(store),
-                    None => SaveStore::open(self.dir.clone()).map_err(|e| e.to_string()),
+                    Some(ReturnTo::Puzzle(_)) | None => {
+                        SaveStore::open(self.dir.clone()).map_err(|e| e.to_string())
+                    }
                 };
                 self.apply_language();
                 match store {
@@ -489,6 +547,37 @@ impl Shell {
                     }
                 }
             }
+            (Screen::Menu(_), Change::Login) => {
+                // The savegames are opened again on the way back.
+                let mut login = LoginScreen::new(self.dark());
+                if let Some(m) = self.mouse {
+                    let canvas = Canvas::new(
+                        &mut self.scratch,
+                        self.assets.as_mut().expect("the login holds the assets"),
+                        self.camera,
+                        self.dpr,
+                    );
+                    login.mouse_move(&canvas, m, self.realtime);
+                }
+                Screen::Login(Box::new(login))
+            }
+            (Screen::Login(_) | Screen::PuzzleMenu(_), Change::PuzzleMenu { queue, error }) => {
+                self.new_puzzle_menu(queue, error)
+            }
+            (Screen::Game(game), Change::PuzzleMenu { queue, error }) => {
+                let (assets, _) = game.into_parts();
+                self.assets = Some(assets);
+                self.new_puzzle_menu(queue, error)
+            }
+            (Screen::PuzzleMenu(_), Change::Menu) => match SaveStore::open(self.dir.clone()) {
+                Ok(store) => Screen::Menu(Box::new(self.new_menu(store))),
+                Err(e) => {
+                    eprintln!("shapez: can't open the savegames: {e}");
+                    self.requests.push(ShellRequest::Exit);
+                    Screen::Empty
+                }
+            },
+            (Screen::PuzzleMenu(_), Change::Puzzle(creation)) => self.start_puzzle(creation),
             (screen, _) => screen,
         };
         self.entered_at = self.realtime;
@@ -516,6 +605,54 @@ impl Shell {
     fn apply_language(&mut self) {
         if let Err(e) = translations::set_language_id(self.settings.enum_id("language")) {
             eprintln!("shapez: can't load the language: {e}");
+        }
+    }
+
+    fn dark(&self) -> bool {
+        self.settings.enum_id("theme") == "dark"
+    }
+
+    /// `PuzzleMenuState` with its payload, with the pointer where it is.
+    fn new_puzzle_menu(&mut self, queue: Vec<i64>, error: Option<(String, String)>) -> Screen {
+        let mut menu = PuzzleMenuScreen::new(self.dark(), queue, error, self.realtime);
+        if let Some(m) = self.mouse {
+            let canvas = Canvas::new(
+                &mut self.scratch,
+                self.assets
+                    .as_mut()
+                    .expect("the puzzle menu holds the assets"),
+                self.camera,
+                self.dpr,
+            );
+            menu.mouse_move(&canvas, m, self.realtime);
+        }
+        Screen::PuzzleMenu(Box::new(menu))
+    }
+
+    /// `InGameState` in a puzzle mode. A puzzle that doesn't load goes back
+    /// to the puzzle menu with `puzzleLoadError`.
+    fn start_puzzle(&mut self, creation: PuzzleCreation) -> Screen {
+        let assets = self.assets.take().expect("the menu holds the assets");
+        let viewport = self.camera.viewport;
+        match creation {
+            PuzzleCreation::Edit => {
+                let game = Game::new_puzzle_edit(assets, viewport, self.dpr);
+                self.enter_game(game)
+            }
+            PuzzleCreation::Play(puzzle, next) => {
+                match Game::new_puzzle_play(*puzzle, next, assets, viewport, self.dpr) {
+                    Ok(game) => self.enter_game(game),
+                    Err(failed) => {
+                        let (assets, e) = *failed;
+                        self.assets = Some(assets);
+                        let error = (
+                            translations::t("dialogs.puzzleLoadError.title"),
+                            format!("{} {e}", translations::t("dialogs.puzzleLoadError.desc")),
+                        );
+                        self.new_puzzle_menu(Vec::new(), Some(error))
+                    }
+                }
+            }
         }
     }
 
@@ -619,7 +756,12 @@ impl Shell {
     pub fn save(&mut self) -> Result<(), String> {
         match &mut self.screen {
             Screen::Game(g) => g.save(),
-            Screen::Menu(_) | Screen::Settings(_) | Screen::Textual(_) | Screen::Empty => Ok(()),
+            Screen::Menu(_)
+            | Screen::Settings(_)
+            | Screen::Textual(_)
+            | Screen::Login(_)
+            | Screen::PuzzleMenu(_)
+            | Screen::Empty => Ok(()),
         }
     }
 
@@ -645,6 +787,18 @@ impl Shell {
                     self.act_textual(action);
                 }
             }
+            Screen::Login(l) => {
+                if !fading {
+                    let action = l.key_down(key, self.realtime);
+                    self.act_login(action);
+                }
+            }
+            Screen::PuzzleMenu(p) => {
+                if !fading {
+                    let action = p.key_down(key, self.realtime);
+                    self.act_puzzle_menu(action);
+                }
+            }
             Screen::Empty => {}
         }
     }
@@ -654,6 +808,8 @@ impl Shell {
         match &mut self.screen {
             Screen::Game(g) => g.text_input(text),
             Screen::Menu(m) => m.text_input(text, self.realtime),
+            Screen::Login(l) => l.text_input(text, self.realtime),
+            Screen::PuzzleMenu(p) => p.text_input(text, self.realtime),
             _ => {}
         }
     }
@@ -662,6 +818,8 @@ impl Shell {
         match &mut self.screen {
             Screen::Game(g) => g.key_up(key),
             Screen::Menu(m) => m.key_up(key),
+            Screen::Login(l) => l.key_up(key),
+            Screen::PuzzleMenu(p) => p.key_up(key),
             _ => {}
         }
     }
@@ -700,6 +858,19 @@ impl Shell {
                     .expect("the textual states hold the assets");
                 let canvas = Canvas::new(&mut self.scratch, assets, self.camera, self.dpr);
                 tx.mouse_move(&canvas, pos, self.realtime);
+            }
+            Screen::Login(l) => {
+                let assets = self.assets.as_mut().expect("the login holds the assets");
+                let canvas = Canvas::new(&mut self.scratch, assets, self.camera, self.dpr);
+                l.mouse_move(&canvas, pos, self.realtime);
+            }
+            Screen::PuzzleMenu(p) => {
+                let assets = self
+                    .assets
+                    .as_mut()
+                    .expect("the puzzle menu holds the assets");
+                let canvas = Canvas::new(&mut self.scratch, assets, self.camera, self.dpr);
+                p.mouse_move(&canvas, pos, self.realtime);
             }
             Screen::Empty => {}
         }
@@ -767,6 +938,8 @@ impl Shell {
             Screen::Menu(m) => m.mouse_left(self.realtime),
             Screen::Settings(st) => st.mouse_left(self.realtime),
             Screen::Textual(tx) => tx.mouse_left(self.realtime),
+            Screen::Login(l) => l.mouse_left(),
+            Screen::PuzzleMenu(p) => p.mouse_left(),
             Screen::Empty => {}
         }
     }
@@ -799,6 +972,27 @@ impl Shell {
                     let canvas = Canvas::new(&mut self.scratch, assets, self.camera, self.dpr);
                     let action = tx.mouse_down(&canvas, pos, button, self.realtime);
                     self.act_textual(action);
+                }
+            }
+            Screen::Login(l) => {
+                if !fading && button == MouseButton::Left {
+                    let assets = self
+                        .assets
+                        .as_mut()
+                        .expect("the puzzle states hold the assets");
+                    let canvas = Canvas::new(&mut self.scratch, assets, self.camera, self.dpr);
+                    l.mouse_down(&canvas, pos, self.realtime);
+                }
+            }
+            Screen::PuzzleMenu(p) => {
+                if !fading {
+                    let assets = self
+                        .assets
+                        .as_mut()
+                        .expect("the puzzle states hold the assets");
+                    let canvas = Canvas::new(&mut self.scratch, assets, self.camera, self.dpr);
+                    let action = p.mouse_down(&canvas, pos, button, self.realtime);
+                    self.act_puzzle_menu(action);
                 }
             }
             Screen::Empty => {}
@@ -842,6 +1036,28 @@ impl Shell {
                     self.act_textual(action);
                 }
             }
+            Screen::Login(l) => {
+                if !fading && button == MouseButton::Left {
+                    let assets = self
+                        .assets
+                        .as_mut()
+                        .expect("the puzzle states hold the assets");
+                    let canvas = Canvas::new(&mut self.scratch, assets, self.camera, self.dpr);
+                    let action = l.mouse_up(&canvas, pos, self.realtime);
+                    self.act_login(action);
+                }
+            }
+            Screen::PuzzleMenu(p) => {
+                if !fading && button == MouseButton::Left {
+                    let assets = self
+                        .assets
+                        .as_mut()
+                        .expect("the puzzle states hold the assets");
+                    let canvas = Canvas::new(&mut self.scratch, assets, self.camera, self.dpr);
+                    let action = p.mouse_up(&canvas, pos, self.realtime);
+                    self.act_puzzle_menu(action);
+                }
+            }
             Screen::Empty => {}
         }
     }
@@ -874,6 +1090,17 @@ impl Shell {
                     tx.wheel(&canvas, pos, delta_y);
                 }
             }
+            Screen::PuzzleMenu(p) => {
+                if let Some(pos) = self.mouse {
+                    let assets = self
+                        .assets
+                        .as_mut()
+                        .expect("the puzzle menu holds the assets");
+                    let canvas = Canvas::new(&mut self.scratch, assets, self.camera, self.dpr);
+                    p.wheel(&canvas, pos, delta_y);
+                }
+            }
+            Screen::Login(_) => {}
             Screen::Empty => {}
         }
     }
@@ -895,11 +1122,26 @@ impl Shell {
                     StateRequest::Menu => self.leave(Change::Menu),
                     StateRequest::Settings => self.leave(Change::Settings),
                     StateRequest::Keybindings => self.leave(Change::Open(Page::Keybindings)),
-                    // Until the puzzle menu exists, puzzles leave to the
-                    // main menu.
-                    StateRequest::PuzzleMenu { .. } => self.leave(Change::Menu),
+                    StateRequest::PuzzleMenu { continue_queue } => {
+                        let queue = match (&g.puzzle, continue_queue) {
+                            (Some(p), true) => p.next_puzzles.clone(),
+                            _ => Vec::new(),
+                        };
+                        self.leave(Change::PuzzleMenu { queue, error: None });
+                    }
                 }
             }
+        }
+        match &mut self.screen {
+            Screen::Login(l) => {
+                let action = l.update(self.realtime);
+                self.act_login(action);
+            }
+            Screen::PuzzleMenu(p) => {
+                let action = p.frame(self.realtime);
+                self.act_puzzle_menu(action);
+            }
+            _ => {}
         }
         if let Some((_, at)) = &self.leaving
             && self.realtime - at >= FADE_SECONDS
@@ -942,6 +1184,23 @@ impl Shell {
                 tx.draw(&mut canvas, self.realtime);
                 &mut self.list
             }
+            Screen::Login(l) => {
+                let assets = self.assets.as_mut().expect("the login holds the assets");
+                assets.begin_frame();
+                let mut canvas = Canvas::new(&mut self.list, assets, self.camera, self.dpr);
+                l.draw(&mut canvas, self.realtime);
+                &mut self.list
+            }
+            Screen::PuzzleMenu(p) => {
+                let assets = self
+                    .assets
+                    .as_mut()
+                    .expect("the puzzle menu holds the assets");
+                assets.begin_frame();
+                let mut canvas = Canvas::new(&mut self.list, assets, self.camera, self.dpr);
+                p.draw(&mut canvas, self.realtime);
+                &mut self.list
+            }
             Screen::Empty => &mut self.list,
         };
         if fade > 0.0 {
@@ -956,9 +1215,12 @@ impl Shell {
     pub fn list(&self) -> &DrawList {
         match &self.screen {
             Screen::Game(g) => &g.list,
-            Screen::Menu(_) | Screen::Settings(_) | Screen::Textual(_) | Screen::Empty => {
-                &self.list
-            }
+            Screen::Menu(_)
+            | Screen::Settings(_)
+            | Screen::Textual(_)
+            | Screen::Login(_)
+            | Screen::PuzzleMenu(_)
+            | Screen::Empty => &self.list,
         }
     }
 
@@ -1012,6 +1274,31 @@ impl Shell {
         tx.rect(&canvas, name)
     }
 
+    /// The box of a part of the puzzle menu (see
+    /// [`PuzzleMenuScreen::rect`]).
+    pub fn puzzle_menu_rect(&mut self, name: &str) -> Option<Rect> {
+        let Screen::PuzzleMenu(p) = &self.screen else {
+            return None;
+        };
+        let assets = self.assets.as_mut()?;
+        let canvas = Canvas::new(&mut self.scratch, assets, self.camera, self.dpr);
+        p.rect(&canvas, name)
+    }
+
+    /// The box of the open dialog's text box, on the login or the puzzle
+    /// menu.
+    pub fn dialog_input_rect(&mut self) -> Option<Rect> {
+        let dialogs = match &self.screen {
+            Screen::Login(l) => &l.dialogs,
+            Screen::PuzzleMenu(p) => &p.dialogs,
+            Screen::Menu(m) => &m.dialogs,
+            _ => return None,
+        };
+        let assets = self.assets.as_mut()?;
+        let canvas = Canvas::new(&mut self.scratch, assets, self.camera, self.dpr);
+        dialogs.input_rect(&canvas)
+    }
+
     /// Scrolls a textual state's box to `y`, for tools.
     pub fn textual_scroll(&mut self, y: f32) {
         let Screen::Textual(tx) = &mut self.screen else {
@@ -1033,6 +1320,8 @@ impl Shell {
             Screen::Menu(m) => &m.dialogs,
             Screen::Settings(s) => &s.dialogs,
             Screen::Textual(t) => &t.dialogs,
+            Screen::Login(l) => &l.dialogs,
+            Screen::PuzzleMenu(p) => &p.dialogs,
             _ => return None,
         };
         let assets = self.assets.as_mut()?;
@@ -1058,7 +1347,10 @@ impl Shell {
     /// `getThemeMusic()` of the current state: the in-game theme once the
     /// game is running, the menu music on every other screen.
     pub fn theme_music(&self) -> Option<crate::audio::Music> {
-        match self.screen {
+        match &self.screen {
+            // `MUSIC.puzzle` in the puzzle modes and the puzzle menu.
+            Screen::Game(g) if g.puzzle.is_some() => Some(crate::audio::Music::Puzzle),
+            Screen::PuzzleMenu(_) => Some(crate::audio::Music::Puzzle),
             Screen::Game(_) => Some(crate::audio::Music::Theme),
             Screen::Empty => None,
             _ => Some(crate::audio::Music::Menu),
@@ -1076,6 +1368,8 @@ impl Shell {
                 Page::Changelog => "changelog",
             },
             Screen::Game(_) => "game",
+            Screen::Login(_) => "login",
+            Screen::PuzzleMenu(_) => "puzzleMenu",
             Screen::Empty => "none",
         }
     }

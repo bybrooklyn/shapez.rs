@@ -216,6 +216,9 @@ pub enum MenuAction {
     Download { filename: String, bytes: Vec<u8> },
     /// `onChangelogClicked`.
     Changelog,
+    /// `onPuzzleModeButtonClicked` past its recommendation: the login, then
+    /// the puzzle menu.
+    Puzzle,
 }
 
 /// Something on the menu that can be hovered or clicked.
@@ -814,17 +817,17 @@ impl MainMenu {
             }
             Target::Puzzle => {
                 // `onPuzzleModeButtonClicked`: recommends level 12 first.
-                // The puzzle mode itself (an online service) isn't ported.
                 if !self.games().iter().any(|g| g.level >= 12) {
                     self.dialogs.show_warning(
-                        Purpose::Info,
+                        Purpose::PuzzleRecommendation,
                         &t::puzzle_title(),
                         &t::puzzle_text(),
                         &["cancel:good", "ok:bad:timeout"],
                         now,
                     );
+                    return None;
                 }
-                None
+                Some(MenuAction::Puzzle)
             }
             Target::HelpTranslate => Some(MenuAction::OpenUrl(URL_TRANSLATE)),
             Target::Tobspr => Some(MenuAction::OpenUrl(URL_TOBSPR)),
@@ -898,6 +901,10 @@ impl MainMenu {
             // `updateLanguage` and the restart.
             let id = translations::LANGUAGES.get(option?)?.0;
             return (id != self.language).then(|| MenuAction::Language(id.to_string()));
+        }
+        if purpose == Purpose::PuzzleRecommendation {
+            // `ok.add(() => this.onPuzzleModeButtonClicked(true))`.
+            return (button == "ok").then_some(MenuAction::Puzzle);
         }
         if purpose == Purpose::RenameSavegame {
             let id = self.pending_rename.take()?;

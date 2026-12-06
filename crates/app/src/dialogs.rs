@@ -80,6 +80,23 @@ pub enum Purpose {
     PuzzleSubmitOk,
     /// `puzzleSubmitError`: `retry` opens the form again.
     PuzzleSubmitError,
+    /// The main menu's `puzzlePlayRegularRecommendation`: `ok` goes on to
+    /// the puzzle mode anyway.
+    PuzzleRecommendation,
+    /// `apiTryLogin`'s token form: `ok` logs in with the text, `cancel`
+    /// fails the login.
+    ApiLogin,
+    /// The login's `offlineMode`: `retry` tries again in 2 s,
+    /// `playOffline` goes on without a token.
+    OfflineMode,
+    /// The puzzle menu's `puzzleCreateOffline`: `continue` opens the editor
+    /// anyway.
+    PuzzleCreateOffline,
+    /// The puzzle menu's `puzzleDelete` for puzzle `id`: `delete` deletes.
+    PuzzleDelete(i64),
+    /// The puzzle menu's `puzzleLoadShortKey` form: `ok` downloads the
+    /// puzzle with that short key.
+    LoadPuzzleKey,
 }
 
 /// `info` or `warning` (`showInfo`, `showWarning`). The type only adds a
@@ -101,6 +118,9 @@ pub struct Button {
     pub enter: bool,
     pub escape: bool,
     pub timeout: bool,
+    /// `DialogWithForm`'s `enterHandler`: Enter presses it, though it shows
+    /// no keycap.
+    pub enter_handler: bool,
 }
 
 impl Button {
@@ -116,6 +136,7 @@ impl Button {
             enter: flags.contains(&"enter"),
             escape: flags.contains(&"escape"),
             timeout: flags.contains(&"timeout"),
+            enter_handler: false,
         }
     }
 
@@ -166,6 +187,11 @@ pub enum Validator {
     PuzzleName,
     /// `ShapeDefinition.isValidShortKey(value.trim())`.
     ShortKey,
+    /// `value.trim().length > 0` (the API token).
+    NonEmpty,
+    /// `ShapeDefinition.isValidShortKey(val) || val.startsWith("/")` (the
+    /// puzzle menu's load box, which takes `/apikey` too).
+    ShortKeyOrCommand,
 }
 
 impl Validator {
@@ -175,7 +201,9 @@ impl Validator {
             | Validator::MarkerName
             | Validator::SavegameName
             | Validator::PuzzleName
-            | Validator::ShortKey => None,
+            | Validator::ShortKey
+            | Validator::NonEmpty
+            | Validator::ShortKeyOrCommand => None,
             Validator::SignalCode { wired } => {
                 crate::constant_signal::parse_signal_code(value, wired)
             }
@@ -206,6 +234,10 @@ impl Validator {
                         .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | ' '))
             }
             Validator::ShortKey => shapez_sim::shape::Shape::is_valid_short_key(value.trim()),
+            Validator::NonEmpty => !value.trim().is_empty(),
+            Validator::ShortKeyOrCommand => {
+                shapez_sim::shape::Shape::is_valid_short_key(value) || value.starts_with('/')
+            }
         }
     }
 }
@@ -581,6 +613,9 @@ pub struct Dialogs {
     pub answered_text: Option<String>,
     /// The first text box's, for a form with two.
     pub answered_before: Option<String>,
+    /// `text-align: center` inherited from the state (the login's
+    /// `.prefab_LoadingState`): the title and the text centered.
+    pub centered: bool,
 }
 
 impl Dialogs {
@@ -702,7 +737,7 @@ impl Dialogs {
             // `DialogWithForm`: `enterHandler = confirmButtonId` ("ok").
             for b in &mut d.buttons {
                 if b.id == "ok" {
-                    b.enter = true;
+                    b.enter_handler = true;
                 }
             }
         }
@@ -913,7 +948,7 @@ impl Dialogs {
         let dialog = self.stack.last()?;
         // The `keydown` handlers (Enter and Escape buttons) come first.
         let index = dialog.buttons.iter().position(|b| match key {
-            Key::Enter => b.enter,
+            Key::Enter => b.enter || b.enter_handler,
             Key::Escape => b.escape,
             _ => false,
         });
@@ -980,7 +1015,12 @@ impl Dialogs {
                 let chooser_h = rows as f32 * r(2.5) + rows.saturating_sub(1) as f32 * r(0.5);
                 place(line_tops(ui, &items_lines).1, chooser_h)
             };
-            let label_lines = rich_text(canvas, ui, &form.label, content_w);
+            // `label: null` (or ""): no `<label>` at all.
+            let label_lines = if form.label.is_empty() {
+                Vec::new()
+            } else {
+                rich_text(canvas, ui, &form.label, content_w)
+            };
             let (label_top, input_top) = place(line_tops(ui, &label_lines).1, r(4.3));
             FormTops {
                 before,
@@ -1304,16 +1344,21 @@ impl Dialogs {
         let text = BODY_TEXT.with_alpha(opacity);
         // The title (with the close button) is inverted in the dark theme.
         let title_start = canvas.list.len();
+        let (title_x, title_align) = if self.centered {
+            (inner.x + inner.w / 2.0, Align::Center)
+        } else {
+            (x0, Align::Left)
+        };
         text_line(
             canvas,
             &dialog.title.to_uppercase(),
-            x0,
+            title_x,
             layout.title_top,
             r(2.1),
             r(1.9),
             false,
             text,
-            Align::Left,
+            title_align,
         );
         if dark {
             canvas.list.invert_from(title_start);
@@ -1321,15 +1366,21 @@ impl Dialogs {
         // `.content`: #aaa in the dark theme.
         let content = if dark { Rgba::hex(0xaaaaaa) } else { BODY_TEXT };
         let text = content.with_alpha(opacity);
-        draw_rich_lines(
-            canvas,
-            ui,
-            &layout.lines,
-            x0,
-            layout.content_top,
-            text,
-            opacity,
-        );
+        let mut lines = layout.lines.clone();
+        if self.centered {
+            let content_w = inner.w - 2.0 * r(1.2);
+            for line in &mut lines {
+                let w = line
+                    .last()
+                    .map(|f| f.x + canvas.measure(S, &f.text, r(1.3), f.bold && DOM_BOLD))
+                    .unwrap_or(0.0);
+                let dx = ((content_w - w) / 2.0).max(0.0);
+                for f in line.iter_mut() {
+                    f.x += dx;
+                }
+            }
+        }
+        draw_rich_lines(canvas, ui, &lines, x0, layout.content_top, text, opacity);
         if let (Some(form), Some(input_rect)) = (&dialog.form, layout.input) {
             self.draw_form(
                 canvas, ui, form, &layout, input_rect, mouse, now, opacity, text,
@@ -1820,6 +1871,15 @@ fn draw_loading(canvas: &mut Canvas, ui: &Ui, text: &str, t: f32, alpha: f32) {
         );
     }
     let rect = Rect::new((ui.w - size) / 2.0, top + text_h, size, size);
+    draw_spinner(canvas, rect, t, alpha);
+}
+
+/// `loading.svg` in `rect`, `t` seconds into its animations, with the
+/// `1.5s ease-in-out infinite` grow-and-turn (`50% { transform: scale(1.2)
+/// rotate(160deg) }`) that both the loading dialog and the login's
+/// `.loadingImage` put on it.
+pub(crate) fn draw_spinner(canvas: &mut Canvas, rect: Rect, t: f32, alpha: f32) {
+    let size = rect.w;
     let px = (size * canvas.dpr).round().max(1.0) as u32;
     let wedge = canvas.assets.cached(&format!("loading_wedge@{px}"), || {
         Image::render_svg(LOADING_WEDGE.as_bytes(), "loading wedge", px, px)
@@ -1927,6 +1987,36 @@ mod tests {
         // An info dialog's OK has no key.
         assert_eq!(d.key_down(Key::Escape), None);
         assert_eq!(d.key_down(Key::Enter), None);
+    }
+
+    #[test]
+    fn the_api_login_form_is_laid_out_as_upstream_lays_it_out() {
+        // Boxes from upstream's own login state at 1280x720.
+        let mut assets = shapez_render::assets::Assets::load_default().expect("assets");
+        let mut list = shapez_render::draw::DrawList::default();
+        let camera = shapez_render::camera::Camera::new([1280.0, 720.0]);
+        let canvas = Canvas::new(&mut list, &mut assets, camera, 1.0);
+        let mut d = Dialogs::default();
+        let form = Form::new(Vec::new(), "", None, "", Validator::NonEmpty, 0.0);
+        d.show_form(
+            Purpose::ApiLogin,
+            "API Login",
+            "Enter the Puzzle DLC API token:",
+            form,
+            &["cancel", "ok:good"],
+            false,
+            0.0,
+        );
+        let input = d.input_rect(&canvas).unwrap();
+        let ok = d.button_rect(&canvas, 1).unwrap();
+        let near = |a: f32, b: f32| (a - b).abs() < 1.0;
+        assert!(near(input.y, 331.97) && near(input.h, 58.81), "{input:?}");
+        assert!(
+            near(ok.x, 756.28) && near(ok.y, 424.97) && near(ok.w, 123.11),
+            "{ok:?}"
+        );
+        // `enterHandler` presses OK without showing a keycap.
+        assert!(!d.stack[0].buttons[1].enter);
     }
 
     #[test]

@@ -52,6 +52,40 @@ fn main() {
             i += 2;
             continue;
         }
+        // `dialog N`: the open dialog's button N (after a timed button's
+        // second); `ppress NAME`: a part of the puzzle menu; `type TEXT`;
+        // `wait MS`.
+        if matches!(args[i].as_str(), "dialog" | "ppress" | "type" | "wait") {
+            let wait = match args[i].as_str() {
+                "dialog" => 1100.0,
+                "wait" => args[i + 1].parse().expect("ms"),
+                _ => 500.0,
+            };
+            let mut left = wait;
+            while left > 0.0 {
+                shell.frame(frame);
+                left -= frame;
+            }
+            let r = match args[i].as_str() {
+                "dialog" => shell.dialog_rect(args[i + 1].parse().expect("an index"), false),
+                "ppress" => shell.puzzle_menu_rect(&args[i + 1]),
+                "type" => {
+                    shell.text_input(&args[i + 1]);
+                    None
+                }
+                _ => None,
+            };
+            if let Some(r) = r {
+                let (x, y) = r.center();
+                shell.mouse_move([x, y]);
+                shell.mouse_down([x, y], MouseButton::Left);
+                shell.mouse_up([x, y], MouseButton::Left);
+            } else if matches!(args[i].as_str(), "dialog" | "ppress") {
+                panic!("no {} {}", args[i], args[i + 1]);
+            }
+            i += 2;
+            continue;
+        }
         if args[i] == "scroll" {
             let mut left = 600.0;
             while left > 0.0 {

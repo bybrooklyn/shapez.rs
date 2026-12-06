@@ -84,6 +84,15 @@ pub enum StateRequest {
     PuzzleMenu { continue_queue: bool },
 }
 
+/// How a puzzle game was started (`gameModeId` and `gameModeParameters`).
+#[derive(Debug, Clone)]
+pub enum PuzzleCreation {
+    /// `puzzleEdit`: a new puzzle in the editor.
+    Edit,
+    /// `puzzlePlay`: the puzzle and the ids queued after it.
+    Play(Box<shapez_sim::puzzle::PuzzleFull>, Vec<i64>),
+}
+
 /// Where a game is kept.
 pub struct Savegame {
     pub store: SaveStore,
@@ -147,6 +156,9 @@ pub struct Game {
     marker_center: [f32; 2],
     /// The puzzle modes' HUD parts (`None` in the regular game).
     pub puzzle: Option<PuzzleHud>,
+    /// The puzzle game's `creationPayload`, to start it again (from the
+    /// settings, which reload the state).
+    pub creation: Option<PuzzleCreation>,
     /// A puzzle API call in flight (behind a loading dialog) and what
     /// follows it.
     api: Option<(ApiOp, api::Pending)>,
@@ -169,7 +181,7 @@ enum ApiOp {
 }
 
 /// `Math.random()`.
-fn math_random() -> f64 {
+pub(crate) fn math_random() -> f64 {
     use std::hash::{BuildHasher, Hasher};
     let mut h = std::collections::hash_map::RandomState::new().build_hasher();
     h.write_u128(
@@ -234,6 +246,7 @@ impl Game {
             export: None,
             marker_center: [0.0, 0.0],
             puzzle: None,
+            creation: None,
             api: None,
             review_at: None,
             submit_retry: (String::new(), String::new()),
@@ -386,7 +399,9 @@ impl Game {
     /// 6 zone, the camera on its center.
     pub fn new_puzzle_edit(assets: Assets, viewport: [f32; 2], dpr: f32) -> Game {
         let world = World::new_puzzle(0, shapez_sim::GameMode::puzzle_edit());
-        Game::new_puzzle(world, None, Vec::new(), assets, viewport, dpr)
+        let mut game = Game::new_puzzle(world, None, Vec::new(), assets, viewport, dpr);
+        game.creation = Some(PuzzleCreation::Edit);
+        game
     }
 
     /// A downloaded puzzle to play (`gameModeId: puzzlePlay`), with the ids
@@ -399,19 +414,22 @@ impl Game {
         viewport: [f32; 2],
         dpr: f32,
     ) -> Result<Game, Box<(Assets, String)>> {
+        let creation = PuzzleCreation::Play(Box::new(puzzle.clone()), next_puzzles.clone());
         let excluded = puzzle.game.excluded();
         let mut world = World::new_puzzle(0, shapez_sim::GameMode::puzzle_play(&excluded));
         if let Err(e) = puzzle.game.load_into(&mut world) {
             return Err(Box::new((assets, e)));
         }
-        Ok(Game::new_puzzle(
+        let mut game = Game::new_puzzle(
             world,
             Some(puzzle.meta),
             next_puzzles,
             assets,
             viewport,
             dpr,
-        ))
+        );
+        game.creation = Some(creation);
+        Ok(game)
     }
 
     fn new_puzzle(
@@ -1135,6 +1153,12 @@ impl Game {
         match button {
             MenuButton::Continue => self.settings_menu.close(),
             MenuButton::Settings => self.request = Some(StateRequest::Settings),
+            // `goBackToMenu()`: a puzzle goes back to the puzzle menu.
+            MenuButton::Menu if self.puzzle.is_some() => {
+                self.request = Some(StateRequest::PuzzleMenu {
+                    continue_queue: false,
+                })
+            }
             MenuButton::Menu => self.request = Some(StateRequest::Menu),
         }
     }

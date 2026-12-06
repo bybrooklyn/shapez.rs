@@ -33,14 +33,23 @@ win.on("pageerror", e => console.error("upstream page error:", e.message));
 // $WIDTH x $HEIGHT: the window's content size (1280 x 720).
 const size = [+(process.env.WIDTH || 1280), +(process.env.HEIGHT || 720)];
 await app.evaluate(({ BrowserWindow }, [w, h]) => BrowserWindow.getAllWindows()[0].setContentSize(w, h), size);
-await win.waitForSelector(".resumeGame", { timeout: 60000 });
+await win.waitForSelector(".resumeGame, .playButton", { timeout: 60000 });
 await win.waitForTimeout(1000);
 // $MAIN_MENU: stay on the main menu (no game is loaded).
 const mainMenu = !!process.env.MAIN_MENU;
 // $CLICKS: on the main menu, CSS selectors to click in turn ("|" between
-// them), each followed by half a second for the state to fade.
+// them), each followed by half a second for the state to fade; `wait:MS`
+// waits, `type:TEXT` types.
 if (mainMenu && process.env.CLICKS) {
     for (const selector of process.env.CLICKS.split("|")) {
+        if (selector.startsWith("wait:")) {
+            await win.waitForTimeout(+selector.slice(5));
+            continue;
+        }
+        if (selector.startsWith("type:")) {
+            await win.keyboard.type(selector.slice(5));
+            continue;
+        }
         await win.click(selector);
         await win.waitForTimeout(500);
     }

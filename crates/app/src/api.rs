@@ -178,8 +178,14 @@ pub fn list_puzzles(category: &str) -> Pending {
     logged_in(&format!("/v1/puzzles/list/{category}"), false, None)
 }
 
-/// `apiSearchPuzzles({ searchTerm, difficulty, duration })`.
-pub fn search_puzzles(search_term: &str, difficulty: &str, duration: &str) -> Pending {
+/// `apiSearchPuzzles(lastSearchOptions)`: `{ searchTerm, difficulty,
+/// duration, includeCompleted }`.
+pub fn search_puzzles(
+    search_term: &str,
+    difficulty: &str,
+    duration: &str,
+    include_completed: bool,
+) -> Pending {
     logged_in(
         "/v1/puzzles/search",
         true,
@@ -187,6 +193,7 @@ pub fn search_puzzles(search_term: &str, difficulty: &str, duration: &str) -> Pe
             ("searchTerm", Value::String(search_term.into())),
             ("difficulty", Value::String(difficulty.into())),
             ("duration", Value::String(duration.into())),
+            ("includeCompleted", Value::Bool(include_completed)),
         ])),
     )
 }

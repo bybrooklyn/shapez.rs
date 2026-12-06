@@ -276,8 +276,9 @@ continue. What upstream has that this build lacks is listed in `PARITY.md`.
 ### Known open questions / to investigate
 
 - Puzzle mode: the simulation (`sim/puzzle.rs`), the editor and play HUD
-  (`app/puzzle_hud.rs`) and the API client (`app/api.rs`) are ported; the
-  login and puzzle menu states are next. Not needed: the demo-end check (always false in this build, as upstream's
+  (`app/puzzle_hud.rs`), the API client (`app/api.rs`) and the login and
+  puzzle menu states (`app/puzzle_menu.rs`) are ported; the API is untested
+  live (api.shapez.io is unreachable from the build machine). Not needed: the demo-end check (always false in this build, as upstream's
   standalone CE). Done since this list was written: the acceptors'
   consumption animations, ejector `lastItem`, the pause menu, the chunk
   aggregates of the map overview. Render bookkeeping with no visible

@@ -21,6 +21,7 @@ pub mod mass_select;
 pub mod miner_highlight;
 pub mod placer;
 pub mod puzzle_hud;
+pub mod puzzle_menu;
 pub mod screenshot;
 pub mod settings_menu;
 pub mod settings_screen;
