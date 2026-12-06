@@ -13,6 +13,7 @@ use shapez_render::canvas::Canvas;
 use shapez_render::draw::{Rect, Rgba};
 use shapez_render::text::Align;
 
+use crate::audio::{self, Sound};
 use crate::hud::{BODY_TEXT, DOM_BOLD, GREEN, MODAL_BG, S, Ui, layout_rich_text, text_line};
 use crate::input::Key;
 use shapez_sim::entity::EntityId;
@@ -533,6 +534,7 @@ impl Dialogs {
     /// `showInfo(title, text, buttons = ["ok:good"])`.
     pub fn show_info(&mut self, purpose: Purpose, title: &str, text: &str, now: f64) {
         self.show(purpose, Kind::Info, title, text, &["ok:good"], now);
+        audio::play(Sound::DialogOk);
     }
 
     /// `showWarning(title, text, buttons)`.
@@ -545,6 +547,7 @@ impl Dialogs {
         now: f64,
     ) {
         self.show(purpose, Kind::Warning, title, text, buttons, now);
+        audio::play(Sound::DialogError);
     }
 
     /// `internalShowDialog` of a `Dialog` made in place, with its own
@@ -619,6 +622,7 @@ impl Dialogs {
         {
             if !form.is_valid() {
                 self.error = true;
+                audio::play(Sound::UiError);
                 return None;
             }
             item = form.validator.parse(&form.input.value);
@@ -687,6 +691,8 @@ impl Dialogs {
         self.pressed = None;
         self.selecting = false;
         if index < n + dialog.options.len() {
+            // The options' detectors are silent; the click plays it.
+            audio::play(Sound::UiClick);
             return Some(Answer {
                 purpose: dialog.purpose,
                 button: "optionSelected",
@@ -872,7 +878,18 @@ impl Dialogs {
         };
         let ui = Ui::new(canvas.camera.viewport);
         let layout = Self::layout(canvas, &ui, dialog);
-        self.pressed = Some(Self::target_index(dialog, &layout, pos, now));
+        let target = Self::target_index(dialog, &layout, pos, now);
+        self.pressed = Some(target);
+        // The buttons', the close button's and the items' click detectors
+        // play the click on touchdown (not the options' nor the links').
+        let n = dialog.buttons.len();
+        let first_item = n + dialog.options.len() + 1;
+        if let Some(i) = target
+            && (i < n || i + 1 >= first_item)
+            && i < first_item + layout.items.len()
+        {
+            audio::play(Sound::UiClick);
+        }
         // The focus follows the press: the text box takes it, with the
         // caret at the press; anything else in the dialog takes it away.
         if let Some(form) = self.stack.last_mut().and_then(|d| d.form.as_mut()) {

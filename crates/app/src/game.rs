@@ -17,6 +17,7 @@ use shapez_sim::map::Layer;
 use shapez_sim::save::SaveExtras;
 use shapez_sim::{Improvements, Rotation, World};
 
+use crate::audio;
 use crate::blueprint_placer::BlueprintPlacer;
 use crate::color_blind;
 use crate::constant_signal;
@@ -352,7 +353,11 @@ impl Game {
         if let Some(signal) = entity.constant_signal {
             value = signal;
         }
-        // (The copy sound, or the error sound without a value.)
+        audio::play_ui(if value.is_some() {
+            audio::Sound::Copy
+        } else {
+            audio::Sound::UiError
+        });
         let text = value.map(|v| v.as_copyable_key()).unwrap_or_default();
         if self.clipboard.is_none() {
             self.clipboard = arboard::Clipboard::new().ok();
@@ -945,6 +950,7 @@ impl Game {
     pub fn frame(&mut self, dt_ms: f64) {
         let dt_ms = dt_ms.clamp(0.0, 1000.0);
         self.realtime += dt_ms / 1000.0;
+        audio::set_clock(self.realtime);
         // The settings menu pauses the game (`shouldPauseGame`) and the
         // canvas (`shouldPauseRendering`).
         let paused = self.settings_menu.visible;

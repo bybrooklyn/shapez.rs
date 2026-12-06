@@ -13,6 +13,7 @@ use shapez_render::text::Align;
 use shapez_save::file::SavegameMetadata;
 use shapez_save::store::SaveStore;
 
+use crate::audio::{self, Sound};
 use crate::dialogs::{Dialogs, Purpose};
 use crate::hud::{BODY_TEXT, GREEN, S, Ui, text_line, wrap};
 use crate::input::Key;
@@ -600,7 +601,13 @@ impl MainMenu {
             self.dialogs.mouse_down(canvas, pos, now);
             return;
         }
-        self.pressed = Some(self.target_at(canvas, pos));
+        let target = self.target_at(canvas, pos);
+        self.pressed = Some(target);
+        // Every button's click detector plays the click on touchdown; the
+        // producer logo is a plain link.
+        if target.is_some_and(|t| t != Target::Tobspr) {
+            audio::play(Sound::UiClick);
+        }
     }
 
     pub fn mouse_up(&mut self, canvas: &Canvas, pos: [f32; 2], now: f64) -> Option<MenuAction> {

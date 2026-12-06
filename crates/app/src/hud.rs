@@ -18,6 +18,7 @@ use shapez_sim::save::SaveExtras;
 use shapez_sim::shape::Shape;
 use shapez_sim::{Layer, World};
 
+use crate::audio::{self, Sound};
 use crate::building_info;
 use crate::input::{Key, bindings};
 
@@ -836,6 +837,7 @@ impl Hud {
                 continue;
             }
             let index = completed as usize - 1;
+            audio::play_ui(Sound::LevelComplete);
             if index >= REGULAR_MODE_LEVELS.len() {
                 let text = strings::NOTIFICATION_FREEPLAY_LEVEL_COMPLETE
                     .replace("<level>", &completed.to_string());
@@ -860,6 +862,7 @@ impl Hud {
         if self.shop_button_visible(world) {
             let amount = world.hub_goals.available_upgrade_count();
             if amount > self.last_badge {
+                audio::play_ui(Sound::BadgeNotification);
                 self.notify(
                     strings::NOTIFICATION_NEW_UPGRADE,
                     NotificationKind::Upgrade,
@@ -877,6 +880,9 @@ impl Hud {
         let hint = shapez_sim::tutorial::current_hint(world).filter(|_| self.offer_hints);
         if self.tutorial.map(|t| t.0) != hint {
             self.tutorial = hint.map(|h| (h, now));
+            if hint.is_some() {
+                audio::play(Sound::TutorialStep);
+            }
         }
     }
 
@@ -942,9 +948,14 @@ impl Hud {
         current: Option<MetaBuilding>,
         map_overview: bool,
     ) -> Option<HudAction> {
-        if !self.toolbar_visible(map_overview) || !building.is_unlocked(&world.hub_goals) {
+        if !self.toolbar_visible(map_overview) {
             return None;
         }
+        if !building.is_unlocked(&world.hub_goals) {
+            audio::play_ui(Sound::UiError);
+            return None;
+        }
+        audio::play_ui(Sound::UiClick);
         if current == Some(building) {
             Some(HudAction::Select(None))
         } else {
@@ -1344,6 +1355,14 @@ impl Hud {
     ) -> bool {
         let target = self.target_at(canvas, pos, world, extras, map_overview, now);
         let taken = target.is_some();
+        // `ClickDetector`'s default sound on the press; the toolbar's icons
+        // (selecting plays its own), plain rows and backgrounds have none.
+        if target
+            .as_ref()
+            .is_some_and(|t| !matches!(t, Target::Toolbar(_) | Target::PinnedRow | Target::Blocker))
+        {
+            audio::play(Sound::UiClick);
+        }
         self.pressed = target;
         taken
     }
@@ -1393,7 +1412,9 @@ impl Hud {
                 None
             }
             Target::ShopBuy(id) => {
-                world.try_unlock_upgrade(id);
+                if world.try_unlock_upgrade(id) {
+                    audio::play(Sound::UnlockUpgrade);
+                }
                 None
             }
             Target::ShopPin(id, k) => {

@@ -86,7 +86,11 @@ impl SettingsMenu {
             return false;
         }
         let ui = Ui::new(canvas.camera.viewport);
-        self.pressed = Some(Self::button_at(&ui, pos));
+        let button = Self::button_at(&ui, pos);
+        if button.is_some() {
+            crate::audio::play(crate::audio::Sound::UiClick);
+        }
+        self.pressed = Some(button);
         true
     }
 
@@ -129,7 +133,10 @@ impl SettingsMenu {
         // `.statsElement`: three equal columns 3rem from the edges, a label
         // (`PlainText`, uppercase, half opacity) over a value (`Heading`).
         let stats = [
-            (T::BELTS_PLACED, format_big_number_full(self.stats.belts as u64)),
+            (
+                T::BELTS_PLACED,
+                format_big_number_full(self.stats.belts as u64),
+            ),
             (
                 T::BUILDINGS_PLACED,
                 format_big_number_full(self.stats.buildings as u64),

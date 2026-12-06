@@ -14,6 +14,7 @@ use shapez_render::text::Align;
 use shapez_render::translations::t;
 use shapez_save::AppSettings;
 
+use crate::audio::{self, Sound};
 use crate::dialogs::{Dialogs, Purpose};
 use crate::hud::{S, Ui, text_line, wrap};
 use crate::input::{Key, MouseButton, keymap, label_of_code};
@@ -487,6 +488,11 @@ impl TextualScreen {
             self.scroll_drag = Some((pos[1], self.scroll));
             return None;
         }
+        // The header, the buttons and the about page's links have click
+        // detectors that play the click on touchdown.
+        if target.is_some() {
+            audio::play(Sound::UiClick);
+        }
         self.pressed = Some(target);
         None
     }
@@ -563,6 +569,7 @@ impl TextualScreen {
                     &["cancel:good"],
                     now,
                 );
+                audio::play(Sound::DialogOk);
                 self.editing = Some(i);
                 None
             }

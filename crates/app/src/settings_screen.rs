@@ -14,6 +14,7 @@ use shapez_render::strings::settings as T;
 use shapez_render::text::Align;
 use shapez_save::{AppSettings, SettingValue};
 
+use crate::audio::{self, Sound};
 use crate::dialogs::{Dialogs, Purpose};
 use crate::hud::{S, Ui, text_line, wrap};
 use crate::input::Key;
@@ -631,6 +632,11 @@ impl SettingsScreen {
         if target == Some(Target::ScrollThumb) {
             self.scroll_drag = Some((pos[1], self.scroll));
             return;
+        }
+        // The header, the buttons, the categories and every setting have
+        // click detectors that play the click on touchdown.
+        if target.is_some() {
+            audio::play(Sound::UiClick);
         }
         // A press on a slider's input moves its thumb there and drags it.
         if let Some(Target::Value(i)) = target {

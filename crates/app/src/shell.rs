@@ -817,6 +817,16 @@ impl Shell {
 
     /// The state the app is in, for tests and tools: `"menu"`,
     /// `"settings"` or `"game"`.
+    /// `getThemeMusic()` of the current state: the in-game theme once the
+    /// game is running, the menu music on every other screen.
+    pub fn theme_music(&self) -> Option<crate::audio::Music> {
+        match self.screen {
+            Screen::Game(_) => Some(crate::audio::Music::Theme),
+            Screen::Empty => None,
+            _ => Some(crate::audio::Music::Menu),
+        }
+    }
+
     pub fn state_name(&self) -> &'static str {
         match &self.screen {
             Screen::Menu(_) => "menu",

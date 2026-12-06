@@ -786,3 +786,52 @@ fn wires_layer_levers_and_constant_signals() {
     assert!(game.world.entities.get(lever).is_none());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn the_game_asks_for_upstreams_sounds() {
+    use shapez_app::audio::{self, Sound};
+    let dir = temp_dir("sounds");
+    let mut game = new_game(&dir);
+    frames(&mut game, 2);
+    // The interactive tutorial's first hint chimes.
+    let start = audio::take();
+    assert_eq!(
+        game.hud.tutorial_step().is_some(),
+        start.contains(&Sound::TutorialStep)
+    );
+
+    // Picking the belt clicks; a locked building (the cutter) errors.
+    press(&mut game, Key::ch('1'));
+    assert_eq!(audio::take(), vec![Sound::UiClick]);
+    press(&mut game, Key::ch('5'));
+    assert_eq!(audio::take(), vec![Sound::UiError]);
+    assert_eq!(game.placer.current(), Some(MetaBuilding::Belt));
+
+    // Placing a belt has the belt's sound, a drag over three more tiles
+    // only one more.
+    let a = tile_pos(&game, 5, 6);
+    let b = tile_pos(&game, 8, 6);
+    game.mouse_move(a);
+    game.mouse_down(a, MouseButton::Left);
+    assert_eq!(audio::take(), vec![Sound::PlaceBelt]);
+    game.mouse_move(b);
+    frames(&mut game, 1);
+    game.mouse_up(b, MouseButton::Left);
+    frames(&mut game, 1);
+    assert_eq!(audio::take(), vec![Sound::PlaceBelt]);
+
+    // Deselect (a click), then a right click deletes one.
+    press(&mut game, Key::ch('1'));
+    assert_eq!(game.placer.current(), None);
+    assert_eq!(audio::take(), vec![Sound::UiClick]);
+    click(&mut game, a, MouseButton::Right);
+    assert_eq!(audio::take(), vec![Sound::DestroyBuilding]);
+    assert_eq!(building_at(&game.world, 5, 6), None);
+
+    // C with nothing selected errors (`startCopy`).
+    // (After a moment: the proxy skips a sound while more than five
+    // started in the last 0.1 s, as it would just now.)
+    frames(&mut game, 6);
+    press(&mut game, Key::ch('C'));
+    assert_eq!(audio::take(), vec![Sound::UiError]);
+}

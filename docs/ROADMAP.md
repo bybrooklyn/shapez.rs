@@ -260,7 +260,7 @@ continue. What upstream has that this build lacks is listed in `PARITY.md`.
 1. **Missing HUD parts** — marker editing,
    the tutorial's canvas overlays; the settings that are stored but not applied (docs/PARITY.md). Each gets a
    parity scene as it lands.
-2. **Sound and music** — upstream's sounds (`sound_proxy.js` events).
+2. **Sound and music** — done: upstream's effects and themes, played where upstream plays them (docs/PARITY.md, Audio).
 3. **Wires** — the simulation is ported and matches upstream (`wires_oracle`);
    the wires layer works in the app (E, its toolbar, drawing, the constant
    signal dialog, lever clicks, the wire info overlay and the layer peek).

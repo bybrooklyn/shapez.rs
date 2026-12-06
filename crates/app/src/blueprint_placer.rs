@@ -129,6 +129,7 @@ impl BlueprintPlacer {
         // A blueprint pastes only on its own layer.
         if self.last.as_ref().is_none_or(|b| b.layer() != layer) {
             self.events.errors += 1;
+            crate::audio::play_ui(crate::audio::Sound::UiError);
             return false;
         }
         self.seen_building = building_after;
@@ -157,11 +158,13 @@ impl BlueprintPlacer {
                 let blueprint = self.last.as_mut().expect("active");
                 if !blueprint.can_afford(world) {
                     self.events.errors += 1;
+                    crate::audio::play_ui(crate::audio::Sound::UiError);
                     return false;
                 }
                 let (tx, ty) = camera.screen_to_tile(pos[0], pos[1]);
                 if blueprint.try_place(world, TileVec::new(tx, ty)) {
                     self.events.placed += 1;
+                    crate::audio::play_ui(crate::audio::Sound::PlaceBuilding);
                 }
                 true
             }

@@ -12,6 +12,8 @@ const SHADERS: &[&str] = &["sprite", "backdrop"];
 const EMBEDDED: &[(&str, &[&str])] = &[
     ("res_raw/sprites", &["png"]),
     ("res/ui", &["png", "gif", "svg"]),
+    // The sound effects (the music is too large to build in).
+    ("res_raw/sounds/sfx", &["wav"]),
 ];
 
 /// Single files from upstream's `res` the main menu draws.
@@ -67,7 +69,12 @@ fn embed_resources() {
     files.sort();
     let mut out = String::from("pub static FILES: &[(&str, &[u8])] = &[\n");
     for (rel, path) in &files {
-        writeln!(out, "    ({rel:?}, include_bytes!({:?})),", path.to_str().unwrap()).unwrap();
+        writeln!(
+            out,
+            "    ({rel:?}, include_bytes!({:?})),",
+            path.to_str().unwrap()
+        )
+        .unwrap();
     }
     out.push_str("];\n");
     let dest = Path::new(&std::env::var("OUT_DIR").unwrap()).join("embedded_resources.rs");

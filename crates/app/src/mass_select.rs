@@ -15,6 +15,7 @@ use shapez_sim::geometry::TileRect;
 use shapez_sim::levels::Reward;
 use shapez_sim::{MetaBuilding, World};
 
+use crate::audio::{self, Sound};
 use crate::blueprint_placer::BlueprintPlacer;
 use crate::input::MouseButton;
 
@@ -183,6 +184,7 @@ impl MassSelector {
     /// `startCopy` (C).
     pub fn start_copy(&mut self, world: &World, blueprints: &mut BlueprintPlacer) -> MassAction {
         if self.selected.is_empty() {
+            audio::play_ui(Sound::UiError);
             return MassAction::None;
         }
         if !world.hub_goals.is_reward_unlocked(Reward::Blueprints) {
@@ -191,6 +193,7 @@ impl MassSelector {
         let uids: Vec<EntityId> = self.selected.iter().copied().collect();
         blueprints.create_from_buildings(world, &uids, false);
         self.selected.clear();
+        audio::play_ui(Sound::UiClick);
         MassAction::Blueprint { cut: false }
     }
 
@@ -215,6 +218,7 @@ impl MassSelector {
     /// `onEntityDestroyed` skips bulk operations only); they are pruned.
     pub fn do_cut(&mut self, world: &mut World, blueprints: &mut BlueprintPlacer) -> MassAction {
         if self.selected.is_empty() {
+            audio::play_ui(Sound::UiError);
             return MassAction::None;
         }
         let uids: Vec<EntityId> = self.selected.iter().copied().collect();
@@ -225,6 +229,7 @@ impl MassSelector {
             }
         }
         self.prune(world);
+        audio::play_ui(Sound::UiClick);
         MassAction::Blueprint { cut: true }
     }
 

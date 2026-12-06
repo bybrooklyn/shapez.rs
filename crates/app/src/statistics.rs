@@ -433,6 +433,12 @@ impl Statistics {
         let ui = Ui::new(canvas.camera.viewport);
         let layout = self.layout(&ui, canvas);
         let target = self.target_at(&ui, &layout, pos);
+        if !matches!(
+            target,
+            Target::Track(_) | Target::Thumb(_) | Target::Blocker
+        ) {
+            crate::audio::play(crate::audio::Sound::UiClick);
+        }
         if let Target::Track(dir) = target {
             // A click on the track scrolls a page toward it.
             let page = (layout.content.h * 0.875).max(layout.content.h - 40.0);

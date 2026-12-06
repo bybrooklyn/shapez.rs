@@ -14,6 +14,7 @@ use shapez_sim::entity::{Entity, EntityId, SlotPos, UndergroundMode};
 use shapez_sim::map::Layer;
 use shapez_sim::{Direction, Rotation, TileVec, World};
 
+use crate::audio::{self, Sound};
 use crate::input::MouseButton;
 
 /// `globalConfig.mapChunkOverviewMinZoom`: below this zoom the map shows
@@ -97,6 +98,14 @@ pub struct Placer {
     direction_lock_side_indeterminate: bool,
     /// Events since the caller last took them.
     pub events: PlacerEvents,
+}
+
+/// `getPlacementSound()`: belts and wires have their own.
+fn placement_sound(meta: MetaBuilding) -> Sound {
+    match meta {
+        MetaBuilding::Belt | MetaBuilding::Wire => Sound::PlaceBelt,
+        _ => Sound::PlaceBuilding,
+    }
 }
 
 impl Default for Placer {
@@ -290,6 +299,7 @@ impl Placer {
             && world.try_delete_building(contents)
         {
             self.events.deleted += 1;
+            audio::play_ui(Sound::DestroyBuilding);
             return true;
         }
         false
@@ -375,13 +385,17 @@ impl Placer {
         mouse: Option<[f32; 2]>,
         mods: Mods,
     ) {
-        if self.current.is_none() {
+        let Some(meta) = self.current else {
             return;
-        }
+        };
         let path = self.direction_lock_path(camera, mouse, mods);
+        let mut anything_placed = false;
         for step in path {
             self.set_base_rotation(step.rotation);
-            self.try_place_at(world, camera, step.tile, mods);
+            anything_placed |= self.try_place_at(world, camera, step.tile, mods);
+        }
+        if anything_placed {
+            audio::play_ui(placement_sound(meta));
         }
     }
 
@@ -461,12 +475,13 @@ impl Placer {
         }
         let (tx, ty) = camera.screen_to_tile(pos[0], pos[1]);
         let tile = TileVec::new(tx, ty);
-        if button == MouseButton::Left && self.current.is_some() {
+        if let (MouseButton::Left, Some(meta)) = (button, self.current) {
             self.currently_dragging = true;
             self.currently_deleting = false;
             self.last_drag_tile = Some(tile);
-            if !self.is_direction_lock_active(mods) {
-                self.try_place_at(world, camera, tile, mods);
+            if !self.is_direction_lock_active(mods) && self.try_place_at(world, camera, tile, mods)
+            {
+                audio::play_ui(placement_sound(meta));
             }
             return true;
         }
@@ -515,7 +530,8 @@ impl Placer {
             return false;
         }
         if old != new {
-            if let Some(meta) = self.current
+            let meta = self.current;
+            if let Some(meta) = meta
                 && meta.rotates_automatically_while_placing()
                 && !mods.ctrl
             {
@@ -532,15 +548,18 @@ impl Placer {
             let sx = if x0 < x1 { 1 } else { -1 };
             let sy = if y0 < y1 { 1 } else { -1 };
             let mut err = dx - dy;
+            let mut anything_placed = false;
+            let mut anything_deleted = false;
             while self.currently_deleting || self.current.is_some() {
                 if self.currently_deleting {
                     if let Some(contents) = world.map.layer_content_xy(x0, y0, world.current_layer)
                         && world.try_delete_building(contents)
                     {
                         self.events.deleted += 1;
+                        anything_deleted = true;
                     }
                 } else {
-                    self.try_place_at(world, camera, TileVec::new(x0, y0), mods);
+                    anything_placed |= self.try_place_at(world, camera, TileVec::new(x0, y0), mods);
                 }
                 if x0 == x1 && y0 == y1 {
                     break;
@@ -554,6 +573,12 @@ impl Placer {
                     err += dx;
                     y0 += sy;
                 }
+            }
+            if let (true, Some(meta)) = (anything_placed, meta) {
+                audio::play_ui(placement_sound(meta));
+            }
+            if anything_deleted {
+                audio::play_ui(Sound::DestroyBuilding);
             }
         }
         self.last_drag_tile = Some(new);

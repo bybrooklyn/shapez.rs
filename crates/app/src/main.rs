@@ -9,11 +9,13 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
+use shapez_app::audio::Audio;
 use shapez_app::game::{Game, Savegame};
 use shapez_app::input::{Key, MouseButton};
 use shapez_app::shell::{Shell, ShellRequest, open_url};
 use shapez_render::assets::{ATLAS_MIPS, ATLAS_SIZE, Assets};
 use shapez_render::gpu::{Gpu, SpriteRenderer};
+use shapez_render::resources::Resources;
 use shapez_save::store::SaveStore;
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
@@ -72,6 +74,7 @@ struct Running {
     gpu: Gpu,
     renderer: SpriteRenderer,
     shell: Shell,
+    audio: Audio,
     /// Whether the surface is configured and can be drawn into.
     surface_ok: bool,
     last_frame: Instant,
@@ -174,6 +177,7 @@ impl App {
             gpu,
             renderer,
             shell,
+            audio: Audio::new(&Resources::default_source()),
             surface_ok: true,
             last_frame: Instant::now(),
             frames: 0,
@@ -311,6 +315,12 @@ impl Running {
         }
         self.shell.frame(dt);
         self.shell.draw();
+        self.audio.set_volumes(
+            self.shell.settings.range("soundVolume"),
+            self.shell.settings.range("musicVolume"),
+        );
+        self.audio.play_music(self.shell.theme_music());
+        self.audio.flush();
         let camera = self.shell.camera();
         let uploads = self.shell.assets_mut().atlas.take_uploads();
         self.renderer.upload(&self.gpu, &uploads);
@@ -415,6 +425,7 @@ impl ApplicationHandler for App {
                 r.shell.resize(logical(size.width, size.height, dpr), dpr);
             }
             WindowEvent::Focused(focused) => r.shell.set_focused(focused),
+            WindowEvent::Occluded(occluded) => r.audio.set_visible(!occluded),
             WindowEvent::KeyboardInput { event, .. } => {
                 if let Some(key) = key_of(event.physical_key, &event.logical_key) {
                     match event.state {
