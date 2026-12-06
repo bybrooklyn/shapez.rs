@@ -12,6 +12,7 @@ use shapez_render::canvas::Canvas;
 use shapez_render::draw::{Rect, Rgba};
 use shapez_render::strings::settings as T;
 use shapez_render::text::Align;
+use shapez_render::translations;
 use shapez_save::{AppSettings, SettingValue};
 
 use crate::audio::{self, Sound};
@@ -181,6 +182,8 @@ pub enum SettingsAction {
     Changed(&'static str),
     /// `moveToStateAddGoBack` to a textual state: keybindings, mods, about.
     Open(crate::textual::Page),
+    /// The restart dialog's restart button (`performRestart`).
+    Restart,
 }
 
 /// Something on the screen that takes the pointer.
@@ -660,7 +663,7 @@ impl SettingsScreen {
     pub fn mouse_up(&mut self, canvas: &Canvas, pos: [f32; 2], now: f64) -> Option<SettingsAction> {
         if self.dialogs.is_open() {
             let answer = self.dialogs.mouse_up(canvas, pos, now)?;
-            return self.on_answer(answer.purpose, answer.option, now);
+            return self.on_answer(answer.purpose, answer.button, answer.option, now);
         }
         if self.scroll_drag.take().is_some() {
             self.mouse_move(canvas, pos, now);
@@ -696,7 +699,7 @@ impl SettingsScreen {
     pub fn key_down(&mut self, key: Key, now: f64) -> Option<SettingsAction> {
         if self.dialogs.is_open() {
             let answer = self.dialogs.key_down(key)?;
-            return self.on_answer(answer.purpose, answer.option, now);
+            return self.on_answer(answer.purpose, answer.button, answer.option, now);
         }
         // `onBackButton`.
         (key == Key::Escape).then_some(SettingsAction::Back)
@@ -749,6 +752,7 @@ impl SettingsScreen {
     fn on_answer(
         &mut self,
         purpose: Purpose,
+        button: &str,
         option: Option<usize>,
         now: f64,
     ) -> Option<SettingsAction> {
@@ -759,8 +763,20 @@ impl SettingsScreen {
                 if self.settings.enum_id(id) == value {
                     return None;
                 }
-                self.set(id, SettingValue::Enum(value), now)
+                let action = self.set(id, SettingValue::Enum(value), now);
+                // `restartRequired` (only the language's).
+                if id == "language" {
+                    self.dialogs.show_custom(
+                        Purpose::RestartRequired,
+                        &T::restart_required_title(),
+                        &T::restart_required_text(),
+                        &["later:grey", "restart:misc"],
+                        now,
+                    );
+                }
+                action
             }
+            Purpose::RestartRequired => (button == "restart").then_some(SettingsAction::Restart),
             _ => None,
         }
     }
@@ -1087,12 +1103,8 @@ fn is_range(id: &str) -> bool {
     matches!(AppSettings::default().get(id), Some(SettingValue::Range(_)))
 }
 
-/// The values an enum setting offers. The language offers English only:
-/// shapez.rs has no translations (docs/PARITY.md).
+/// The values an enum setting offers.
 fn enum_values(id: &str) -> Vec<String> {
-    if id == "language" {
-        return vec!["en".to_string()];
-    }
     shapez_save::settings::enum_options(id)
         .unwrap_or_default()
         .into_iter()
@@ -1103,10 +1115,9 @@ fn enum_values(id: &str) -> Vec<String> {
 /// An enum value's text (`textGetter`).
 fn enum_text(id: &str, value: &str) -> String {
     match id {
-        "language" => match value {
-            "en" | "auto-detect" => "English".to_string(),
-            other => other.to_string(),
-        },
+        "language" => translations::language_name(value)
+            .unwrap_or(value)
+            .to_string(),
         "refreshRate" => T::tickrate_hz().replace("<amount>", value),
         _ => T::option(id, value).unwrap_or_else(|| value.to_string()),
     }

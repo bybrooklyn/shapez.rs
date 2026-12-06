@@ -38,6 +38,83 @@ impl Translations {
     }
 }
 
+/// `LANGUAGES` (`languages.ts`): id, name, code and region, in its order.
+pub const LANGUAGES: [(&str, &str, &str, &str); 26] = [
+    ("en", "English", "en", ""),
+    ("zh-CN", "简体中文", "zh", "CN"),
+    ("zh-TW", "繁體中文", "zh", "TW"),
+    ("ja", "日本語", "ja", ""),
+    ("kor", "한국어", "ko", ""),
+    ("cs", "Čeština", "cs", ""),
+    ("da", "Dansk", "da", ""),
+    ("de", "Deutsch", "de", ""),
+    ("es-419", "Español", "es", ""),
+    ("fr", "Français", "fr", ""),
+    ("it", "Italiano", "it", ""),
+    ("hu", "Magyar", "hu", ""),
+    ("nl", "Nederlands", "nl", ""),
+    ("no", "Norsk", "no", ""),
+    ("pl", "Polski", "pl", ""),
+    ("pt-PT", "Português", "pt", "PT"),
+    ("pt-BR", "Português - Brasil", "pt", "BR"),
+    ("ro", "Română", "ro", ""),
+    ("ru", "Русский", "ru", ""),
+    ("fi", "Suomi", "fi", ""),
+    ("sv", "Svenska", "sv", ""),
+    ("tr", "Türkçe", "tr", ""),
+    ("uk", "Українська", "uk", ""),
+    ("he", "עברית", "he", ""),
+    ("ar", "العربية", "ar", ""),
+    ("bg", "Български", "bg", ""),
+];
+
+/// A language's name in its own language (`LANGUAGES[id].name`).
+pub fn language_name(id: &str) -> Option<&'static str> {
+    LANGUAGES.iter().find(|l| l.0 == id).map(|l| l.1)
+}
+
+/// The translation file of a language: `base-<code>[-<region>]`, as
+/// `loadTranslationData` imports it. Upstream's Korean and Czech ids name
+/// files that don't exist (`base-ko`, `base-cs`; the files are `base-kor`
+/// and `base-cz`), so the game fails to load in them; these read the files
+/// that do.
+pub fn language_file(id: &str) -> Option<String> {
+    let (_, _, code, region) = LANGUAGES.iter().find(|l| l.0 == id)?;
+    Some(match (*code, *region) {
+        ("ko", _) => "kor".to_string(),
+        ("cs", _) => "cz".to_string(),
+        (code, "") => code.to_string(),
+        (code, region) => format!("{code}-{region}"),
+    })
+}
+
+/// `autoDetectLanguageId` over the system's preferred locales (`de-DE`,
+/// `en_US.UTF-8`, ...), with `mapLanguageCodeToId`'s matches in order:
+/// the code or the locale's base, then the code's base.
+pub fn detect_language(locales: &[String]) -> &'static str {
+    for locale in locales {
+        let key = locale
+            .split(['.', '@'])
+            .next()
+            .unwrap_or("")
+            .replace('_', "-")
+            .to_lowercase();
+        let short = key.split('-').next().unwrap_or("");
+        if key.is_empty() {
+            continue;
+        }
+        let codes = || LANGUAGES.iter().map(|l| (l.0, l.2.to_lowercase()));
+        if let Some((id, _)) = codes().find(|(_, c)| *c == key || c == short) {
+            return id;
+        }
+        let bases = || codes().map(|(id, c)| (id, c.split('-').next().unwrap_or("").to_string()));
+        if let Some((id, _)) = bases().find(|(_, c)| *c == key || c == short) {
+            return id;
+        }
+    }
+    "en"
+}
+
 static CURRENT: RwLock<Option<Arc<Translations>>> = RwLock::new(None);
 
 /// Reads `base-<file>.yaml` from upstream's translations (built in, or
@@ -62,6 +139,12 @@ pub fn set_language(file: &str) -> Result<(), String> {
     };
     *CURRENT.write().unwrap() = Some(Arc::new(Translations::new(en, lang)));
     Ok(())
+}
+
+/// `updateApplicationLanguage(id)` for a `LANGUAGES` id (English for an
+/// unknown one).
+pub fn set_language_id(id: &str) -> Result<(), String> {
+    set_language(&language_file(id).unwrap_or_else(|| "en".to_string()))
 }
 
 /// Switches to strings made elsewhere (a test's pseudo-language).
@@ -125,6 +208,34 @@ pub fn t(path: &str) -> String {
     current()
         .get(path)
         .map_or_else(|| path.to_string(), str::to_string)
+}
+
+#[cfg(test)]
+mod language_tests {
+    use super::*;
+
+    #[test]
+    fn every_language_has_its_file() {
+        for (id, ..) in LANGUAGES {
+            let file = language_file(id).unwrap();
+            load_file(&file).unwrap_or_else(|e| panic!("{id}: {e}"));
+        }
+    }
+
+    #[test]
+    fn detection_matches_upstreams() {
+        let d = |l: &[&str]| detect_language(&l.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert_eq!(d(&["de-DE"]), "de");
+        assert_eq!(d(&["de_AT.UTF-8"]), "de");
+        // The first language whose code is `zh` (`zh-CN`): upstream
+        // compares codes, not regions.
+        assert_eq!(d(&["zh-TW"]), "zh-CN");
+        assert_eq!(d(&["pt-BR"]), "pt-PT");
+        assert_eq!(d(&["ko-KR"]), "kor");
+        assert_eq!(d(&["xx", "fr-CA"]), "fr");
+        assert_eq!(d(&["C", "POSIX"]), "en");
+        assert_eq!(d(&[]), "en");
+    }
 }
 
 // ---------------------------------------------------------------------------

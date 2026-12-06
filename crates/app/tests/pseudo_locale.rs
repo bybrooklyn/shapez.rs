@@ -36,18 +36,14 @@ fn key(shell: &mut Shell, k: Key) {
 }
 
 /// Text upstream writes in English whatever the language (its markup).
-const UPSTREAM_ENGLISH: [&str; 3] = [
-    "PRIVACY POLICY",
-    "No mods are currently installed.",
-    // Language names are each in their own language.
-    "English",
-];
+const UPSTREAM_ENGLISH: [&str; 2] = ["PRIVACY POLICY", "No mods are currently installed."];
 
 /// Whether `s` has no English word that should have been translated:
 /// single letters and `F1`-style keys, Roman numbers and the build's
 /// commit hash are not words.
 fn allowed(s: &str) -> bool {
-    if UPSTREAM_ENGLISH.contains(&s) {
+    // Language names are each in their own language.
+    if UPSTREAM_ENGLISH.contains(&s) || translations::LANGUAGES.iter().any(|l| l.1 == s) {
         return true;
     }
     s.split(|c: char| !c.is_ascii_alphanumeric())
@@ -67,6 +63,10 @@ fn every_screen_draws_translated_text() {
     translations::set_translations(translations::pseudo_english().unwrap());
     let dir = std::env::temp_dir().join(format!("shapez-pseudo-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
+    // The language preload leaves stored (auto-detect resolved).
+    let mut settings = shapez_save::AppSettings::default();
+    assert!(settings.set("language", shapez_save::SettingValue::Enum("en".into())));
+    settings.save(&dir).unwrap();
     let assets = Assets::load_default().unwrap();
     let mut shell = Shell::menu(PathBuf::from(&dir), assets, [1280.0, 720.0], 1.0, 7).unwrap();
     log_text();

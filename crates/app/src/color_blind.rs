@@ -12,18 +12,9 @@ use shapez_sim::{Color, Item, World};
 use crate::hud::{S, Ui, text_line};
 use crate::mass_select::stroke_rect;
 
-/// `T.ingame.colors`.
-pub fn color_name(color: Color) -> &'static str {
-    match color {
-        Color::Red => "Red",
-        Color::Green => "Green",
-        Color::Blue => "Blue",
-        Color::Yellow => "Yellow",
-        Color::Purple => "Magenta",
-        Color::Cyan => "Cyan",
-        Color::White => "White",
-        Color::Uncolored => "Gray",
-    }
+/// `T.ingame.colors[color]`.
+pub fn color_name(color: Color) -> String {
+    shapez_render::translations::t(&format!("ingame.colors.{}", color.name()))
 }
 
 /// `computeColorBelowTile`: a building's ejected color, or the color

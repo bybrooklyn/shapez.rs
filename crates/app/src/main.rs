@@ -169,6 +169,8 @@ impl App {
         } else {
             Shell::menu(dir, assets, viewport, dpr, seed)?
         };
+        let mut shell = shell;
+        shell.init_language();
         Ok(Running {
             window,
             surface,

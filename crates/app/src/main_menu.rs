@@ -10,6 +10,7 @@ use shapez_render::canvas::Canvas;
 use shapez_render::draw::{Rect, Rgba};
 use shapez_render::image::Image;
 use shapez_render::text::Align;
+use shapez_render::translations;
 use shapez_save::file::SavegameMetadata;
 use shapez_save::store::SaveStore;
 
@@ -188,6 +189,9 @@ pub enum MenuAction {
     OpenUrl(&'static str),
     /// `onModsClicked`: the mods state, which goes back to the menu.
     Mods,
+    /// A language picked in the language chooser: stored, then the app
+    /// restarts in it.
+    Language(String),
 }
 
 /// Something on the menu that can be hovered or clicked.
@@ -274,6 +278,8 @@ pub struct MainMenu {
     pub mouse: Option<[f32; 2]>,
     /// The dark theme (`html[data-theme=dark]`).
     pub dark: bool,
+    /// The language setting, for the language button's flag and chooser.
+    pub language: String,
 }
 
 impl MainMenu {
@@ -296,6 +302,7 @@ impl MainMenu {
             pending_delete: None,
             mouse: None,
             dark: false,
+            language: "en".to_string(),
         }
     }
 
@@ -654,7 +661,7 @@ impl MainMenu {
     pub fn mouse_up(&mut self, canvas: &Canvas, pos: [f32; 2], now: f64) -> Option<MenuAction> {
         if self.dialogs.is_open() {
             let answer = self.dialogs.mouse_up(canvas, pos, now)?;
-            return self.on_answer(answer.purpose, answer.button, now);
+            return self.on_answer(answer.purpose, answer.button, answer.option, now);
         }
         let pressed = self.pressed.take()??;
         if self.target_at(canvas, pos) != Some(pressed) {
@@ -678,7 +685,7 @@ impl MainMenu {
     pub fn key_down(&mut self, key: Key, now: f64) -> Option<MenuAction> {
         if self.dialogs.is_open() {
             let answer = self.dialogs.key_down(key)?;
-            return self.on_answer(answer.purpose, answer.button, now);
+            return self.on_answer(answer.purpose, answer.button, answer.option, now);
         }
         // `onBackButton`: Escape leaves the app.
         (key == Key::Escape).then_some(MenuAction::Exit)
@@ -736,20 +743,41 @@ impl MainMenu {
             }
             Target::HelpTranslate => Some(MenuAction::OpenUrl(URL_TRANSLATE)),
             Target::Tobspr => Some(MenuAction::OpenUrl(URL_TOBSPR)),
-            // Not ported yet (see docs/PARITY.md): the language chooser,
-            // importing, downloading and renaming savegames and the
-            // changelog.
+            Target::Language => {
+                // `onLanguageChooseClicked`.
+                let ids: Vec<&str> = translations::LANGUAGES.iter().map(|l| l.0).collect();
+                self.dialogs.show_option_chooser(
+                    Purpose::SettingOption,
+                    &shapez_render::strings::settings::label("language").0,
+                    translations::LANGUAGES
+                        .iter()
+                        .map(|l| l.1.to_string())
+                        .collect(),
+                    ids.iter().position(|id| *id == self.language),
+                    now,
+                );
+                None
+            }
+            // Not ported yet (see docs/PARITY.md): importing, downloading
+            // and renaming savegames and the changelog.
             Target::Mods => Some(MenuAction::Mods),
-            Target::Language
-            | Target::Import
-            | Target::Rename(_)
-            | Target::Download(_)
-            | Target::Changelog => None,
+            Target::Import | Target::Rename(_) | Target::Download(_) | Target::Changelog => None,
         }
     }
 
     /// A dialog's button was pressed.
-    fn on_answer(&mut self, purpose: Purpose, button: &str, now: f64) -> Option<MenuAction> {
+    fn on_answer(
+        &mut self,
+        purpose: Purpose,
+        button: &str,
+        option: Option<usize>,
+        now: f64,
+    ) -> Option<MenuAction> {
+        if purpose == Purpose::SettingOption {
+            // `updateLanguage` and the restart.
+            let id = translations::LANGUAGES.get(option?)?.0;
+            return (id != self.language).then(|| MenuAction::Language(id.to_string()));
+        }
         if purpose == Purpose::DeleteSavegame {
             let id = self.pending_delete.take()?;
             if button == "delete" {
@@ -881,10 +909,11 @@ impl MainMenu {
             let a = 0.8 + 0.2 * hover(t);
             circle_shadow(canvas, &ui, c, a);
             circle(canvas, c, Rgba::hex(0x222428).with_alpha(a));
-            if let Some(flag) = canvas
-                .assets
-                .svg("res/ui/languages/en.svg", px(c.w), px(c.h))
-            {
+            if let Some(flag) = canvas.assets.svg(
+                &format!("res/ui/languages/{}.svg", self.language),
+                px(c.w),
+                px(c.h),
+            ) {
                 canvas.sprite(S, &flag, c, Rgba::WHITE.with_alpha(a));
             }
         }

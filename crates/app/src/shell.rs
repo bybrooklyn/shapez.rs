@@ -9,8 +9,9 @@ use shapez_render::assets::Assets;
 use shapez_render::camera::Camera;
 use shapez_render::canvas::Canvas;
 use shapez_render::draw::{DrawList, Rect, Rgba};
-use shapez_save::AppSettings;
+use shapez_render::translations;
 use shapez_save::store::SaveStore;
+use shapez_save::{AppSettings, SettingValue};
 
 use crate::game::{Game, Savegame, StateRequest, TICK_RATE};
 use crate::hud::{S, set_ui_scale};
@@ -59,6 +60,9 @@ enum Change {
     Open(Page),
     /// A textual state's back button.
     TextualBack,
+    /// `performRestart`: the app starts over (on the main menu) in the
+    /// language the settings now hold.
+    Restart,
 }
 
 /// Where a textual state goes back to.
@@ -119,6 +123,7 @@ impl Shell {
         let mut shell = Shell::bare(dir, Some(assets), viewport, dpr, seed);
         let mut menu = MainMenu::new(store, 0.0);
         menu.set_dark(shell.settings.enum_id("theme") == "dark");
+        menu.language = shell.settings.enum_id("language").to_string();
         shell.screen = Screen::Menu(Box::new(menu));
         Ok(shell)
     }
@@ -199,6 +204,15 @@ impl Shell {
             }
             Some(MenuAction::Settings) => self.leave(Change::Settings),
             Some(MenuAction::Mods) => self.leave(Change::Open(Page::Mods)),
+            Some(MenuAction::Language(id)) => {
+                // `updateLanguage`, then `performRestart`.
+                if self.settings.set("language", SettingValue::Enum(id)) {
+                    if let Err(e) = self.settings.save(&self.dir) {
+                        eprintln!("shapez: saving the settings failed: {e}");
+                    }
+                    self.leave(Change::Restart);
+                }
+            }
             None => {}
         }
     }
@@ -210,6 +224,12 @@ impl Shell {
                 self.requests.push(ShellRequest::OpenUrl(url.to_string()))
             }
             Some(SettingsAction::Open(page)) => self.leave(Change::Open(page)),
+            Some(SettingsAction::Restart) => {
+                if let Screen::Settings(s) = &self.screen {
+                    self.settings = s.settings.clone();
+                }
+                self.leave(Change::Restart);
+            }
             Some(SettingsAction::Changed(id)) => {
                 if let Screen::Settings(s) = &self.screen {
                     self.settings = s.settings.clone();
@@ -373,15 +393,62 @@ impl Shell {
                 };
                 Screen::Menu(Box::new(self.new_menu(store)))
             }
+            (Screen::Menu(menu), Change::Restart) => {
+                self.apply_language();
+                Screen::Menu(Box::new(self.new_menu(menu.store)))
+            }
+            (Screen::Settings(_), Change::Restart) => {
+                // The game was saved on the way to the settings; a restart
+                // starts on the menu.
+                let store = match self.return_to.take() {
+                    Some(ReturnTo::Game(store, _) | ReturnTo::Menu(store)) => Ok(store),
+                    None => SaveStore::open(self.dir.clone()).map_err(|e| e.to_string()),
+                };
+                self.apply_language();
+                match store {
+                    Ok(store) => Screen::Menu(Box::new(self.new_menu(store))),
+                    Err(e) => {
+                        eprintln!("shapez: can't open the savegames: {e}");
+                        self.requests.push(ShellRequest::Exit);
+                        Screen::Empty
+                    }
+                }
+            }
             (screen, _) => screen,
         };
         self.entered_at = self.realtime;
+    }
+
+    /// The preload state's "Initializing language": a stored
+    /// `auto-detect` becomes the system's language (`autoDetectLanguageId`,
+    /// saved), then the strings switch to it (`updateApplicationLanguage`).
+    pub fn init_language(&mut self) {
+        if self.settings.enum_id("language") == "auto-detect" {
+            let locales: Vec<String> = sys_locale::get_locales().collect();
+            let id = translations::detect_language(&locales);
+            if self
+                .settings
+                .set("language", SettingValue::Enum(id.to_string()))
+                && let Err(e) = self.settings.save(&self.dir)
+            {
+                eprintln!("shapez: saving the settings failed: {e}");
+            }
+        }
+        self.apply_language();
+    }
+
+    /// Switches the strings to the stored language.
+    fn apply_language(&mut self) {
+        if let Err(e) = translations::set_language_id(self.settings.enum_id("language")) {
+            eprintln!("shapez: can't load the language: {e}");
+        }
     }
 
     /// The main menu over `store`, with the pointer where it is.
     fn new_menu(&mut self, store: SaveStore) -> MainMenu {
         let mut menu = MainMenu::new(store, self.realtime);
         menu.set_dark(self.settings.enum_id("theme") == "dark");
+        menu.language = self.settings.enum_id("language").to_string();
         if let Some(m) = self.mouse {
             let canvas = Canvas::new(
                 &mut self.scratch,
@@ -806,6 +873,24 @@ impl Shell {
 
     /// The box of the settings screen's open option chooser's option
     /// `index`.
+    /// The box of the open dialog's button `index` (or, with `option`, its
+    /// option `index`) on the menu, the settings or a textual state.
+    pub fn dialog_rect(&mut self, index: usize, option: bool) -> Option<Rect> {
+        let dialogs = match &self.screen {
+            Screen::Menu(m) => &m.dialogs,
+            Screen::Settings(s) => &s.dialogs,
+            Screen::Textual(t) => &t.dialogs,
+            _ => return None,
+        };
+        let assets = self.assets.as_mut()?;
+        let canvas = Canvas::new(&mut self.scratch, assets, self.camera, self.dpr);
+        if option {
+            dialogs.option_rect(&canvas, index)
+        } else {
+            dialogs.button_rect(&canvas, index)
+        }
+    }
+
     pub fn settings_option(&mut self, index: usize) -> Option<Rect> {
         let Screen::Settings(st) = &self.screen else {
             return None;

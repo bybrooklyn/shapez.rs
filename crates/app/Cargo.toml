@@ -26,3 +26,5 @@ indexmap = "2"
 arboard = { version = "3", default-features = false }
 # `howler.js`: the sound effects and the music.
 rodio = { version = "0.21", default-features = false, features = ["playback", "wav", "mp3"] }
+# `navigator.languages`: the system's preferred languages.
+sys-locale = "0.3"
