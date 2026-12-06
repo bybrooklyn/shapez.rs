@@ -1202,3 +1202,101 @@ fn levels_three_and_five_introduce_upgrades_and_keybindings() {
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&dir2);
 }
+
+/// `HUDInteractiveTutorial.draw`: with the miner in hand on level 1 the
+/// map rings a free circle patch; once a miner stands there, the belt in
+/// hand draws the way to the hub and "hold and drag". With hints off,
+/// neither shows.
+#[test]
+fn tutorial_hints_draw_on_the_map_while_their_building_is_in_hand() {
+    use shapez_app::tutorial_overlay::extractor_tile;
+    use shapez_render::canvas::{log_text, take_text_log};
+
+    let dir = temp_dir("tutorial-overlay");
+    let mut game = new_game(&dir);
+    assert_eq!(
+        shapez_sim::tutorial::current_hint(&game.world),
+        Some("1_1_extractor")
+    );
+    let patch = extractor_tile(&game.world).expect("a free circle patch by the hub");
+    // What taking the miner adds to the frame, with hints on and off.
+    let added = |game: &mut Game, hints: bool| {
+        game.hud.offer_hints = hints;
+        game.placer.set_current(None, &game.world);
+        let bare = game.draw().len();
+        game.placer
+            .set_current(Some(MetaBuilding::Miner), &game.world);
+        game.draw().len() - bare
+    };
+    let ring = added(&mut game, true) - added(&mut game, false);
+    assert!(ring >= 2, "the ring: a fill and a stroke ({ring})");
+    game.hud.offer_hints = true;
+
+    game.world
+        .place_building_like_player(MetaBuilding::Miner, patch, Rotation::R0, Variant::Default)
+        .expect("miner");
+    assert_eq!(
+        shapez_sim::tutorial::current_hint(&game.world),
+        Some("1_2_conveyor")
+    );
+    game.placer
+        .set_current(Some(MetaBuilding::Belt), &game.world);
+    let drag = t("ingame.interactiveTutorial.hints.1_2_hold_and_drag");
+    log_text();
+    game.draw();
+    assert!(take_text_log().contains(&drag));
+    game.hud.offer_hints = false;
+    game.draw();
+    assert!(!take_text_log().contains(&drag));
+}
+
+/// `HUDMinerHighlight`: hovering a chainable miner on a resource shows how
+/// many miners its chain has and what they make together.
+#[test]
+fn hovering_a_miner_chain_shows_its_output() {
+    use shapez_render::canvas::{log_text, take_text_log};
+
+    let dir = temp_dir("miner-highlight");
+    let mut game = new_game(&dir);
+    let on_resource = |w: &World, x: i32, y: i32| {
+        w.map
+            .chunk_at_tile(x, y)
+            .and_then(|c| c.lower_layer_at(x, y))
+            .is_some()
+            && w.map.layer_content_xy(x, y, Layer::Regular).is_none()
+    };
+    // Three resource tiles in a row near the hub, on screen.
+    let visible = |x: i32, y: i32| {
+        let (sx, sy) = game
+            .camera
+            .world_to_screen(x as f32 * 32.0 + 16.0, y as f32 * 32.0 + 16.0);
+        sx > 0.0 && sy > 0.0 && sx < VIEW[0] && sy < VIEW[1] - 100.0
+    };
+    let (x, y) = (-12..12)
+        .flat_map(|y| (-14..10).map(move |x| (x, y)))
+        .find(|&(x, y)| (0..3).all(|i| on_resource(&game.world, x + i, y) && visible(x + i, y)))
+        .expect("a resource row by the hub");
+    for i in 0..3 {
+        // Facing right: each miner feeds the next.
+        game.world
+            .place_building_like_player(
+                MetaBuilding::Miner,
+                TileVec::new(x + i, y),
+                Rotation::R90,
+                Variant::Chainable,
+            )
+            .expect("chainable miner");
+    }
+    let pos = tile_pos(&game, x + 1, y);
+    game.mouse_move(pos);
+    log_text();
+    game.draw();
+    let drawn = take_text_log();
+    let three = t("ingame.connectedMiners.n_miners").replace("<amount>", "3");
+    assert!(drawn.contains(&three), "{drawn:?}");
+
+    // A lone miner on the plain ground shows nothing.
+    game.mouse_move(tile_pos(&game, 0, 0));
+    game.draw();
+    assert!(!take_text_log().contains(&three));
+}

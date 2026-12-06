@@ -171,6 +171,18 @@ impl DrawList {
         self.instances.is_empty()
     }
 
+    /// Turns everything drawn since `start` by `angle` radians about
+    /// `pivot` (a canvas `rotate()` around a block of drawing).
+    pub fn rotate_from(&mut self, start: usize, pivot: (f32, f32), angle: f32) {
+        let (s, c) = angle.sin_cos();
+        for inst in &mut self.instances[start..] {
+            let (dx, dy) = (inst.center[0] - pivot.0, inst.center[1] - pivot.1);
+            inst.center = [pivot.0 + dx * c - dy * s, pivot.1 + dx * s + dy * c];
+            let [rc, rs] = inst.rotation;
+            inst.rotation = [rc * c - rs * s, rs * c + rc * s];
+        }
+    }
+
     /// A sprite filling `rect`, rotated by `angle` radians about
     /// `(pivot_x, pivot_y)`.
     #[allow(clippy::too_many_arguments)]

@@ -1010,7 +1010,7 @@ fn slot_arrow(
 }
 
 /// A filled circle (`beginCircle` + `fill`) in world space.
-fn circle(canvas: &mut Canvas, x: f32, y: f32, r: f32, color: Rgba) {
+pub(crate) fn circle(canvas: &mut Canvas, x: f32, y: f32, r: f32, color: Rgba) {
     canvas.named(
         Space::World,
         "ui/dot",
@@ -1020,7 +1020,7 @@ fn circle(canvas: &mut Canvas, x: f32, y: f32, r: f32, color: Rgba) {
 }
 
 /// A line of `width` from `a` to `b` with butt ends, in world space.
-fn line(canvas: &mut Canvas, a: (f32, f32), b: (f32, f32), width: f32, color: Rgba) {
+pub(crate) fn line(canvas: &mut Canvas, a: (f32, f32), b: (f32, f32), width: f32, color: Rgba) {
     let (dx, dy) = (b.0 - a.0, b.1 - a.1);
     let len = dx.hypot(dy);
     if len <= 0.0 {
@@ -1038,7 +1038,7 @@ fn line(canvas: &mut Canvas, a: (f32, f32), b: (f32, f32), width: f32, color: Rg
 /// meet at right angles here (direction lock lines), so each segment but
 /// the last runs half a line width past its end to fill the corner, and
 /// the next starts there, so translucent strokes don't overlap.
-fn stroke_polyline(canvas: &mut Canvas, points: &[(f32, f32)], width: f32, color: Rgba) {
+pub(crate) fn stroke_polyline(canvas: &mut Canvas, points: &[(f32, f32)], width: f32, color: Rgba) {
     let segments: Vec<((f32, f32), (f32, f32))> = points
         .windows(2)
         .map(|w| (w[0], w[1]))
@@ -1066,7 +1066,13 @@ fn stroke_polyline(canvas: &mut Canvas, points: &[(f32, f32)], width: f32, color
 
 /// `roundRect(...)` + `stroke()`: the outline of a rounded rectangle, with
 /// each corner arc drawn as short segments.
-fn stroke_rounded_rect(canvas: &mut Canvas, rect: Rect, radius: f32, width: f32, color: Rgba) {
+pub(crate) fn stroke_rounded_rect(
+    canvas: &mut Canvas,
+    rect: Rect,
+    radius: f32,
+    width: f32,
+    color: Rgba,
+) {
     let r = radius.min(rect.w / 2.0).min(rect.h / 2.0).max(0.0);
     let (x0, y0, x1, y1) = (rect.x, rect.y, rect.x + rect.w, rect.y + rect.h);
     let mut points = Vec::new();

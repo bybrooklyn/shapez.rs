@@ -35,6 +35,7 @@ use crate::shape_tooltip;
 use crate::statistics::Statistics;
 use crate::waypoints;
 use crate::wire_info;
+use crate::{miner_highlight, tutorial_overlay};
 use shapez_render::translations::t;
 
 /// The simulation's tick rate (`globalConfig.defaultUpdateRate` at 60 Hz).
@@ -1266,6 +1267,15 @@ impl Game {
         if let Some((tile, _)) = color_below {
             color_blind::draw_tile(&mut canvas, tile, self.hud.dark);
         }
+        // `minerHighlight`, between the color helper and the tooltip.
+        miner_highlight::draw(
+            &mut canvas,
+            &self.world,
+            &self.camera,
+            self.mouse,
+            overview,
+            hud::effective_ui_scale(self.camera.viewport),
+        );
         // `shapeTooltip`: not while placing or selecting.
         let tooltip = (self.prefs.shape_tooltip_always_on
             || self.pressed.contains(&bindings::show_shape_tooltip()))
@@ -1281,6 +1291,16 @@ impl Game {
         {
             shape_tooltip::draw(&mut canvas, &self.world, &self.camera, id);
         }
+        // `interactiveTutorial` (only with hints on) draws last on the map.
+        tutorial_overlay::draw(
+            &mut canvas,
+            &self.world,
+            shapez_sim::tutorial::current_hint(&self.world).filter(|_| self.hud.offer_hints),
+            self.placer.current(),
+            self.world.time.now(),
+            self.realtime,
+            self.hud.dark,
+        );
         // `hud.drawOverlays`: screen space, under the HUD's DOM parts, in
         // the parts' order (waypoints before wire info).
         self.markers

@@ -17,7 +17,7 @@ use shapez_app::game::Game;
 use shapez_render::assets::{ATLAS_MIPS, ATLAS_SIZE, Assets};
 use shapez_render::gpu::{Gpu, SpriteRenderer, render_offscreen};
 use shapez_sim::building::{MetaBuilding, Variant};
-use shapez_sim::{Direction, MapResource, TileVec, World};
+use shapez_sim::{Direction, Layer, MapResource, Rotation, TileVec, World};
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -56,6 +56,36 @@ fn save(scene: &str, dir: PathBuf) {
         // Everything unlocked and a few wire circuits: a red constant
         // signal into a display, a lever into another, and a NOT gate.
         "wires" => build_wires(&mut game.world),
+        // Three chainable miners in a row on a patch by the hub, feeding
+        // right; prints the middle one's screen center (for MOUSE_X/Y).
+        "miners" => {
+            let world = &mut game.world;
+            let free = |w: &World, x: i32, y: i32| {
+                w.map
+                    .chunk_at_tile(x, y)
+                    .and_then(|c| c.lower_layer_at(x, y))
+                    .is_some()
+                    && w.map.layer_content_xy(x, y, Layer::Regular).is_none()
+            };
+            let (x, y) = (-6..6)
+                .flat_map(|y| (-12..10).map(move |x| (x, y)))
+                .find(|&(x, y)| (0..3).all(|i| free(world, x + i, y)))
+                .expect("a resource row by the hub");
+            for i in 0..3 {
+                world
+                    .place_building_like_player(
+                        MetaBuilding::Miner,
+                        TileVec::new(x + i, y),
+                        Rotation::R90,
+                        Variant::Chainable,
+                    )
+                    .expect("miner");
+            }
+            let (sx, sy) = game
+                .camera
+                .world_to_screen((x + 1) as f32 * 32.0 + 16.0, y as f32 * 32.0 + 16.0);
+            eprintln!("middle miner at {sx} {sy} (tile {}, {y})", x + 1);
+        }
         other => panic!("unknown scene {other}"),
     }
     game.save().expect("save");

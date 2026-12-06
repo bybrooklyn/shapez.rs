@@ -128,6 +128,38 @@ impl World {
         ChainedMiner::NoChain
     }
 
+    /// `findChainedMiner(entity)` for the HUD (`HUDMinerHighlight`): the
+    /// chainable miner this one feeds, if any. It reads the lower layer
+    /// without creating chunks (the HUD draws only what is on screen,
+    /// whose chunks exist).
+    pub fn chained_miner_of(&self, id: EntityId) -> Option<EntityId> {
+        let entity = self.entities.get(id)?;
+        let static_comp = entity.static_map;
+        let slot = entity.item_ejector.as_ref()?.slots.first()?;
+        let lower = |x: i32, y: i32| {
+            self.map
+                .chunk_at_tile(x, y)
+                .and_then(|c| c.lower_layer_at(x, y))
+                .is_some()
+        };
+        if !lower(static_comp.origin.x, static_comp.origin.y) {
+            return None;
+        }
+        let ejecting_pos = static_comp.local_tile_to_world(slot.pos);
+        let ejecting_direction = static_comp.local_direction_to_world(slot.direction);
+        let target = ejecting_pos + ejecting_direction.to_vector();
+        let tid = self
+            .map
+            .layer_content_xy(target.x, target.y, Layer::Regular)?;
+        let chainable = self
+            .entities
+            .get(tid)?
+            .miner
+            .as_ref()
+            .is_some_and(|m| m.chainable);
+        (chainable && lower(target.x, target.y)).then_some(tid)
+    }
+
     /// `tryPerformMinerEject(entity, item)`.
     fn miner_try_perform_eject(&mut self, id: EntityId, item: Item) -> bool {
         let (chainable, target) = {

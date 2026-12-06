@@ -259,7 +259,7 @@ continue. What upstream has that this build lacks is listed in `PARITY.md`.
 
 1. **Missing HUD parts** — markers done (docs/PARITY.md, HUD: waypoints);
    F2/F3/F4 (hide the HUD, export the base, debug info) done, and every
-   modifier and rotate key follows its binding; the shape viewer and the level 3/5 introductions done;
+   modifier and rotate key follows its binding; the shape viewer, the level 3/5 introductions, the miner highlight and the tutorial's map overlays done;
    the tutorial's canvas overlays. Every setting is now applied (docs/PARITY.md). Each gets a
    parity scene as it lands.
 2. **Sound and music** — done: upstream's effects and themes, played where upstream plays them (docs/PARITY.md, Audio).
