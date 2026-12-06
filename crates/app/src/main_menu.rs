@@ -752,6 +752,7 @@ impl MainMenu {
     /// `requestImportSavegame`'s end: the picked file (`None` when the
     /// dialog was cancelled, an error when it couldn't be read) imported.
     pub fn import(&mut self, file: Option<Result<Vec<u8>, String>>, now: f64) {
+        self.dialogs.close_loading();
         let result = match file {
             None => return,
             Some(Ok(bytes)) => self.store.import(&bytes).map_err(|e| e.to_string()),
@@ -843,7 +844,12 @@ impl MainMenu {
                 None
             }
             Target::Mods => Some(MenuAction::Mods),
-            Target::Import => Some(MenuAction::Import),
+            Target::Import => {
+                // `requestImportSavegame`: a loading dialog while the
+                // picker is open.
+                self.dialogs.show_loading("", now);
+                Some(MenuAction::Import)
+            }
             Target::Changelog => Some(MenuAction::Changelog),
             Target::Rename(i) => {
                 // `requestRenameSavegame`.
@@ -863,6 +869,7 @@ impl MainMenu {
                     &t::rename_desc(),
                     form,
                     &["cancel:bad:escape", "ok:good:enter"],
+                    true,
                     now,
                 );
                 None

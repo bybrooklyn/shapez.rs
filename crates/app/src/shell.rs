@@ -1254,6 +1254,20 @@ mod tests {
         shell.requests.clear();
         click(&mut shell, "import");
         assert_eq!(shell.requests, vec![ShellRequest::OpenSavegameFile]);
+        // A loading dialog stands behind the picker; Escape can't close it.
+        let loading = |shell: &mut Shell| {
+            menu(shell)
+                .dialogs
+                .stack
+                .iter()
+                .any(|d| d.kind == crate::dialogs::Kind::Loading)
+        };
+        assert!(loading(&mut shell));
+        shell.key_down(Key::Escape);
+        shell.key_up(Key::Escape);
+        assert!(loading(&mut shell));
+        shell.requests.clear();
+        run(&mut shell, 100.0);
         shell.import_savegame(None);
         assert!(!menu(&mut shell).dialogs.is_open());
         shell.import_savegame(Some(Ok(bytes)));

@@ -11,6 +11,7 @@
 
 use shapez_render::canvas::Canvas;
 use shapez_render::draw::{Rect, Rgba};
+use shapez_render::image::Image;
 use shapez_render::text::Align;
 
 use crate::audio::{self, Sound};
@@ -79,6 +80,9 @@ pub enum Purpose {
 pub enum Kind {
     Info,
     Warning,
+    /// `DialogLoading`: a spinner (and maybe a line of text) that only the
+    /// code closes.
+    Loading,
 }
 
 /// One button of a dialog (`"id:style:flags"`).
@@ -604,6 +608,7 @@ impl Dialogs {
 
     /// `DialogWithForm`: `desc` and a `<br>`, then the form. Enter presses
     /// the confirm button (`ok`).
+    #[allow(clippy::too_many_arguments)]
     pub fn show_form(
         &mut self,
         purpose: Purpose,
@@ -611,17 +616,34 @@ impl Dialogs {
         desc: &str,
         form: Form,
         buttons: &[&'static str],
+        close_button: bool,
         now: f64,
     ) {
         self.show(purpose, Kind::Info, title, desc, buttons, now);
         if let Some(d) = self.stack.last_mut() {
             d.form = Some(form);
+            d.close_button = close_button;
             // `DialogWithForm`: `enterHandler = confirmButtonId` ("ok").
             for b in &mut d.buttons {
                 if b.id == "ok" {
                     b.enter = true;
                 }
             }
+        }
+    }
+
+    /// `showLoadingDialog(text)`: shown until [`Dialogs::close_loading`].
+    /// Escape and clicks do nothing to it.
+    pub fn show_loading(&mut self, text: &str, now: f64) {
+        self.show(Purpose::Info, Kind::Loading, "", text, &[], now);
+    }
+
+    /// The function `showLoadingDialog` returns: closes the newest loading
+    /// dialog.
+    pub fn close_loading(&mut self) {
+        if let Some(i) = self.stack.iter().rposition(|d| d.kind == Kind::Loading) {
+            self.stack.remove(i);
+            self.pressed = None;
         }
     }
 
@@ -804,18 +826,21 @@ impl Dialogs {
     /// is on top); `None` when nothing came of it.
     pub fn key_down(&mut self, key: Key) -> Option<Answer> {
         let dialog = self.stack.last()?;
-        // `backButton` on a dialog with a close button closes it.
-        if key == Key::Escape && dialog.close_button {
-            self.stack.pop();
-            self.pressed = None;
-            return None;
-        }
+        // The `keydown` handlers (Enter and Escape buttons) come first.
         let index = dialog.buttons.iter().position(|b| match key {
             Key::Enter => b.enter,
             Key::Escape => b.escape,
             _ => false,
-        })?;
-        self.answer(index)
+        });
+        if let Some(index) = index {
+            return self.answer(index);
+        }
+        // Then `backButton`, which on a dialog with a close button closes it.
+        if key == Key::Escape && dialog.close_button {
+            self.stack.pop();
+            self.pressed = None;
+        }
+        None
     }
 
     fn layout(canvas: &Canvas, ui: &Ui, dialog: &Dialog) -> Layout {
@@ -1080,6 +1105,11 @@ impl Dialogs {
             );
             if !top {
                 // Hidden under a newer dialog: only its background shows.
+                continue;
+            }
+            if dialog.kind == Kind::Loading {
+                // Not a `.dialogInner`: only the element's own fade.
+                draw_loading(canvas, &ui, &dialog.content, t, 0.5 + 0.5 * k);
                 continue;
             }
             // `.dialogInner` fades in over 0.2 s.
@@ -1517,6 +1547,112 @@ fn draw_rich_lines(
             }
         }
     }
+}
+
+/// One wedge of `res/ui/loading.svg`: a quarter of a circle, the SVG's
+/// `scale(0.8)` about its middle applied, drawn white to be tinted.
+const LOADING_WEDGE: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><path fill="#fff" d="M50 50L50 10A40 40 0 0 1 90 50Z"/></svg>"##;
+
+/// `loading.svg`'s wedges: fill, `rotate` before the turning one, and the
+/// turning one's period in seconds (its `animateTransform` from 0 to 360,
+/// started when the page loaded; restarting it per dialog is close enough).
+const LOADING_PARTS: [(Rgba, f32, f64); 4] = [
+    (
+        Rgba::from_rgba(29, 63, 114, 0.8),
+        0.0,
+        1.315_789_473_684_210_6,
+    ),
+    (
+        Rgba::from_rgba(86, 153, 210, 0.8),
+        90.0,
+        1.754_385_964_912_280_6,
+    ),
+    (
+        Rgba::from_rgba(216, 235, 249, 0.8),
+        180.0,
+        2.631_578_947_368_421_2,
+    ),
+    (
+        Rgba::from_rgba(113, 194, 204, 0.8),
+        270.0,
+        5.263_157_894_736_842_5,
+    ),
+];
+
+/// `.ingameDialog.loadingDialog`: a column in the middle of the screen,
+/// the uppercase text (`margin-bottom: 1rem`, white) over
+/// `.prefab_LoadingTextWithAnim`, whose `::after` is the 3.5rem spinner
+/// and which itself grows to 1.2 and turns 160 degrees and back every
+/// 1.5 s (`ease-in-out` each way).
+fn draw_loading(canvas: &mut Canvas, ui: &Ui, text: &str, t: f32, alpha: f32) {
+    let r = |v: f32| ui.r(v);
+    let size = r(3.5);
+    let text_h = if text.is_empty() {
+        0.0
+    } else {
+        r(2.1) + r(1.0)
+    };
+    let top = (ui.h - text_h - size) / 2.0;
+    if !text.is_empty() {
+        text_line(
+            canvas,
+            &text.to_uppercase(),
+            ui.w / 2.0,
+            top,
+            r(2.1),
+            r(1.6),
+            false,
+            Rgba::WHITE.with_alpha(alpha),
+            Align::Center,
+        );
+    }
+    let rect = Rect::new((ui.w - size) / 2.0, top + text_h, size, size);
+    let px = (size * canvas.dpr).round().max(1.0) as u32;
+    let wedge = canvas.assets.cached(&format!("loading_wedge@{px}"), || {
+        Image::render_svg(LOADING_WEDGE.as_bytes(), "loading wedge", px, px)
+            .expect("the wedge renders")
+    });
+    // `@keyframes { 50% { transform: scale(1.2) rotate(160deg) } }`.
+    let phase = (t % 1.5) / 0.75;
+    let half = if phase <= 1.0 { phase } else { 2.0 - phase };
+    let eased = ease_in_out(half);
+    let scale = 1.0 + 0.2 * eased;
+    let turn = 160f32.to_radians() * eased;
+    let scaled = Rect::new(
+        rect.center().0 - rect.w * scale / 2.0,
+        rect.center().1 - rect.h * scale / 2.0,
+        rect.w * scale,
+        rect.h * scale,
+    );
+    for (color, base, period) in LOADING_PARTS {
+        let spin = (f64::from(t) / period).fract() as f32 * std::f32::consts::TAU;
+        canvas.list.sprite_rotated(
+            S,
+            &wedge,
+            scaled,
+            scaled.center(),
+            base.to_radians() + spin + turn,
+            color.with_alpha(color.0[3] * alpha),
+        );
+    }
+}
+
+/// CSS `ease-in-out`: `cubic-bezier(0.42, 0, 0.58, 1)`.
+fn ease_in_out(x: f32) -> f32 {
+    // Solve the curve's x(u) = x by bisection, then take y(u).
+    let bez = |u: f32, a: f32, b: f32| {
+        3.0 * (1.0 - u) * (1.0 - u) * u * a + 3.0 * (1.0 - u) * u * u * b + u * u * u
+    };
+    let (mut lo, mut hi) = (0.0f32, 1.0f32);
+    for _ in 0..30 {
+        let mid = (lo + hi) / 2.0;
+        if bez(mid, 0.42, 0.58) < x {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    bez((lo + hi) / 2.0, 0.0, 1.0)
 }
 
 #[cfg(test)]

@@ -90,6 +90,9 @@ struct Running {
     /// trackpad's stream of small deltas would otherwise zoom a full step
     /// for each.
     wheel_delta: f64,
+    /// `requestImportSavegame`: the loading dialog is drawn first
+    /// (`waitNextFrame`), then the file picker opens.
+    pick_savegame_after_frame: bool,
 }
 
 struct App {
@@ -191,6 +194,7 @@ impl App {
             last_background: Instant::now(),
             frames: 0,
             wheel_delta: 0.0,
+            pick_savegame_after_frame: false,
         })
     }
 }
@@ -573,6 +577,17 @@ impl ApplicationHandler for App {
             WindowEvent::RedrawRequested if !r.visible => {}
             WindowEvent::RedrawRequested => {
                 r.redraw();
+                if std::mem::take(&mut r.pick_savegame_after_frame) {
+                    // `openExternal("bin")`: its filter, then all files.
+                    let picked = rfd::FileDialog::new()
+                        .set_parent(&r.window)
+                        .add_filter("BIN files", &["bin"])
+                        .add_filter("All files", &["*"])
+                        .pick_file();
+                    let file = picked.map(|path| std::fs::read(path).map_err(|e| e.to_string()));
+                    r.shell.import_savegame(file);
+                    r.last_frame = Instant::now();
+                }
                 if self.options.frames.is_some_and(|n| r.frames >= n) {
                     println!(
                         "ran {} frames, {} sprites in the last one",
@@ -602,14 +617,7 @@ impl ApplicationHandler for App {
                     .window
                     .set_fullscreen(on.then_some(winit::window::Fullscreen::Borderless(None))),
                 ShellRequest::OpenSavegameFile => {
-                    // `openExternal("bin")`: its filter, then all files.
-                    let picked = rfd::FileDialog::new()
-                        .set_parent(&r.window)
-                        .add_filter("BIN files", &["bin"])
-                        .add_filter("All files", &["*"])
-                        .pick_file();
-                    let file = picked.map(|path| std::fs::read(path).map_err(|e| e.to_string()));
-                    r.shell.import_savegame(file);
+                    r.pick_savegame_after_frame = true;
                     r.window.request_redraw();
                 }
                 ShellRequest::SaveFile { filename, bytes } => {

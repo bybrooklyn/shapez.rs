@@ -99,6 +99,8 @@ pub fn open(
         &t("dialogs.editSignal.descItems"),
         form,
         &["cancel:bad:escape", "ok:good:enter"],
+        // `closeButton: false`.
+        false,
         now,
     );
 }

@@ -113,6 +113,7 @@ pub fn request_save_marker(
             &desc,
             form,
             &["delete:bad", "cancel", "ok:good"],
+            true,
             now,
         ),
         None => dialogs.show_form(
@@ -121,6 +122,7 @@ pub fn request_save_marker(
             &desc,
             form,
             &["cancel", "ok:good"],
+            true,
             now,
         ),
     }
