@@ -7,6 +7,7 @@ pub mod draw;
 pub mod format;
 pub mod gpu;
 pub mod image;
+pub mod resources;
 pub mod scene;
 pub mod shapes;
 pub mod strings;

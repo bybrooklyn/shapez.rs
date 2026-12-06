@@ -56,6 +56,14 @@ impl Image {
         Image::decode_png(std::io::BufReader::new(file)).map_err(err)
     }
 
+    /// Decodes PNG file bytes; `name` is for errors.
+    pub fn decode_png_bytes(bytes: &[u8], name: &str) -> Result<Image, ImageError> {
+        Image::decode_png(std::io::Cursor::new(bytes)).map_err(|message| ImageError {
+            path: name.to_string(),
+            message,
+        })
+    }
+
     /// Decodes PNG bytes (any color type and bit depth png supports).
     pub fn decode_png<R: std::io::BufRead + std::io::Seek>(reader: R) -> Result<Image, String> {
         let mut decoder = png::Decoder::new(reader);
@@ -233,15 +241,23 @@ impl Image {
     /// (disposal methods honored), as premultiplied RGBA8. Delays under
     /// 20 ms become 100 ms, as in Chromium.
     pub fn load_gif(path: &Path) -> Result<Vec<GifFrame>, ImageError> {
-        let err = |message: String| ImageError {
+        let bytes = std::fs::read(path).map_err(|e| ImageError {
             path: path.display().to_string(),
+            message: e.to_string(),
+        })?;
+        Image::decode_gif(&bytes, &path.display().to_string())
+    }
+
+    /// [`Image::load_gif`] from the file's bytes; `name` is for errors.
+    pub fn decode_gif(bytes: &[u8], name: &str) -> Result<Vec<GifFrame>, ImageError> {
+        let err = |message: String| ImageError {
+            path: name.to_string(),
             message,
         };
-        let file = std::fs::File::open(path).map_err(|e| err(e.to_string()))?;
         let mut options = gif::DecodeOptions::new();
         options.set_color_output(gif::ColorOutput::RGBA);
         let mut decoder = options
-            .read_info(std::io::BufReader::new(file))
+            .read_info(std::io::Cursor::new(bytes))
             .map_err(|e| err(e.to_string()))?;
         let (w, h) = (decoder.width() as u32, decoder.height() as u32);
         let mut canvas = vec![0u8; (w * h * 4) as usize];

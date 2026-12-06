@@ -54,6 +54,8 @@ git submodule update --init
 
 # Play (opens the newest savegame, or starts a new game; --new for a fresh one)
 cargo run --release -p shapez-app
+# The pictures are built into target/release/shapez, so that one file runs
+# from anywhere; the submodule is only needed to build it.
 
 # Run the test suite (unit + differential parity tests + scripted play)
 cargo test

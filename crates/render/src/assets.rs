@@ -1,9 +1,10 @@
 //! Game graphics: upstream's sprites packed into the atlas, plus shape
 //! items and glyphs added to it as they are first drawn.
 //!
-//! Sprites come straight from the upstream checkout (`res_raw/sprites` and
-//! `res/ui`, GPL-3.0 like this project). They're drawn at 192 pixels per
-//! tile upstream and packed here at half that, with mipmaps.
+//! Sprites come from upstream's `res_raw/sprites` and `res/ui` (GPL-3.0
+//! like this project), built into the binary ([`crate::resources`]).
+//! They're drawn at 192 pixels per tile upstream and packed here at half
+//! that, with mipmaps.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -12,6 +13,7 @@ use shapez_sim::{Color, Shape};
 
 use crate::atlas::{Atlas, Region};
 use crate::image::{GifFrame, Image, ImageError};
+use crate::resources::Resources;
 use crate::shapes::rasterize_shape;
 use crate::text::Font;
 
@@ -106,8 +108,9 @@ pub const UI_ICONS: &[&str] = &[
     "blueprint_marker",
 ];
 
-/// Where upstream's resources are: `$SHAPEZ_UPSTREAM`, else the submodule
-/// next to this crate.
+/// Where upstream's checkout is: `$SHAPEZ_UPSTREAM`, else the submodule
+/// next to this crate. Only tools and tests that read files the game
+/// doesn't build in need it; the game reads [`Resources`].
 pub fn upstream_dir() -> PathBuf {
     if let Some(dir) = std::env::var_os("SHAPEZ_UPSTREAM") {
         return PathBuf::from(dir);
@@ -125,7 +128,7 @@ pub struct Assets {
     /// The animated GIF last asked for, its frames already scaled and
     /// clipped: `(key, frames, frame in the atlas slot, atlas generation)`.
     gif: Option<(String, Vec<GifFrame>, usize, u64)>,
-    upstream: PathBuf,
+    resources: Resources,
 }
 
 /// A glyph in the atlas, metrics in pixels at its raster size.
@@ -137,8 +140,12 @@ pub struct Glyph {
     pub advance: f32,
 }
 
-fn load(path: PathBuf, scale_to: Option<(u32, u32)>) -> Result<Image, ImageError> {
-    let image = Image::load_png(&path)?;
+fn load(res: &Resources, rel: &str, scale_to: Option<(u32, u32)>) -> Result<Image, ImageError> {
+    let bytes = res.read(rel).ok_or_else(|| ImageError {
+        path: rel.to_string(),
+        message: "not found".into(),
+    })?;
+    let image = Image::decode_png_bytes(&bytes, rel)?;
     Ok(match scale_to {
         Some((w, h)) if (w, h) != (image.width, image.height) => image.resized(w, h),
         _ => image,
@@ -146,10 +153,15 @@ fn load(path: PathBuf, scale_to: Option<(u32, u32)>) -> Result<Image, ImageError
 }
 
 impl Assets {
-    /// Loads every sprite from upstream's resources at `upstream`.
+    /// Loads every sprite from a shapez CE checkout at `upstream`.
     pub fn load(upstream: &Path) -> Result<Assets, ImageError> {
+        Assets::load_from(Resources::Dir(upstream.to_path_buf()))
+    }
+
+    /// Loads every sprite from `res`.
+    pub fn load_from(res: Resources) -> Result<Assets, ImageError> {
         let mut atlas = Atlas::new(ATLAS_SIZE, ATLAS_MIPS);
-        let sprites = upstream.join("res_raw/sprites");
+        let sprite = |rel: String, scale_to| load(&res, &format!("res_raw/sprites/{rel}"), scale_to);
         let white = atlas
             .insert("white", &Image::filled(8, 8, [255; 4]))
             .expect("atlas room");
@@ -161,7 +173,7 @@ impl Assets {
         // Largest first packs best.
         let mut images = Vec::new();
         for name in BUILDING_SPRITES {
-            let image = Image::load_png(&sprites.join(format!("buildings/{name}.png")))?;
+            let image = sprite(format!("buildings/{name}.png"), None)?;
             // 192 px per tile upstream.
             let w = image.width * SPRITE_TILE_PX / 192;
             let h = image.height * SPRITE_TILE_PX / 192;
@@ -169,39 +181,41 @@ impl Assets {
         }
         // Placement previews (`sprites/blueprints/*.png`), same names.
         for name in BUILDING_SPRITES.iter().filter(|n| **n != "hub") {
-            let image = Image::load_png(&sprites.join(format!("blueprints/{name}.png")))?;
+            let image = sprite(format!("blueprints/{name}.png"), None)?;
             let w = image.width * SPRITE_TILE_PX / 192;
             let h = image.height * SPRITE_TILE_PX / 192;
             images.push((format!("blueprints/{name}"), image.resized(w, h)));
         }
         for dir in ["forward", "left", "right"] {
             for i in 0..BELT_ANIM_COUNT {
-                let path = sprites.join(format!("belt/built/{dir}_{i}.png"));
                 images.push((
                     format!("belt/{dir}_{i}"),
-                    load(path, Some((SPRITE_TILE_PX, SPRITE_TILE_PX)))?,
+                    sprite(
+                        format!("belt/built/{dir}_{i}.png"),
+                        Some((SPRITE_TILE_PX, SPRITE_TILE_PX)),
+                    )?,
                 ));
             }
         }
         for color in Color::ALL {
-            let path = sprites.join(format!("colors/{}.png", color.name()));
-            images.push((format!("colors/{}", color.name()), load(path, None)?));
+            let image = sprite(format!("colors/{}.png", color.name()), None)?;
+            images.push((format!("colors/{}", color.name()), image));
         }
         for name in MISC_SPRITES {
-            let image = Image::load_png(&sprites.join(format!("misc/{name}.png")))?;
+            let image = sprite(format!("misc/{name}.png"), None)?;
             let (w, h) = (image.width / 2, image.height / 2);
             images.push((format!("misc/{name}"), image.resized(w.max(1), h.max(1))));
         }
         for name in BUILDING_ICONS {
-            let path = upstream.join(format!("res/ui/building_icons/{name}.png"));
-            images.push((format!("icons/{name}"), load(path, Some((64, 64)))?));
+            let rel = format!("res/ui/building_icons/{name}.png");
+            images.push((format!("icons/{name}"), load(&res, &rel, Some((64, 64)))?));
         }
         for name in UI_ICONS {
-            let path = upstream.join(format!("res/ui/icons/{name}.png"));
-            images.push((format!("ui/{name}"), load(path, Some((64, 64)))?));
+            let rel = format!("res/ui/icons/{name}.png");
+            images.push((format!("ui/{name}"), load(&res, &rel, Some((64, 64)))?));
         }
-        let path = upstream.join("res/ui/locked_building.png");
-        images.push(("icons/locked".into(), load(path, Some((64, 64)))?));
+        let locked = load(&res, "res/ui/locked_building.png", Some((64, 64)))?;
+        images.push(("icons/locked".into(), locked));
         images.push(("ui/dot".into(), dot_image(64)));
         images.push(("ui/lock_arrow".into(), lock_arrow_image(48)));
         images.sort_by_key(|(_, i)| std::cmp::Reverse((i.height, i.width)));
@@ -214,15 +228,15 @@ impl Assets {
             font: Font::new(),
             white,
             shapes: HashMap::new(),
-            upstream: upstream.to_path_buf(),
+            resources: res,
             glyphs: HashMap::new(),
             gif: None,
         })
     }
 
-    /// Loads from [`upstream_dir`].
+    /// Loads the built-in pictures (or `$SHAPEZ_UPSTREAM`'s).
     pub fn load_default() -> Result<Assets, ImageError> {
-        Assets::load(&upstream_dir())
+        Assets::load_from(Resources::default_source())
     }
 
     /// A 1x1-ish white region for solid fills (sampled at its center).
@@ -299,7 +313,7 @@ impl Assets {
         if let Some(r) = self.atlas.get(&key) {
             return Some(r);
         }
-        let image = load(self.upstream.join("res/ui").join(rel), Some((w, h))).ok()?;
+        let image = load(&self.resources, &format!("res/ui/{rel}"), Some((w, h))).ok()?;
         Some(self.cached(&key, || image))
     }
 
@@ -311,7 +325,9 @@ impl Assets {
     pub fn ui_gif_frame(&mut self, rel: &str, size: u32, radius: f32, t_ms: f64) -> Option<Region> {
         let key = format!("res_ui_gif/{rel}@{size}r{}", (radius * 100.0).round());
         if self.gif.as_ref().is_none_or(|g| g.0 != key) {
-            let frames = Image::load_gif(&self.upstream.join("res/ui").join(rel)).ok()?;
+            let path = format!("res/ui/{rel}");
+            let bytes = self.resources.read(&path)?;
+            let frames = Image::decode_gif(&bytes, &path).ok()?;
             let frames = frames
                 .into_iter()
                 .map(|f| {
