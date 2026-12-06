@@ -10,6 +10,20 @@ use crate::camera::Camera;
 use crate::draw::{DrawList, Rect, Rgba, Space};
 use crate::text::Align;
 
+thread_local! {
+    static TEXT_LOG: std::cell::RefCell<Option<Vec<String>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Starts keeping every string [`Canvas::text`] draws on this thread.
+pub fn log_text() {
+    TEXT_LOG.set(Some(Vec::new()));
+}
+
+/// The strings drawn since [`log_text`] (or the last call), still logging.
+pub fn take_text_log() -> Vec<String> {
+    TEXT_LOG.with_borrow_mut(|log| log.as_mut().map(std::mem::take).unwrap_or_default())
+}
+
 /// Drawing one frame.
 pub struct Canvas<'a> {
     pub list: &'a mut DrawList,
@@ -128,6 +142,11 @@ impl<'a> Canvas<'a> {
         color: Rgba,
         align: Align,
     ) {
+        TEXT_LOG.with_borrow_mut(|log| {
+            if let Some(log) = log {
+                log.push(text.to_string());
+            }
+        });
         let lum = crate::text::luminance_bucket([color.0[0], color.0[1], color.0[2]]);
         let ppu = self.pixels_per_unit(space);
         let px = (size * ppu).round().max(1.0);

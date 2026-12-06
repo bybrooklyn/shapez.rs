@@ -92,22 +92,12 @@ impl Button {
     }
 
     /// `T.dialogs.buttons[id]`.
-    pub fn label(&self) -> &'static str {
-        match self.id {
-            "ok" => "OK",
-            "delete" => "Delete",
-            "cancel" => "Cancel",
-            "later" => "Later",
-            "restart" => "Restart",
-            "reset" => "Reset",
-            "deleteGame" => "I know what I am doing",
-            "viewUpdate" => "View Update",
-            "showUpgrades" => "Show Upgrades",
-            "showKeybindings" => "Show Keybindings",
-            "retry" => "Retry",
-            "continue" => "Continue",
-            "playOffline" => "Play Offline",
-            other => other,
+    pub fn label(&self) -> String {
+        let path = format!("dialogs.buttons.{}", self.id);
+        if shapez_render::translations::has(&path) {
+            shapez_render::translations::t(&path)
+        } else {
+            self.id.to_string()
         }
     }
 

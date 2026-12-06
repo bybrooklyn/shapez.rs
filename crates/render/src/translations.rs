@@ -64,6 +64,46 @@ pub fn set_language(file: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Switches to strings made elsewhere (a test's pseudo-language).
+pub fn set_translations(t: Translations) {
+    *CURRENT.write().unwrap() = Some(Arc::new(t));
+}
+
+/// English with every letter outside markup swapped for an accented one
+/// (`a` → `á`): text drawn from it has no plain ASCII letters, so any
+/// that show were never looked up.
+pub fn pseudo_english() -> Result<Translations, String> {
+    let en = load_file("en")?;
+    let lang = en.iter().map(|(k, v)| (k.clone(), pseudo(v))).collect();
+    Ok(Translations::new(en, lang))
+}
+
+fn pseudo(text: &str) -> String {
+    const LOWER: [char; 26] = [
+        'á', 'ƀ', 'ç', 'đ', 'é', 'ƒ', 'ĝ', 'ĥ', 'í', 'ĵ', 'ķ', 'ĺ', 'ɱ', 'ñ', 'ó', 'þ', 'ʠ', 'ŕ',
+        'š', 'ţ', 'ú', 'ṽ', 'ŵ', 'ẋ', 'ý', 'ž',
+    ];
+    const UPPER: [char; 26] = [
+        'Á', 'Ɓ', 'Ç', 'Đ', 'É', 'Ƒ', 'Ĝ', 'Ĥ', 'Í', 'Ĵ', 'Ķ', 'Ĺ', 'Ṁ', 'Ñ', 'Ó', 'Ƥ', 'Ǫ', 'Ŕ',
+        'Š', 'Ţ', 'Ú', 'Ṽ', 'Ŵ', 'Ẋ', 'Ý', 'Ž',
+    ];
+    let mut out = String::new();
+    let mut in_tag = false;
+    for c in text.chars() {
+        match c {
+            '<' => in_tag = true,
+            '>' => in_tag = false,
+            _ => {}
+        }
+        out.push(match c {
+            'a'..='z' if !in_tag => LOWER[(c as u8 - b'a') as usize],
+            'A'..='Z' if !in_tag => UPPER[(c as u8 - b'A') as usize],
+            _ => c,
+        });
+    }
+    out
+}
+
 fn current() -> Arc<Translations> {
     if let Some(t) = CURRENT.read().unwrap().as_ref() {
         return t.clone();

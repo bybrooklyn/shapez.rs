@@ -88,26 +88,66 @@ const SOCIAL: [(&str, &str, f32, f32, &str); 4] = [
     ),
 ];
 
+/// Upstream's strings, in the current language.
 mod t {
-    pub const PLAY: &str = "Play";
-    pub const CONTINUE: &str = "Continue";
-    pub const NEW_GAME: &str = "New Game";
-    pub const IMPORT: &str = "Import";
-    pub const MODS: &str = "Mods";
-    pub const HELP_TRANSLATE: &str = "Help translate!";
-    pub const CHANGELOG: &str = "Changelog";
-    pub const NO_SAVEGAMES: &str = "No active savegames found - Click play to start a new game!";
-    pub const LEVEL: &str = "Level <x>";
-    pub const LEVEL_UNKNOWN: &str = "Unknown Level";
-    pub const UNNAMED: &str = "Unnamed";
-    pub const DELETE_TITLE: &str = "Confirm deletion";
-    pub const DELETE_TEXT: &str = "Are you sure you want to delete the following game?<br><br> '<savegameName>' at level <savegameLevel><br><br> This can not be undone!";
-    pub const DELETE_ERROR_TITLE: &str = "Failed to delete";
-    pub const DELETE_ERROR_TEXT: &str = "Failed to delete the savegame:";
-    pub const LOAD_FAILURE_TITLE: &str = "Game is broken";
-    pub const LOAD_FAILURE_TEXT: &str = "Failed to load your savegame:";
-    pub const PUZZLE_TITLE: &str = "Recommendation";
-    pub const PUZZLE_TEXT: &str = "I <strong>strongly</strong> recommend playing the normal game to level 12 before attempting the puzzle DLC, otherwise you may encounter mechanics not yet introduced. Do you still want to continue?";
+    use shapez_render::translations::t;
+    pub fn play() -> String {
+        t("mainMenu.play")
+    }
+    pub fn r#continue() -> String {
+        t("mainMenu.continue")
+    }
+    pub fn new_game() -> String {
+        t("mainMenu.newGame")
+    }
+    pub fn import() -> String {
+        t("mainMenu.importSavegame")
+    }
+    pub fn mods() -> String {
+        t("mods.title")
+    }
+    pub fn help_translate() -> String {
+        t("mainMenu.helpTranslate")
+    }
+    pub fn changelog() -> String {
+        t("changelog.title")
+    }
+    pub fn no_savegames() -> String {
+        t("mainMenu.noActiveSavegames")
+    }
+    pub fn level() -> String {
+        t("mainMenu.savegameLevel")
+    }
+    pub fn level_unknown() -> String {
+        t("mainMenu.savegameLevelUnknown")
+    }
+    pub fn unnamed() -> String {
+        t("mainMenu.savegameUnnamed")
+    }
+    pub fn delete_title() -> String {
+        t("dialogs.confirmSavegameDelete.title")
+    }
+    pub fn delete_text() -> String {
+        t("dialogs.confirmSavegameDelete.text")
+    }
+    pub fn delete_error_title() -> String {
+        t("dialogs.savegameDeletionError.title")
+    }
+    pub fn delete_error_text() -> String {
+        t("dialogs.savegameDeletionError.text")
+    }
+    pub fn load_failure_title() -> String {
+        t("dialogs.gameLoadFailure.title")
+    }
+    pub fn load_failure_text() -> String {
+        t("dialogs.gameLoadFailure.text")
+    }
+    pub fn puzzle_title() -> String {
+        t("dialogs.puzzlePlayRegularRecommendation.title")
+    }
+    pub fn puzzle_text() -> String {
+        t("dialogs.puzzlePlayRegularRecommendation.desc")
+    }
 }
 
 /// `formatSecondsToTimeAgo`.
@@ -117,18 +157,19 @@ pub fn time_ago(secs: f64) -> String {
     let hours = minutes.div_euclid(60);
     let days = hours.div_euclid(24);
     let (one, many, x) = if seconds < 60 {
-        ("one second ago", "<x> seconds ago", seconds)
+        ("oneSecondAgo", "xSecondsAgo", seconds)
     } else if minutes < 60 {
-        ("one minute ago", "<x> minutes ago", minutes)
+        ("oneMinuteAgo", "xMinutesAgo", minutes)
     } else if hours < 24 {
-        ("one hour ago", "<x> hours ago", hours)
+        ("oneHourAgo", "xHoursAgo", hours)
     } else {
-        ("one day ago", "<x> days ago", days)
+        ("oneDayAgo", "xDaysAgo", days)
     };
+    let tr = |key: &str| shapez_render::translations::t(&format!("global.time.{key}"));
     if x == 1 {
-        one.to_string()
+        tr(one)
     } else {
-        many.replace("<x>", &x.to_string())
+        tr(many).replace("<x>", &x.to_string())
     }
 }
 
@@ -309,9 +350,9 @@ impl MainMenu {
             let tw = canvas.measure(S, text, r(1.0), false);
             Rect::new(x, footer_mid - link_h / 2.0, tw + r(0.4), link_h)
         };
-        let changelog = link(x, t::CHANGELOG);
+        let changelog = link(x, &t::changelog());
         x = changelog.x + changelog.w + r(1.5);
-        let help_translate = link(x, t::HELP_TRANSLATE);
+        let help_translate = link(x, &t::help_translate());
         // `.author img`: 6rem wide, 82 x 25 at 0.8 (2rem tall as laid out).
         let tobspr = Rect::new(w - r(2.5) - r(6.0), footer_mid - r(1.0), r(6.0), r(2.0));
 
@@ -320,16 +361,16 @@ impl MainMenu {
         let wrapper_w = r(29.0) + r(2.0) + r(25.0);
         let x0 = (w - wrapper_w) / 2.0;
         // The buttons row: the big button beside a column of 2 or 3.
-        let outer_ids: Vec<(Target, &str, Rgba)> = if n > 0 {
+        let outer_ids: Vec<(Target, String, Rgba)> = if n > 0 {
             vec![
-                (Target::Import, t::IMPORT, BLUE),
-                (Target::NewGame, t::NEW_GAME, BLUE),
-                (Target::Mods, t::MODS, MODS),
+                (Target::Import, t::import(), BLUE),
+                (Target::NewGame, t::new_game(), BLUE),
+                (Target::Mods, t::mods(), MODS),
             ]
         } else {
             vec![
-                (Target::Import, t::IMPORT, BLUE),
-                (Target::Mods, t::MODS, MODS),
+                (Target::Import, t::import(), BLUE),
+                (Target::Mods, t::mods(), MODS),
             ]
         };
         let ob_h = r(0.6) + r(1.8);
@@ -391,7 +432,7 @@ impl MainMenu {
             mount_h - r(2.0),
         );
         let puzzle = Rect::new(x0 + r(29.0) + r(2.0), top, r(25.0), r(11.8));
-        let play_w = canvas.measure(S, &t::PLAY.to_uppercase(), r(1.3), false) + r(2.0);
+        let play_w = canvas.measure(S, &t::play().to_uppercase(), r(1.3), false) + r(2.0);
         let play_h = r(0.8) + r(1.7);
         let puzzle_play = Rect::new(
             puzzle.x + puzzle.w - r(0.1) - r(1.0) - play_w,
@@ -421,11 +462,11 @@ impl MainMenu {
         }
     }
 
-    fn main_label(&self) -> &'static str {
+    fn main_label(&self) -> String {
         if self.games().is_empty() {
-            t::PLAY
+            t::play()
         } else {
-            t::CONTINUE
+            t::r#continue()
         }
     }
 
@@ -483,7 +524,7 @@ impl MainMenu {
             .name
             .clone()
             .filter(|n| !n.is_empty())
-            .unwrap_or_else(|| t::UNNAMED.to_string())
+            .unwrap_or_else(|| t::unnamed().to_string())
     }
 
     fn target_at(&self, canvas: &Canvas, pos: [f32; 2]) -> Option<Target> {
@@ -666,13 +707,13 @@ impl MainMenu {
             Target::Resume(i) => Some(MenuAction::Resume(self.games()[i].internal_id.clone())),
             Target::Delete(i) => {
                 let game = &self.games()[i];
-                let text = t::DELETE_TEXT
+                let text = t::delete_text()
                     .replace("<savegameName>", &self.display_name(i))
                     .replace("<savegameLevel>", &game.level.to_string());
                 self.pending_delete = Some(game.internal_id.clone());
                 self.dialogs.show_warning(
                     Purpose::DeleteSavegame,
-                    t::DELETE_TITLE,
+                    &t::delete_title(),
                     &text,
                     &["cancel:good", "delete:bad:timeout"],
                     now,
@@ -685,8 +726,8 @@ impl MainMenu {
                 if !self.games().iter().any(|g| g.level >= 12) {
                     self.dialogs.show_warning(
                         Purpose::Info,
-                        t::PUZZLE_TITLE,
-                        t::PUZZLE_TEXT,
+                        &t::puzzle_title(),
+                        &t::puzzle_text(),
                         &["cancel:good", "ok:bad:timeout"],
                         now,
                     );
@@ -715,8 +756,8 @@ impl MainMenu {
                 if let Err(e) = self.store.delete(&id) {
                     self.dialogs.show_warning(
                         Purpose::Info,
-                        t::DELETE_ERROR_TITLE,
-                        &format!("{}<br><br>{e}", t::DELETE_ERROR_TEXT),
+                        &t::delete_error_title(),
+                        &format!("{}<br><br>{e}", t::delete_error_text()),
                         &["ok:good"],
                         now,
                     );
@@ -734,8 +775,8 @@ impl MainMenu {
     pub fn show_load_failure(&mut self, error: &str, now: f64) {
         self.dialogs.show_warning(
             Purpose::Info,
-            t::LOAD_FAILURE_TITLE,
-            &format!("{}<br><br>{error}", t::LOAD_FAILURE_TEXT),
+            &t::load_failure_title(),
+            &format!("{}<br><br>{error}", t::load_failure_text()),
             &["ok:good"],
             now,
         );
@@ -925,9 +966,9 @@ impl MainMenu {
         for (t, rect) in &l.outer {
             let color = if *t == Target::Mods { MODS } else { BLUE };
             let label = match t {
-                Target::Import => t::IMPORT,
-                Target::NewGame => t::NEW_GAME,
-                _ => t::MODS,
+                Target::Import => t::import(),
+                Target::NewGame => t::new_game(),
+                _ => t::mods(),
             };
             styled_button(
                 canvas,
@@ -946,7 +987,7 @@ impl MainMenu {
         let text = if self.dark { Rgba::WHITE } else { BODY_TEXT };
         let games = self.games();
         if games.is_empty() {
-            let lines = wrap(canvas, t::NO_SAVEGAMES, r(1.3), false, l.none.w);
+            let lines = wrap(canvas, &t::no_savegames(), r(1.3), false, l.none.w);
             let total = lines.len() as f32 * r(1.7);
             let mut y = l.none.y + (l.none.h - total) / 2.0;
             for line in lines {
@@ -997,9 +1038,9 @@ impl MainMenu {
                 canvas.list.clip = Some(l.list);
                 let col_w = (download.x - r(0.4) - inner_x - r(0.4)) / 2.0;
                 let level = if game.level > 0 {
-                    t::LEVEL.replace("<x>", &game.level.to_string())
+                    t::level().replace("<x>", &game.level.to_string())
                 } else {
-                    t::LEVEL_UNKNOWN.to_string()
+                    t::level_unknown().to_string()
                 };
                 let line2 = top + r(1.7) + r(0.1);
                 text_line(
@@ -1152,7 +1193,7 @@ impl MainMenu {
                 canvas,
                 &ui,
                 b,
-                &t::PLAY.to_uppercase(),
+                &t::play().to_uppercase(),
                 r(1.3),
                 r(1.7),
                 PUZZLE_GREEN,
@@ -1163,14 +1204,14 @@ impl MainMenu {
 
         // The footer.
         for (t, rect, label) in [
-            (Target::Changelog, l.changelog, t::CHANGELOG),
-            (Target::HelpTranslate, l.help_translate, t::HELP_TRANSLATE),
+            (Target::Changelog, l.changelog, t::changelog()),
+            (Target::HelpTranslate, l.help_translate, t::help_translate()),
         ] {
             let a = 0.6 + 0.4 * hover(t);
             let rect = scaled(rect, t);
             text_line(
                 canvas,
-                label,
+                &label,
                 rect.x + r(0.2),
                 rect.y + r(0.2),
                 r(1.3),
