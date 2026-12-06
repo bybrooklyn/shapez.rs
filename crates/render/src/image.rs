@@ -40,7 +40,7 @@ impl Image {
     /// An image filled with one premultiplied color.
     pub fn filled(width: u32, height: u32, rgba: [u8; 4]) -> Image {
         let mut image = Image::new(width, height);
-        for px in image.data.chunks_exact_mut(4) {
+        for px in image.data.as_chunks_mut::<4>().0 {
             px.copy_from_slice(&rgba);
         }
         image
@@ -71,17 +71,17 @@ impl Image {
         let mut data = Vec::with_capacity((w * h * 4) as usize);
         match info.color_type {
             png::ColorType::Rgba => {
-                for px in src.chunks_exact(4) {
+                for px in src.as_chunks::<4>().0 {
                     data.extend_from_slice(&premultiply(px[0], px[1], px[2], px[3]));
                 }
             }
             png::ColorType::Rgb => {
-                for px in src.chunks_exact(3) {
+                for px in src.as_chunks::<3>().0 {
                     data.extend_from_slice(&[px[0], px[1], px[2], 255]);
                 }
             }
             png::ColorType::GrayscaleAlpha => {
-                for px in src.chunks_exact(2) {
+                for px in src.as_chunks::<2>().0 {
                     data.extend_from_slice(&premultiply(px[0], px[0], px[0], px[1]));
                 }
             }
@@ -108,7 +108,7 @@ impl Image {
             encoder.set_depth(png::BitDepth::Eight);
             let mut writer = encoder.write_header().expect("png header");
             let mut straight = self.data.clone();
-            for px in straight.chunks_exact_mut(4) {
+            for px in straight.as_chunks_mut::<4>().0 {
                 let a = px[3] as u32;
                 if a != 0 && a != 255 {
                     for c in &mut px[..3] {

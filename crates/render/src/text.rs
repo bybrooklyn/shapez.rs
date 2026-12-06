@@ -10,6 +10,12 @@ use crate::image::Image;
 /// Font License 1.1), converted to TTF.
 pub const GAME_FONT: &[u8] = include_bytes!("../assets/fonts/Barlow-Regular.ttf");
 
+/// What a browser falls back to for the one character upstream's English
+/// text uses that Barlow lacks (the "→" in the shop's "Speed x1 → x2"):
+/// the arrows of DejaVu Sans (Bitstream Vera license, kept in the font's
+/// name table), subset and renamed "Shapez Arrows" as that license asks.
+pub const FALLBACK_FONT: &[u8] = include_bytes!("../assets/fonts/ShapezArrows.ttf");
+
 /// Horizontal alignment (`context.textAlign`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Align {
@@ -40,6 +46,7 @@ pub fn fake_bold_extra(px: f32) -> f32 {
 /// The game font.
 pub struct Font {
     font: fontdue::Font,
+    fallback: fontdue::Font,
 }
 
 impl Default for Font {
@@ -53,17 +60,42 @@ impl Font {
         Font {
             font: fontdue::Font::from_bytes(GAME_FONT, fontdue::FontSettings::default())
                 .expect("game font"),
+            fallback: fontdue::Font::from_bytes(FALLBACK_FONT, fontdue::FontSettings::default())
+                .expect("fallback font"),
         }
+    }
+
+    /// The face that draws `c`: the game font, or the fallback for the
+    /// characters only it has.
+    fn face(&self, c: char) -> &fontdue::Font {
+        if self.font.lookup_glyph_index(c) == 0 && self.fallback.lookup_glyph_index(c) != 0 {
+            &self.fallback
+        } else {
+            &self.font
+        }
+    }
+
+    /// Ascent and descent (both positive) at `px`, from the font's
+    /// horizontal header, as browsers lay out a line box.
+    pub fn line_metrics(&self, px: f32) -> (f32, f32) {
+        let m = self
+            .font
+            .horizontal_line_metrics(px)
+            .expect("horizontal font");
+        (m.ascent, -m.descent)
     }
 
     /// Kerning between two characters at `px`.
     pub fn kern(&self, a: char, b: char, px: f32) -> f32 {
+        if !std::ptr::eq(self.face(a), &self.font) || !std::ptr::eq(self.face(b), &self.font) {
+            return 0.0;
+        }
         self.font.horizontal_kern(a, b, px).unwrap_or(0.0)
     }
 
     /// The advance of `c` at `px`, including the bold outset.
     pub fn advance(&self, c: char, px: f32, bold: bool) -> f32 {
-        let m = self.font.metrics(c, px);
+        let m = self.face(c).metrics(c, px);
         m.advance_width + if bold { fake_bold_extra(px) } else { 0.0 }
     }
 
@@ -84,7 +116,7 @@ impl Font {
     /// `c` at `px` pixels.
     pub fn rasterize_glyph(&self, c: char, px: f32, bold: bool) -> GlyphImage {
         if !bold {
-            let (m, coverage) = self.font.rasterize(c, px);
+            let (m, coverage) = self.face(c).rasterize(c, px);
             return GlyphImage {
                 image: coverage_image(m.width as u32, m.height as u32, &coverage),
                 left: m.xmin as f32,
@@ -94,7 +126,7 @@ impl Font {
         }
         // Rasterize at twice the size, dilate by the outset, halve.
         let extra = fake_bold_extra(px);
-        let (m, coverage) = self.font.rasterize(c, px * 2.0);
+        let (m, coverage) = self.face(c).rasterize(c, px * 2.0);
         let r = (extra).round().max(1.0) as u32;
         let src = coverage_image(m.width as u32, m.height as u32, &coverage);
         let dilated = dilate(&src, r);
@@ -110,7 +142,7 @@ impl Font {
 
 fn coverage_image(w: u32, h: u32, coverage: &[u8]) -> Image {
     let mut image = Image::new(w, h);
-    for (px, &a) in image.data.chunks_exact_mut(4).zip(coverage) {
+    for (px, &a) in image.data.as_chunks_mut::<4>().0.iter_mut().zip(coverage) {
         px.copy_from_slice(&[a, a, a, a]);
     }
     image
@@ -148,6 +180,14 @@ fn dilate(src: &Image, r: u32) -> Image {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_arrow_comes_from_the_fallback() {
+        let font = Font::new();
+        let g = font.rasterize_glyph('→', 20.0, false);
+        assert!(g.advance > 5.0 && g.image.width > 5);
+        assert_eq!(font.kern('x', '→', 20.0), 0.0);
+    }
 
     #[test]
     fn measures_and_rasterizes() {

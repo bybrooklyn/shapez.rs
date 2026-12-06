@@ -430,7 +430,7 @@ pub fn render_offscreen(
         let dst = &mut image.data[(y * width * 4) as usize..][..(width * 4) as usize];
         dst.copy_from_slice(src);
         if bgra {
-            for px in dst.chunks_exact_mut(4) {
+            for px in dst.as_chunks_mut::<4>().0 {
                 px.swap(0, 2);
             }
         }

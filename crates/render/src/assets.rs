@@ -81,6 +81,29 @@ pub const BUILDING_ICONS: &[&str] = &[
     "painter",
     "trash",
     "storage",
+    "reader",
+    "lever",
+    "filter",
+    "display",
+];
+
+/// `res/ui/icons/*.png` the HUD uses.
+pub const UI_ICONS: &[&str] = &[
+    "close",
+    "current_goal_marker",
+    "shop",
+    "statistics",
+    "save",
+    "settings",
+    "settings_menu_settings",
+    "shop_active",
+    "notification_info",
+    "notification_saved",
+    "notification_success",
+    "notification_upgrade",
+    "pin",
+    "unpin_shape",
+    "blueprint_marker",
 ];
 
 /// Where upstream's resources are: `$SHAPEZ_UPSTREAM`, else the submodule
@@ -99,6 +122,7 @@ pub struct Assets {
     white: Region,
     shapes: HashMap<(Shape, u32), Region>,
     glyphs: HashMap<(char, u32, bool), Option<Glyph>>,
+    upstream: PathBuf,
 }
 
 /// A glyph in the atlas, metrics in pixels at its raster size.
@@ -140,6 +164,13 @@ impl Assets {
             let h = image.height * SPRITE_TILE_PX / 192;
             images.push((format!("buildings/{name}"), image.resized(w, h)));
         }
+        // Placement previews (`sprites/blueprints/*.png`), same names.
+        for name in BUILDING_SPRITES.iter().filter(|n| **n != "hub") {
+            let image = Image::load_png(&sprites.join(format!("blueprints/{name}.png")))?;
+            let w = image.width * SPRITE_TILE_PX / 192;
+            let h = image.height * SPRITE_TILE_PX / 192;
+            images.push((format!("blueprints/{name}"), image.resized(w, h)));
+        }
         for dir in ["forward", "left", "right"] {
             for i in 0..BELT_ANIM_COUNT {
                 let path = sprites.join(format!("belt/built/{dir}_{i}.png"));
@@ -162,9 +193,14 @@ impl Assets {
             let path = upstream.join(format!("res/ui/building_icons/{name}.png"));
             images.push((format!("icons/{name}"), load(path, Some((64, 64)))?));
         }
+        for name in UI_ICONS {
+            let path = upstream.join(format!("res/ui/icons/{name}.png"));
+            images.push((format!("ui/{name}"), load(path, Some((64, 64)))?));
+        }
         let path = upstream.join("res/ui/locked_building.png");
         images.push(("icons/locked".into(), load(path, Some((64, 64)))?));
         images.push(("ui/dot".into(), dot_image(64)));
+        images.push(("ui/lock_arrow".into(), lock_arrow_image(48)));
         images.sort_by_key(|(_, i)| std::cmp::Reverse((i.height, i.width)));
         for (key, image) in images {
             add(&mut atlas, key, image);
@@ -175,6 +211,7 @@ impl Assets {
             font: Font::new(),
             white,
             shapes: HashMap::new(),
+            upstream: upstream.to_path_buf(),
             glyphs: HashMap::new(),
         })
     }
@@ -250,6 +287,18 @@ impl Assets {
         }
     }
 
+    /// A picture from upstream's `res/ui` (`rel` is relative to it), scaled
+    /// to `w` x `h` pixels and kept in the atlas's dynamic part; `None`
+    /// when the file can't be read.
+    pub fn ui_image(&mut self, rel: &str, w: u32, h: u32) -> Option<Region> {
+        let key = format!("res_ui/{rel}@{w}x{h}");
+        if let Some(r) = self.atlas.get(&key) {
+            return Some(r);
+        }
+        let image = load(self.upstream.join("res/ui").join(rel), Some((w, h))).ok()?;
+        Some(self.cached(&key, || image))
+    }
+
     /// `c` rasterized at `px` pixels (rounded), or `None` for blank glyphs.
     pub fn glyph(&mut self, c: char, px: f32, bold: bool) -> Option<Glyph> {
         let px_key = (px.round() as u32).clamp(4, 256);
@@ -300,6 +349,48 @@ fn dot_image(size: u32) -> Image {
     Image {
         width: size,
         height: size,
+        data: pixmap.take(),
+    }
+}
+
+/// `HUDBuildingPlacer.makeLockIndicatorSprite`: the direction lock's arrow,
+/// a filled and stroked triangle, here in white to be tinted per layer.
+fn lock_arrow_image(dims: u32) -> Image {
+    let mut pixmap = tiny_skia::Pixmap::new(dims, dims).expect("arrow pixmap");
+    let mut paint = tiny_skia::Paint::default();
+    paint.set_color_rgba8(255, 255, 255, 255);
+    paint.anti_alias = true;
+    let d = dims as f32;
+    let padding = 5.0;
+    let height = d * 0.5;
+    let bottom = (d + height) / 2.0;
+    let mut pb = tiny_skia::PathBuilder::new();
+    pb.move_to(padding, bottom);
+    pb.line_to(d / 2.0, bottom - height);
+    pb.line_to(d - padding, bottom);
+    pb.close();
+    let path = pb.finish().expect("arrow path");
+    let stroke = tiny_skia::Stroke {
+        width: 2.0,
+        ..Default::default()
+    };
+    pixmap.stroke_path(
+        &path,
+        &paint,
+        &stroke,
+        tiny_skia::Transform::identity(),
+        None,
+    );
+    pixmap.fill_path(
+        &path,
+        &paint,
+        tiny_skia::FillRule::Winding,
+        tiny_skia::Transform::identity(),
+        None,
+    );
+    Image {
+        width: dims,
+        height: dims,
         data: pixmap.take(),
     }
 }
