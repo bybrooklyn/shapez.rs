@@ -17,13 +17,13 @@ use shapez_sim::map::Layer;
 use shapez_sim::save::SaveExtras;
 use shapez_sim::{Improvements, Rotation, World};
 
-use crate::audio;
+use crate::audio::{self, Sound};
 use crate::blueprint_placer::BlueprintPlacer;
 use crate::color_blind;
 use crate::constant_signal;
 use crate::controls::{CameraControls, ControlPrefs, MoveKeys};
 use crate::dialogs::{Answer, Dialogs, Purpose};
-use crate::hud::{self, Hud, HudAction, Placing};
+use crate::hud::{self, Hud, HudAction, NotificationKind, Placing};
 use crate::input::{Key, MouseButton, bindings};
 use crate::layer_preview;
 use crate::mass_select::{MassAction, MassSelector};
@@ -31,7 +31,9 @@ use crate::placer::{MAP_OVERVIEW_MIN_ZOOM, Mods, Placer};
 use crate::settings_menu::{MenuButton, SettingsMenu};
 use crate::shape_tooltip;
 use crate::statistics::Statistics;
+use crate::waypoints;
 use crate::wire_info;
+use shapez_render::translations::t;
 
 /// The simulation's tick rate (`globalConfig.defaultUpdateRate` at 60 Hz).
 pub const TICK_RATE: f64 = 60.0;
@@ -123,6 +125,10 @@ pub struct Game {
     clipboard: Option<arboard::Clipboard>,
     /// What `copyWireValue` last wrote to the clipboard.
     pub copied: Option<String>,
+    /// `HUDWaypoints`' markers on the map overview.
+    pub markers: waypoints::Overlay,
+    /// Where the marker being named goes (`requestSaveMarker`'s center).
+    marker_center: [f32; 2],
 }
 
 impl Game {
@@ -173,7 +179,62 @@ impl Game {
             prefs: GamePrefs::default(),
             clipboard: None,
             copied: None,
+            markers: waypoints::Overlay::default(),
+            marker_center: [0.0, 0.0],
         }
+    }
+
+    /// `requestSaveMarker`: names a new marker at `center` (world pixels),
+    /// or renames or deletes waypoint `edit`.
+    fn request_save_marker(&mut self, center: [f32; 2], edit: Option<usize>) {
+        self.marker_center = center;
+        waypoints::request_save_marker(
+            &mut self.dialogs,
+            &self.extras.waypoints,
+            edit,
+            self.realtime,
+        );
+    }
+
+    /// `HUDWaypoints.onMouseDown` (a camera down pre-handler): on the
+    /// overview a left click on a marker moves there, a right click edits
+    /// it (the hub's plays the error sound), a right click elsewhere makes
+    /// a marker there.
+    fn waypoint_mouse_down(&mut self, pos: [f32; 2], button: MouseButton) -> bool {
+        let overview = self.map_overview();
+        let canvas = Canvas::new(&mut self.scratch, &mut self.assets, self.camera, self.dpr);
+        let hit = self
+            .mouse
+            .and_then(|m| waypoints::intersected(&canvas, &self.extras.waypoints, m, overview));
+        if let Some(i) = hit {
+            let w = self.extras.waypoints[i].clone();
+            match button {
+                MouseButton::Left => {
+                    audio::play_ui(Sound::UiClick);
+                    self.apply(Some(HudAction::MoveTo {
+                        center: [w.center.x as f32, w.center.y as f32],
+                        zoom: w.zoom_level as f32,
+                        layer: w.layer,
+                    }));
+                }
+                MouseButton::Right => {
+                    if waypoints::deletable(&w) {
+                        audio::play_ui(Sound::UiClick);
+                        self.request_save_marker(self.camera.center, Some(i));
+                    } else {
+                        audio::play_ui(Sound::UiError);
+                    }
+                }
+                _ => {}
+            }
+            return true;
+        }
+        if button == MouseButton::Right && overview {
+            let (wx, wy) = self.camera.screen_to_world(pos[0], pos[1]);
+            self.request_save_marker([wx, wy], None);
+            return true;
+        }
+        false
     }
 
     /// Applies the app settings to this game: the placer's and the camera's
@@ -488,8 +549,18 @@ impl Game {
                 self.placer.set_current(building, &self.world);
                 self.hud.on_selection_changed(building);
             }
-            Some(HudAction::MoveTo { center, zoom }) => {
+            Some(HudAction::MoveTo {
+                center,
+                zoom,
+                layer,
+            }) => {
+                // `moveToWaypoint` sets the layer directly (no
+                // `editModeChanged`).
+                self.world.current_layer = layer;
                 self.controls.move_to(center, zoom);
+            }
+            Some(HudAction::EditWaypoint(i)) => {
+                self.request_save_marker(self.camera.center, Some(i));
             }
             Some(HudAction::SetVariant(variant)) => {
                 self.placer.set_variant(variant);
@@ -664,6 +735,9 @@ impl Game {
                 self.apply(action);
             }
             k if k == bindings::center_map() => self.controls.center_on_map(),
+            k if k == bindings::create_marker() => {
+                self.request_save_marker(self.camera.center, None);
+            }
             k if k == bindings::map_zoom_in() => self.controls.zoom_key(&self.camera, true),
             k if k == bindings::map_zoom_out() => self.controls.zoom_key(&self.camera, false),
             Key::ArrowUp => self.placer.try_set_rotate(Rotation::R0),
@@ -778,6 +852,33 @@ impl Game {
             {
                 self.world.try_delete_building(entity);
             }
+            (Purpose::CreateMarker, "ok") => {
+                let label = self.dialogs.answered_text.take().unwrap_or_default();
+                waypoints::add(
+                    &mut self.extras.waypoints,
+                    label,
+                    self.marker_center,
+                    self.camera.zoom,
+                    self.world.current_layer,
+                );
+                self.hud.notify(
+                    t("ingame.waypoints.creationSuccessNotification"),
+                    NotificationKind::Success,
+                    self.realtime,
+                );
+            }
+            (Purpose::EditMarker(i), "ok") => {
+                let label = self.dialogs.answered_text.take().unwrap_or_default();
+                waypoints::rename(&mut self.extras.waypoints, i, label);
+                self.hud.notify(
+                    t("ingame.waypoints.creationSuccessNotification"),
+                    NotificationKind::Success,
+                    self.realtime,
+                );
+            }
+            (Purpose::EditMarker(i), "delete") if i < self.extras.waypoints.len() => {
+                self.extras.waypoints.remove(i);
+            }
             _ => {}
         }
     }
@@ -835,6 +936,7 @@ impl Game {
             || self
                 .mass
                 .mouse_down(&self.camera, pos, button, mods.ctrl, mods.shift)
+            || self.waypoint_mouse_down(pos, button)
             || self.lever_toggle(pos, button)
             || self.edit_constant_signal_at(pos, button);
         self.on_manually_placed();
@@ -1062,7 +1164,10 @@ impl Game {
         {
             shape_tooltip::draw(&mut canvas, &self.world, &self.camera, id);
         }
-        // `hud.drawOverlays`: screen space, under the HUD's DOM parts.
+        // `hud.drawOverlays`: screen space, under the HUD's DOM parts, in
+        // the parts' order (waypoints before wire info).
+        self.markers
+            .draw(&mut canvas, &self.extras.waypoints, self.mouse, overview);
         wire_info::draw(
             &mut canvas,
             &self.world,
@@ -1092,6 +1197,10 @@ impl Game {
             overview,
             self.realtime,
         );
+        if overview && self.hud.offer_hints {
+            let ui = hud::Ui::new(canvas.camera.viewport);
+            waypoints::draw_hint(&mut canvas, &ui, &bindings::create_marker().label());
+        }
         if let Some((_, color)) = color_below {
             color_blind::draw_label(&mut canvas, color, self.hud.dark);
         }

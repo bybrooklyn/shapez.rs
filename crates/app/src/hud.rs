@@ -42,6 +42,12 @@ fn ui_scale() -> f32 {
     f32::from_bits(UI_SCALE.load(std::sync::atomic::Ordering::Relaxed))
 }
 
+/// `getEffectiveUiScale()`: the platform scale times the `uiScale`
+/// setting (the root font size is ten times it, rounded).
+pub fn effective_ui_scale(viewport: [f32; 2]) -> f32 {
+    (viewport[0].min(viewport[1]) / 1000.0 * 1.9).clamp(0.1, 10.0) * ui_scale()
+}
+
 /// The CSS root font size for a window of `viewport` CSS pixels
 /// (`Application.checkResize`): the platform scale `min(w, h) / 1000 * 1.9`,
 /// clamped to 0.1..10, times the `uiScale` setting, times 10, rounded to two
@@ -287,8 +293,15 @@ pub enum HudAction {
     OpenSettingsMenu,
     /// The stats button: `statistics.show()`.
     OpenStatistics,
-    /// A waypoint click: `moveToWaypoint` (world pixels, zoom level).
-    MoveTo { center: [f32; 2], zoom: f32 },
+    /// A waypoint click: `moveToWaypoint` (world pixels, zoom level,
+    /// layer).
+    MoveTo {
+        center: [f32; 2],
+        zoom: f32,
+        layer: Layer,
+    },
+    /// A waypoint's edit button: `requestSaveMarker({ waypoint })`.
+    EditWaypoint(usize),
     /// A click on the variants panel: `setVariant(variant)`.
     SetVariant(Variant),
 }
@@ -307,6 +320,11 @@ enum Target {
     NextLevel,
     /// A row of the waypoint list (index into the save's waypoints).
     Waypoint(usize),
+    /// A row's edit button.
+    WaypointEdit(usize),
+    /// The hub row's compass canvas: the row's handler is `targetOnly`,
+    /// so a click there does nothing.
+    WaypointCompass,
     /// A box of the placer's variants panel.
     Variant(Variant),
     /// A blocking overlay's background.
@@ -422,6 +440,7 @@ enum WaypointKind {
 /// A laid-out row of the waypoint list.
 #[derive(Debug, Clone)]
 struct WaypointRow {
+    layer: Layer,
     index: usize,
     text: String,
     kind: WaypointKind,
@@ -437,6 +456,9 @@ pub(crate) struct RichFragment {
     pub(crate) bold: bool,
     /// Inside `<link>` (a translation's link: an `<a>`, `$colorBlueBright`).
     pub(crate) link: bool,
+    /// A `<kbd>` box (as text at 1rem has it: `text` is its key, drawn
+    /// uppercase at 0.9rem in a box at least 1.2rem wide).
+    pub(crate) kbd: bool,
     /// From the start of the line.
     pub(crate) x: f32,
 }
@@ -455,19 +477,20 @@ pub(crate) fn layout_rich_text(
     // Words: runs of styled pieces with no whitespace between them, each
     // with the style of the whitespace before it (`None` after a hyphen:
     // no space, but a line may break there). `None` is a `<br>`.
-    type Word = (Vec<(String, bool, bool)>, Option<bool>);
+    type Word = (Vec<(String, bool, bool, bool)>, Option<bool>);
     let mut words: Vec<Option<Word>> = Vec::new();
     let mut bold = false;
-    let mut word: Vec<(String, bool, bool)> = Vec::new();
+    let mut word: Vec<(String, bool, bool, bool)> = Vec::new();
     let mut link = false;
     let mut space_bold = Some(false);
     let mut rest = markup;
-    let flush =
-        |word: &mut Vec<(String, bool, bool)>, words: &mut Vec<_>, space_bold: Option<bool>| {
-            if !word.is_empty() {
-                words.push(Some((std::mem::take(word), space_bold)));
-            }
-        };
+    let flush = |word: &mut Vec<(String, bool, bool, bool)>,
+                 words: &mut Vec<_>,
+                 space_bold: Option<bool>| {
+        if !word.is_empty() {
+            words.push(Some((std::mem::take(word), space_bold)));
+        }
+    };
     while !rest.is_empty() {
         if let Some(r) = rest.strip_prefix("<strong>") {
             bold = true;
@@ -481,6 +504,11 @@ pub(crate) fn layout_rich_text(
         } else if let Some(r) = rest.strip_prefix("</link>") {
             link = false;
             rest = r;
+        } else if let Some(r) = rest.strip_prefix("<kbd>") {
+            // One unbreakable box.
+            let end = r.find("</kbd>").unwrap_or(r.len());
+            word.push((r[..end].to_string(), bold, link, true));
+            rest = r[end..].strip_prefix("</kbd>").unwrap_or(&r[end..]);
         } else if let Some(r) = rest.strip_prefix("<br>") {
             flush(&mut word, &mut words, space_bold);
             words.push(None);
@@ -494,13 +522,13 @@ pub(crate) fn layout_rich_text(
                 space_bold = Some(bold);
             } else {
                 match word.last_mut() {
-                    Some((t, b, l)) if *b == bold && *l == link => t.push(c),
-                    _ => word.push((c.to_string(), bold, link)),
+                    Some((t, b, l, false)) if *b == bold && *l == link => t.push(c),
+                    _ => word.push((c.to_string(), bold, link, false)),
                 }
                 // A browser may break after a hyphen between letters.
                 let after_letter = word
                     .iter()
-                    .map(|(t, _, _)| t.chars().count())
+                    .map(|(t, _, _, _)| t.chars().count())
                     .sum::<usize>()
                     > 1;
                 if c == '-' && after_letter && rest.chars().next().is_some_and(char::is_alphabetic)
@@ -513,6 +541,14 @@ pub(crate) fn layout_rich_text(
     }
     flush(&mut word, &mut words, space_bold);
 
+    // A `<kbd>`: `padding: 0 0.3rem`, `min-width: 1.2rem`, 0.9rem text.
+    let piece_w = |t: &str, b: bool, k: bool| {
+        if k {
+            (canvas.measure(S, &t.to_uppercase(), size * 0.9, false) + size * 0.6).max(size * 1.2)
+        } else {
+            canvas.measure(S, t, size, DOM_BOLD && b)
+        }
+    };
     let mut lines = vec![Vec::new()];
     let mut x = 0.0;
     for w in words {
@@ -521,10 +557,7 @@ pub(crate) fn layout_rich_text(
             x = 0.0;
             continue;
         };
-        let width: f32 = pieces
-            .iter()
-            .map(|(t, b, _)| canvas.measure(S, t, size, DOM_BOLD && *b))
-            .sum();
+        let width: f32 = pieces.iter().map(|(t, b, _, k)| piece_w(t, *b, *k)).sum();
         let line_empty = lines.last().is_none_or(|l| l.is_empty());
         let space = match space_bold {
             Some(b) if !line_empty => canvas.measure(S, " ", size, DOM_BOLD && b),
@@ -537,12 +570,13 @@ pub(crate) fn layout_rich_text(
             x += space;
         }
         let line = lines.last_mut().unwrap();
-        for (t, b, l) in pieces {
-            let w = canvas.measure(S, &t, size, DOM_BOLD && b);
+        for (t, b, l, k) in pieces {
+            let w = piece_w(&t, b, k);
             line.push(RichFragment {
                 text: t,
                 bold: b,
                 link: l,
+                kbd: k,
                 x,
             });
             x += w;
@@ -1337,6 +1371,14 @@ impl Hud {
         }
         for row in Self::waypoint_rows(&ui, canvas, extras) {
             if row.rect.contains(x, y) {
+                if !matches!(row.kind, WaypointKind::Hub)
+                    && Self::waypoint_edit_rect(&ui, row.rect, 1.0).contains(x, y)
+                {
+                    return Some(Target::WaypointEdit(row.index));
+                }
+                if matches!(row.kind, WaypointKind::Hub) && x < row.rect.x + ui.r(1.2) {
+                    return Some(Target::WaypointCompass);
+                }
                 return Some(Target::Waypoint(row.index));
             }
         }
@@ -1357,10 +1399,12 @@ impl Hud {
         let taken = target.is_some();
         // `ClickDetector`'s default sound on the press; the toolbar's icons
         // (selecting plays its own), plain rows and backgrounds have none.
-        if target
-            .as_ref()
-            .is_some_and(|t| !matches!(t, Target::Toolbar(_) | Target::PinnedRow | Target::Blocker))
-        {
+        if target.as_ref().is_some_and(|t| {
+            !matches!(
+                t,
+                Target::Toolbar(_) | Target::PinnedRow | Target::Blocker | Target::WaypointCompass
+            )
+        }) {
             audio::play(Sound::UiClick);
         }
         self.pressed = target;
@@ -1406,7 +1450,10 @@ impl Hud {
             Target::Waypoint(i) => extras.waypoints.get(i).map(|w| HudAction::MoveTo {
                 center: [w.center.x as f32, w.center.y as f32],
                 zoom: w.zoom_level as f32,
+                layer: w.layer,
             }),
+            Target::WaypointEdit(i) => Some(HudAction::EditWaypoint(i)),
+            Target::WaypointCompass => None,
             Target::ShopClose => {
                 self.close_shop();
                 None
@@ -1465,6 +1512,19 @@ impl Hud {
         let ui = Ui::new(canvas.camera.viewport);
         let layout = Self::shop_layout(&ui, canvas, world);
         layout.rows[id.index()].buy
+    }
+
+    /// Waypoint `index`'s row in the list and its edit button.
+    pub fn waypoint_row_rects(
+        canvas: &Canvas,
+        extras: &SaveExtras,
+        index: usize,
+    ) -> Option<(Rect, Rect)> {
+        let ui = Ui::new(canvas.camera.viewport);
+        let row = Self::waypoint_rows(&ui, canvas, extras)
+            .into_iter()
+            .find(|r| r.index == index)?;
+        Some((row.rect, Self::waypoint_edit_rect(&ui, row.rect, 1.0)))
     }
 
     /// The level-complete screen's button.
@@ -1769,24 +1829,10 @@ impl Hud {
     /// the shape, and markers get an edit button.
     fn waypoint_rows(ui: &Ui, canvas: &Canvas, extras: &SaveExtras) -> Vec<WaypointRow> {
         let font = ui.r(1.0);
-        let mut order: Vec<usize> = (0..extras.waypoints.len()).collect();
-        let label = |i: usize| -> String {
-            extras.waypoints[i]
-                .label
-                .clone()
-                .unwrap_or_else(|| strings::waypoints_hub().to_string())
-        };
-        // sortWaypoints: the hub first, then by label padded with zeros.
-        order.sort_by(
-            |&a, &b| match (&extras.waypoints[a].label, &extras.waypoints[b].label) {
-                (None, _) => std::cmp::Ordering::Less,
-                (_, None) => std::cmp::Ordering::Greater,
-                _ => {
-                    let pad = |s: String| format!("{s:0<71}");
-                    pad(label(a)).cmp(&pad(label(b)))
-                }
-            },
-        );
+        // In the list's order (`sortWaypoints` runs when one is added or
+        // renamed).
+        let order = 0..extras.waypoints.len();
+        let label = |i: usize| crate::waypoints::label(&extras.waypoints[i]);
         let mut rows = Vec::new();
         for i in order {
             let w = &extras.waypoints[i];
@@ -1808,6 +1854,7 @@ impl Hud {
             rows.push(WaypointRow {
                 index: i,
                 text,
+                layer: w.layer,
                 kind,
                 width,
                 rect: Rect::new(0.0, 0.0, 0.0, height),
@@ -1827,6 +1874,15 @@ impl Hud {
             top += row.rect.h + ui.r(0.1);
         }
         rows
+    }
+
+    /// A waypoint row's `.editButton`: 1rem square at the row's right end,
+    /// centered on it, scaled by `scale`.
+    fn waypoint_edit_rect(ui: &Ui, row: Rect, scale: f32) -> Rect {
+        let b = ui.r(1.0) * scale;
+        let cx = row.x + row.w - ui.r(1.0) / 2.0;
+        let cy = row.y + row.h / 2.0;
+        Rect::new(cx - b / 2.0, cy - b / 2.0, b, b)
     }
 
     fn draw_waypoints(
@@ -1903,7 +1959,11 @@ impl Hud {
                 WaypointKind::Label | WaypointKind::Shape(_) => {
                     let icon = ui.r(0.8);
                     let px = icon.round().max(1.0) as u32;
-                    if let Some(region) = canvas.assets.ui_image("icons/waypoint.png", px, px) {
+                    let file = match row.layer {
+                        Layer::Regular => "icons/waypoint.png",
+                        Layer::Wires => "icons/waypoint_wires.png",
+                    };
+                    if let Some(region) = canvas.assets.ui_image(file, px, px) {
                         canvas.sprite(
                             S,
                             &region,
@@ -1939,16 +1999,19 @@ impl Hud {
                             Align::Left,
                         ),
                     }
-                    // The edit button: edit_key.png at 70% of 1rem.
-                    let b = ui.r(1.0);
-                    let s = b * 0.7;
+                    // The edit button: edit_key.png at 70% of 1rem,
+                    // `scale(1.5)` under the mouse.
+                    let plain = Self::waypoint_edit_rect(ui, rect, 1.0);
+                    let grow = mouse.is_some_and(|m| plain.contains(m[0], m[1]));
+                    let b = Self::waypoint_edit_rect(ui, rect, if grow { 1.5 } else { 1.0 });
+                    let s = b.w * 0.7;
                     let px = s.round().max(1.0) as u32;
                     if let Some(region) = canvas.assets.ui_image("icons/edit_key.png", px, px) {
-                        let bx = rect.x + rect.w - b / 2.0;
+                        let (bx, by) = (b.x + b.w / 2.0, b.y + b.h / 2.0);
                         canvas.sprite(
                             S,
                             &region,
-                            Rect::new(bx - s / 2.0, mid - s / 2.0, s, s),
+                            Rect::new(bx - s / 2.0, by - s / 2.0, s, s),
                             Rgba::WHITE.with_alpha(alpha),
                         );
                     }

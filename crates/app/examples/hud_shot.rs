@@ -1,7 +1,8 @@
 //! Renders the game with its HUD offscreen, the way a player sees it:
 //! `cargo run -p shapez-app --example hud_shot -- OUTDIR [WIDTH HEIGHT]`.
 //! Writes `hud.png` (playing, a belt selected), `shop.png`, `unlock.png`
-//! and `notification.png`.
+//! `notification.png`, and the markers: `marker-dialog.png`,
+//! `markers.png` (the list) and `markers-overview.png`.
 
 use std::path::PathBuf;
 
@@ -88,6 +89,33 @@ fn main() {
     shot(&mut game, "shop.png");
     game.key_down(Key::Escape);
     game.key_up(Key::Escape);
+
+    // Markers: the name dialog, then the list and the map overview.
+    game.camera.center = [-320.0, -320.0];
+    game.key_down(Key::ch('M'));
+    game.key_up(Key::ch('M'));
+    game.text_input("iron works");
+    run(&mut game, 10);
+    shot(&mut game, "marker-dialog.png");
+    game.key_down(Key::Enter);
+    game.key_up(Key::Enter);
+    game.camera.center = [480.0, 160.0];
+    game.key_down(Key::ch('M'));
+    game.key_up(Key::ch('M'));
+    game.text_input("CuCuCuCu");
+    game.key_down(Key::Enter);
+    game.key_up(Key::Enter);
+    game.hud.notifications.clear();
+    game.camera.center = [0.0, 0.0];
+    run(&mut game, 10);
+    shot(&mut game, "markers.png");
+    game.camera.zoom = 0.4;
+    game.controls.desired_zoom = None;
+    // (Faded in by the draws, which `run` skips.)
+    game.markers.opacity = 1.0;
+    run(&mut game, 2);
+    shot(&mut game, "markers-overview.png");
+    game.camera.zoom = 1.0;
 
     // The level-complete screen, after its button unlocks.
     game.world.hub_goals.on_goal_completed(1234);

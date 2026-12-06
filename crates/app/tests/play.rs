@@ -835,3 +835,152 @@ fn the_game_asks_for_upstreams_sounds() {
     press(&mut game, Key::ch('C'));
     assert_eq!(audio::take(), vec![Sound::UiError]);
 }
+
+#[test]
+fn markers_are_made_renamed_deleted_and_used_on_the_overview() {
+    use shapez_app::audio::{self, Sound};
+    let dir = temp_dir("markers");
+    let mut game = new_game(&dir);
+    frames(&mut game, 2);
+    game.camera.zoom = 1.0;
+    game.camera.center = [320.0, -96.0];
+    assert_eq!(game.extras.waypoints.len(), 1, "the hub's");
+
+    // M names a marker at the camera's center; an empty name is refused.
+    press(&mut game, Key::ch('M'));
+    assert!(game.dialogs.is_open());
+    press(&mut game, Key::Enter);
+    assert!(game.dialogs.is_open(), "an empty name is invalid");
+    // The description links the shape viewer.
+    let link = {
+        let mut list = DrawList::default();
+        let canvas = Canvas::new(&mut list, &mut game.assets, game.camera, game.dpr);
+        game.dialogs
+            .link_rect(&canvas)
+            .expect("the shape viewer link")
+    };
+    click(&mut game, center(link), MouseButton::Left);
+    assert_eq!(
+        game.dialogs.open_url.take(),
+        Some("https://viewer.shapez.io")
+    );
+    assert!(game.dialogs.is_open());
+    // The link took the focus; a click on the box gives it back.
+    let input = {
+        let mut list = DrawList::default();
+        let canvas = Canvas::new(&mut list, &mut game.assets, game.camera, game.dpr);
+        game.dialogs.input_rect(&canvas).expect("the name box")
+    };
+    click(&mut game, center(input), MouseButton::Left);
+    game.dialogs.focused_input().expect("focused again");
+    game.text_input("base");
+    press(&mut game, Key::Enter);
+    assert!(!game.dialogs.is_open());
+    let base = &game.extras.waypoints[1];
+    assert_eq!(base.label.as_deref(), Some("base"));
+    assert_eq!((base.center.x, base.center.y), (320.0, -96.0));
+    assert_eq!(base.layer, Layer::Regular);
+
+    // The list stays sorted, with the hub first.
+    game.camera.center = [-640.0, 320.0];
+    press(&mut game, Key::ch('M'));
+    game.text_input("Alpha");
+    press(&mut game, Key::Enter);
+    let labels: Vec<_> = game
+        .extras
+        .waypoints
+        .iter()
+        .map(|w| w.label.clone())
+        .collect();
+    assert_eq!(
+        labels,
+        vec![None, Some("Alpha".into()), Some("base".into())]
+    );
+
+    // The list's edit button renames one.
+    let (_, edit) = {
+        let mut list = DrawList::default();
+        let canvas = Canvas::new(&mut list, &mut game.assets, game.camera, game.dpr);
+        Hud::waypoint_row_rects(&canvas, &game.extras, 2).expect("base's row")
+    };
+    click(&mut game, center(edit), MouseButton::Left);
+    assert!(game.dialogs.is_open());
+    // The old name is there, selected (`focus()` then `select()`).
+    let input = game.dialogs.focused_input().expect("the name box");
+    assert_eq!(input.value, "base");
+    assert_eq!(input.selected_text(), "base");
+    game.text_input("base two");
+    press(&mut game, Key::Enter);
+    assert_eq!(game.extras.waypoints[2].label.as_deref(), Some("base two"));
+
+    // On the overview a right click on empty map makes a marker there.
+    game.camera.zoom = 0.5;
+    game.camera.center = [0.0, 0.0];
+    frames(&mut game, 1);
+    let spot = [200.0, 500.0];
+    let (wx, wy) = game.camera.screen_to_world(spot[0], spot[1]);
+    click(&mut game, spot, MouseButton::Right);
+    assert!(game.dialogs.is_open());
+    game.text_input("far");
+    press(&mut game, Key::Enter);
+    let far = game
+        .extras
+        .waypoints
+        .iter()
+        .position(|w| w.label.as_deref() == Some("far"))
+        .expect("far");
+    let w = &game.extras.waypoints[far];
+    assert_eq!((w.center.x as f32, w.center.y as f32), (wx, wy));
+
+    // A left click on it moves the camera there.
+    let (sx, sy) = game.camera.world_to_screen(wx, wy);
+    audio::take();
+    click(&mut game, [sx, sy - 4.0], MouseButton::Left);
+    assert_eq!(audio::take(), vec![Sound::UiClick]);
+    assert_eq!(game.controls.desired_center, Some([wx, wy]));
+
+    // The hub's can't be edited: a right click on it errors.
+    frames(&mut game, 120);
+    game.camera.zoom = 0.5;
+    game.camera.center = [0.0, 0.0];
+    frames(&mut game, 1);
+    let hub = &game.extras.waypoints[0];
+    let (hx, hy) = game
+        .camera
+        .world_to_screen(hub.center.x as f32, hub.center.y as f32);
+    frames(&mut game, 6);
+    audio::take();
+    click(&mut game, [hx, hy - 4.0], MouseButton::Right);
+    assert_eq!(audio::take(), vec![Sound::UiError]);
+    assert!(!game.dialogs.is_open());
+
+    // A right click on another edits it; delete removes it.
+    let (bx, by) = game.camera.world_to_screen(320.0, -96.0);
+    click(&mut game, [bx, by - 4.0], MouseButton::Right);
+    assert!(game.dialogs.is_open());
+    let delete = {
+        let mut list = DrawList::default();
+        let canvas = Canvas::new(&mut list, &mut game.assets, game.camera, game.dpr);
+        game.dialogs.button_rect(&canvas, 0).expect("delete")
+    };
+    click(&mut game, center(delete), MouseButton::Left);
+    assert!(!game.dialogs.is_open());
+    assert!(
+        !game
+            .extras
+            .waypoints
+            .iter()
+            .any(|w| w.label.as_deref() == Some("base two"))
+    );
+
+    // The marker survives a save and load.
+    game.save().expect("save");
+    let loaded = new_game(&dir);
+    assert!(
+        loaded
+            .extras
+            .waypoints
+            .iter()
+            .any(|w| w.label.as_deref() == Some("far"))
+    );
+}

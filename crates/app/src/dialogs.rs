@@ -55,6 +55,11 @@ pub enum Purpose {
         entity: EntityId,
         delete_on_cancel: bool,
     },
+    /// `requestSaveMarker` for a new marker: `ok` adds it.
+    CreateMarker,
+    /// `requestSaveMarker` for waypoint `i`: `ok` renames it, `delete`
+    /// deletes it.
+    EditMarker(usize),
 }
 
 /// `info` or `warning` (`showInfo`, `showWarning`). The type only adds a
@@ -129,12 +134,15 @@ pub enum Validator {
     None,
     /// `parseSignalCode(entity, value) !== null`.
     SignalCode { wired: bool },
+    /// A marker's name: not empty, and shorter than 71 (UTF-16 units)
+    /// unless it is a shape's short key.
+    MarkerName,
 }
 
 impl Validator {
     fn parse(self, value: &str) -> Option<Item> {
         match self {
-            Validator::None => None,
+            Validator::None | Validator::MarkerName => None,
             Validator::SignalCode { wired } => {
                 crate::constant_signal::parse_signal_code(value, wired)
             }
@@ -145,6 +153,12 @@ impl Validator {
         match self {
             Validator::None => true,
             Validator::SignalCode { .. } => self.parse(value).is_some(),
+            Validator::MarkerName => {
+                let len = value.encode_utf16().count();
+                len > 0
+                    && (len < crate::waypoints::MAX_LABEL_LENGTH
+                        || shapez_sim::shape::Shape::is_valid_short_key(value))
+            }
         }
     }
 }
@@ -465,6 +479,8 @@ pub struct Dialogs {
     pub open_url: Option<&'static str>,
     /// A drag selecting in the focused text box.
     selecting: bool,
+    /// The text box's value when its form was confirmed (`getValue()`).
+    pub answered_text: Option<String>,
 }
 
 impl Dialogs {
@@ -567,6 +583,12 @@ impl Dialogs {
         self.show(purpose, Kind::Info, title, desc, buttons, now);
         if let Some(d) = self.stack.last_mut() {
             d.form = Some(form);
+            // `DialogWithForm`: `enterHandler = confirmButtonId` ("ok").
+            for b in &mut d.buttons {
+                if b.id == "ok" {
+                    b.enter = true;
+                }
+            }
         }
     }
 
@@ -616,6 +638,7 @@ impl Dialogs {
                 return None;
             }
             item = form.validator.parse(&form.input.value);
+            self.answered_text = Some(form.input.value.clone());
         }
         let dialog = self.stack.pop()?;
         self.pressed = None;
@@ -738,11 +761,17 @@ impl Dialogs {
         // 1.1rem 1.2rem` around a 2.1rem line). The content scrolls, so the
         // last margin counts.
         let text_h = lines.len() as f32 * r(1.7);
+        // A form without items has no chooser, one with a `null` label no
+        // `<label>` (the marker's).
         let form = dialog.form.as_ref().map(|form| {
             let rows = form.items.len().div_ceil(10);
             let chooser_top = text_h + r(1.0);
             let chooser_h = rows as f32 * r(2.5) + rows.saturating_sub(1) as f32 * r(0.5);
-            let label_top = chooser_top + chooser_h + r(1.0);
+            let label_top = if rows == 0 {
+                text_h
+            } else {
+                chooser_top + chooser_h + r(1.0)
+            };
             let label_lines = layout_rich_text(canvas, &form.label, r(1.3), content_w);
             let input_top = label_top + label_lines.len() as f32 * r(1.7) + r(1.0);
             (chooser_top, label_top, label_lines, input_top)
@@ -808,7 +837,21 @@ impl Dialogs {
         let mut label_lines = Vec::new();
         let mut input = None;
         let mut links = Vec::new();
-        if let (Some(f), Some((chooser_top, label_rel, lines, input_rel))) = (&dialog.form, form) {
+        // Links in the text (`fillInLinkIntoTranslation`), then the label's.
+        for (n, line) in lines.iter().enumerate() {
+            for frag in line.iter().filter(|f| f.link) {
+                links.push(Rect::new(
+                    x0 + frag.x,
+                    content_top + n as f32 * r(1.7),
+                    canvas.measure(S, &frag.text, r(1.3), false),
+                    r(1.7),
+                ));
+            }
+        }
+        if let (Some(f), Some((chooser_top, label_rel, label_lines_, input_rel))) =
+            (&dialog.form, form)
+        {
+            let lines = label_lines_;
             let gap = r(0.3);
             let cell_w = (content_w - 9.0 * gap) / 10.0;
             items = (0..f.items.len())
@@ -1028,22 +1071,15 @@ impl Dialogs {
         // `.content`: #aaa in the dark theme.
         let content = if dark { Rgba::hex(0xaaaaaa) } else { BODY_TEXT };
         let text = content.with_alpha(opacity);
-        for (n, line) in layout.lines.iter().enumerate() {
-            let top = layout.content_top + n as f32 * r(1.7);
-            for frag in line {
-                text_line(
-                    canvas,
-                    &frag.text,
-                    x0 + frag.x,
-                    top,
-                    r(1.7),
-                    r(1.3),
-                    DOM_BOLD && frag.bold,
-                    text,
-                    Align::Left,
-                );
-            }
-        }
+        draw_rich_lines(
+            canvas,
+            ui,
+            &layout.lines,
+            x0,
+            layout.content_top,
+            text,
+            opacity,
+        );
         if let (Some(form), Some(input_rect)) = (&dialog.form, layout.input) {
             self.draw_form(
                 canvas, ui, form, &layout, input_rect, mouse, now, opacity, text,
@@ -1192,38 +1228,17 @@ impl Dialogs {
                 _ => canvas.item(S, item, cx, cy, b.w, a),
             }
         }
-        // The `<label>`: its link is an `<a>` (`$colorBlueBright`, the
-        // user agent's underline).
+        // The `<label>`.
         let x0 = layout.inner.x + r(1.2);
-        let link = BLUE.with_alpha(opacity);
-        for (n, line) in layout.label_lines.iter().enumerate() {
-            let top = layout.label_top + n as f32 * r(1.7);
-            for frag in line {
-                let color = if frag.link { link } else { text };
-                text_line(
-                    canvas,
-                    &frag.text,
-                    x0 + frag.x,
-                    top,
-                    r(1.7),
-                    r(1.3),
-                    DOM_BOLD && frag.bold,
-                    color,
-                    Align::Left,
-                );
-                if frag.link {
-                    let (asc, desc) = canvas.assets.font.line_metrics(r(1.3));
-                    let baseline = top + (r(1.7) - (asc + desc)) / 2.0 + asc;
-                    let w = canvas.measure(S, &frag.text, r(1.3), false);
-                    let thickness = (r(1.3) / 15.0).max(1.0);
-                    canvas.fill(
-                        S,
-                        Rect::new(x0 + frag.x, baseline + r(1.3) * 0.1, w, thickness),
-                        link,
-                    );
-                }
-            }
-        }
+        draw_rich_lines(
+            canvas,
+            ui,
+            &layout.label_lines,
+            x0,
+            layout.label_top,
+            text,
+            opacity,
+        );
         // The text box: red while its value is invalid (`errored`).
         let bg = if form.is_valid() {
             INPUT_BG
@@ -1337,6 +1352,49 @@ impl Dialogs {
         let dialog = self.stack.last()?;
         let ui = Ui::new(canvas.camera.viewport);
         Some(Self::layout(canvas, &ui, dialog).inner)
+    }
+}
+
+/// Lines of rich text at 1.3rem on 1.7rem lines; a link is an `<a>`
+/// (`$colorBlueBright`, the user agent's underline).
+fn draw_rich_lines(
+    canvas: &mut Canvas,
+    ui: &Ui,
+    lines: &[Vec<crate::hud::RichFragment>],
+    x0: f32,
+    top0: f32,
+    text: Rgba,
+    opacity: f32,
+) {
+    let r = |v: f32| ui.r(v);
+    let link = BLUE.with_alpha(opacity);
+    for (n, line) in lines.iter().enumerate() {
+        let top = top0 + n as f32 * r(1.7);
+        for frag in line {
+            let color = if frag.link { link } else { text };
+            text_line(
+                canvas,
+                &frag.text,
+                x0 + frag.x,
+                top,
+                r(1.7),
+                r(1.3),
+                DOM_BOLD && frag.bold,
+                color,
+                Align::Left,
+            );
+            if frag.link {
+                let (asc, desc) = canvas.assets.font.line_metrics(r(1.3));
+                let baseline = top + (r(1.7) - (asc + desc)) / 2.0 + asc;
+                let w = canvas.measure(S, &frag.text, r(1.3), false);
+                let thickness = (r(1.3) / 15.0).max(1.0);
+                canvas.fill(
+                    S,
+                    Rect::new(x0 + frag.x, baseline + r(1.3) * 0.1, w, thickness),
+                    link,
+                );
+            }
+        }
     }
 }
 

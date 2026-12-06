@@ -22,4 +22,5 @@ pub mod shape_tooltip;
 pub mod shell;
 pub mod statistics;
 pub mod textual;
+pub mod waypoints;
 pub mod wire_info;
