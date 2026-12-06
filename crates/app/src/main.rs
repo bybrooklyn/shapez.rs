@@ -249,7 +249,7 @@ impl Running {
         let dt = now.duration_since(self.last_frame).as_secs_f64() * 1000.0;
         self.last_frame = now;
         if self.wheel_delta != 0.0 {
-            self.game.wheel(self.wheel_delta < 0.0);
+            self.game.wheel(self.wheel_delta);
             self.wheel_delta = 0.0;
         }
         self.game.frame(dt);

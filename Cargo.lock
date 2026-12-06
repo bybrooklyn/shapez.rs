@@ -1950,6 +1950,7 @@ dependencies = [
  "shapez-render",
  "shapez-save",
  "shapez-sim",
+ "tiny-skia",
  "wgpu",
  "winit",
 ]

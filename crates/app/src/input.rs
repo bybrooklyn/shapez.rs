@@ -56,6 +56,7 @@ pub mod bindings {
 
     // ingame
     pub const MENU_OPEN_SHOP: Key = Key::Char('F');
+    pub const MENU_OPEN_STATS: Key = Key::Char('G');
     pub const MENU_CLOSE: Key = Key::Char('Q');
     pub const TOGGLE_HUD: Key = Key::F2;
 

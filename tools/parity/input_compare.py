@@ -17,7 +17,7 @@ with open(ours_path) as f:
     ours = json.load(f)
 
 problems = []
-for key in ("selected", "shop", "menu", "dialogs"):
+for key in ("selected", "shop", "menu", "stats", "stats_view", "dialogs"):
     if up[key] != ours[key]:
         problems.append(f"{key}: upstream {up[key]!r}, ours {ours[key]!r}")
 ue = [tuple(e) for e in up["entities"]]

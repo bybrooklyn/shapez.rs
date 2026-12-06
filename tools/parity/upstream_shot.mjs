@@ -33,6 +33,9 @@ win.on("pageerror", e => console.error("upstream page error:", e.message));
 await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1280, 720));
 await win.waitForSelector(".resumeGame", { timeout: 60000 });
 await win.waitForTimeout(1000);
+// $MAIN_MENU: stay on the main menu (no game is loaded).
+const mainMenu = !!process.env.MAIN_MENU;
+if (!mainMenu) {
 await win.click(".resumeGame");
 // Freeze on the first frame the game root exists, before it ticks.
 await win.waitForFunction(
@@ -58,10 +61,11 @@ await win.waitForFunction(() => window.globalRoot.gameInitialized, null, { timeo
 if (process.env.SETUP) {
     await win.evaluate(src => new Function("root", src)(window.globalRoot), process.env.SETUP);
 }
+}
 // A free spot, away from screen edges (edge panning) and HUD parts.
 await win.mouse.move(+(process.env.MOUSE_X || 640), +(process.env.MOUSE_Y || 300));
 await win.waitForTimeout(+settle);
-const info = await win.evaluate(() => {
+const info = mainMenu ? { mainMenu: true } : await win.evaluate(() => {
     const r = window.globalRoot;
     return {
         center: [r.camera.center.x, r.camera.center.y],

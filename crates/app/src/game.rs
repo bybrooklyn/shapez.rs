@@ -9,8 +9,8 @@ use shapez_render::camera::Camera;
 use shapez_render::canvas::Canvas;
 use shapez_render::draw::DrawList;
 use shapez_render::format::format_big_number_full;
-use shapez_render::strings::dialogs as T;
 use shapez_render::scene::Scene;
+use shapez_render::strings::dialogs as T;
 use shapez_save::SaveStore;
 use shapez_sim::building::MetaBuilding;
 use shapez_sim::geometry::Vec2;
@@ -24,6 +24,7 @@ use crate::input::{Key, MouseButton, bindings};
 use crate::mass_select::{MassAction, MassSelector};
 use crate::placer::{MAP_OVERVIEW_MIN_ZOOM, Mods, Placer};
 use crate::settings_menu::{MenuButton, SettingsMenu};
+use crate::statistics::Statistics;
 
 /// The simulation's tick rate (`globalConfig.defaultUpdateRate` at 60 Hz).
 pub const TICK_RATE: f64 = 60.0;
@@ -60,6 +61,7 @@ pub struct Game {
     pub dialogs: Dialogs,
     /// `HUDSettingsMenu`: the pause menu.
     pub settings_menu: SettingsMenu,
+    pub statistics: Statistics,
     /// A screen the game asks to go to (`goToSettings`, `goBackToMenu`),
     /// for the app to act on.
     pub request: Option<StateRequest>,
@@ -112,6 +114,7 @@ impl Game {
             mass: MassSelector::default(),
             dialogs: Dialogs::default(),
             settings_menu: SettingsMenu::default(),
+            statistics: Statistics::default(),
             request: None,
             paused_render: None,
             hud,
@@ -208,6 +211,10 @@ impl Game {
             Some(HudAction::OpenSettingsMenu) => {
                 self.settings_menu.show(&self.world, self.realtime);
             }
+            Some(HudAction::OpenStatistics) => {
+                self.statistics
+                    .show(&self.world, &self.extras, self.realtime);
+            }
             Some(HudAction::Save) => {
                 if let Err(e) = self.save() {
                     eprintln!("saving failed: {e}");
@@ -263,6 +270,16 @@ impl Game {
             }
             return;
         }
+        if self.statistics.visible {
+            if !repeat
+                && (key == bindings::BACK
+                    || key == bindings::MENU_CLOSE
+                    || key == bindings::MENU_OPEN_STATS)
+            {
+                self.statistics.close();
+            }
+            return;
+        }
         // The level-complete screen takes all keys.
         if self.hud.unlock.is_some() {
             return;
@@ -283,6 +300,10 @@ impl Game {
         let overview = self.map_overview();
         match key {
             k if k == bindings::MENU_OPEN_SHOP => self.hud.open_shop(),
+            k if k == bindings::MENU_OPEN_STATS => {
+                self.statistics
+                    .show(&self.world, &self.extras, self.realtime);
+            }
             k if k == bindings::BACK => {
                 // The mass selector's handler was added to the top; the
                 // settings menu's comes after the placers'.
@@ -415,7 +436,10 @@ impl Game {
 
     /// Whether something covers the game (`isBlockingOverlay`).
     fn blocking_overlay(&self) -> bool {
-        self.dialogs.is_open() || self.settings_menu.visible || self.hud.blocking_overlay_open()
+        self.dialogs.is_open()
+            || self.settings_menu.visible
+            || self.statistics.is_blocking()
+            || self.hud.blocking_overlay_open()
     }
 
     /// A click on a settings menu button.
@@ -437,6 +461,7 @@ impl Game {
         // A dialog covers the screen.
         if self.dialogs.mouse_down(&canvas, pos, self.realtime)
             || self.settings_menu.mouse_down(&canvas, pos)
+            || self.statistics.mouse_down(&canvas, pos)
         {
             return;
         }
@@ -466,6 +491,10 @@ impl Game {
 
     pub fn mouse_move(&mut self, pos: [f32; 2]) {
         self.mouse = Some(pos);
+        if self.statistics.visible && !self.dialogs.is_open() {
+            let canvas = Canvas::new(&mut self.scratch, &mut self.assets, self.camera, self.dpr);
+            self.statistics.mouse_move(&canvas, pos);
+        }
         if self.blocking_overlay() {
             return;
         }
@@ -502,6 +531,12 @@ impl Game {
             }
             return;
         }
+        if self.statistics.visible {
+            self.statistics
+                .mouse_up(&canvas, pos, &self.world, &self.extras, self.realtime);
+            self.controls.stop_drag();
+            return;
+        }
         let action = self.hud.mouse_up(
             &canvas,
             pos,
@@ -523,12 +558,19 @@ impl Game {
         self.mouse = None;
     }
 
-    /// The wheel: `zoom_in` for `deltaY < 0`.
-    pub fn wheel(&mut self, zoom_in: bool) {
+    /// The wheel (`deltaY`, browser sign): scrolls the statistics, or zooms
+    /// in for `deltaY < 0`.
+    pub fn wheel(&mut self, delta_y: f64) {
+        if self.statistics.visible && !self.dialogs.is_open() {
+            let canvas = Canvas::new(&mut self.scratch, &mut self.assets, self.camera, self.dpr);
+            self.statistics.wheel(&canvas, self.mouse, delta_y);
+            return;
+        }
         if self.blocking_overlay() {
             return;
         }
-        self.controls.wheel(&mut self.camera, zoom_in, self.mouse);
+        self.controls
+            .wheel(&mut self.camera, delta_y < 0.0, self.mouse);
     }
 
     // ---- frames ----------------------------------------------------------
@@ -576,6 +618,7 @@ impl Game {
         self.mass.on_building_selected(self.placer.current());
         self.mass.prune(&self.world);
         self.hud.update(&self.world, self.realtime);
+        self.statistics.update(&self.world, &self.extras);
 
         if self.savegame.is_some()
             && self.realtime - self.last_save >= AUTOSAVE_SECONDS
@@ -611,9 +654,18 @@ impl Game {
                 anything_selected: !self.mass.selected.is_empty(),
             },
             // The dialog's overlay takes the pointer.
+            self.mouse.filter(|_| {
+                !self.dialogs.is_open() && !self.settings_menu.visible && !self.statistics.visible
+            }),
+            overview,
+            self.realtime,
+        );
+        self.statistics.draw(
+            &mut canvas,
+            &self.world,
+            &self.extras,
             self.mouse
                 .filter(|_| !self.dialogs.is_open() && !self.settings_menu.visible),
-            overview,
             self.realtime,
         );
         self.settings_menu.draw(

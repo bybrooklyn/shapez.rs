@@ -84,6 +84,29 @@ for (const raw of lines) {
         case "wait":
             await win.waitForTimeout(+a);
             continue;
+        case "stats_demo":
+            // Made-up statistics, the same input_replay's stats_demo fills.
+            // This dev build cuts analytics slices of 1 s, not 10; the rate
+            // shapez.rs shows is per 10 s slice, so divide here to match.
+            await win.evaluate(() => {
+                const root = window.globalRoot;
+                const pa = root.productionAnalytics;
+                const P = pa.history.produced;
+                const D = pa.history.delivered;
+                for (let i = 0; i < P.length; i++) {
+                    P[i]["CuCuCuCu"] = ((i * 37) % 23) + 5;
+                    if (i >= 60) P[i]["RuRuRuRu"] = (i - 60) * 2;
+                    if (i == 95) P[i]["SuSuSuSu"] = 7;
+                    if (i == 98) P[i]["WuWuWuWu"] = 12;
+                    if (i >= 90) P[i]["CuRuSuWu"] = 3;
+                    if (i >= 50) D[i]["CuCuCuCu"] = i % 5;
+                }
+                root.hubGoals.storedShapes["CuCuCuCu"] = 1234567;
+                root.hubGoals.storedShapes["RuRuRuRu"] = 42;
+                const raw = pa.getCurrentShapeRateRaw.bind(pa);
+                pa.getCurrentShapeRateRaw = (source, def) => raw(source, def) / 10;
+            });
+            continue;
         default:
             throw new Error(`can't read ${JSON.stringify(line)}`);
     }
@@ -108,6 +131,8 @@ const state = await win.evaluate(() => {
         selected: meta ? meta.getId() : null,
         shop: !!(r.hud.parts.shop && r.hud.parts.shop.visible),
         menu: !!r.hud.parts.settingsMenu.visible,
+        stats: !!r.hud.parts.statistics.visible,
+        stats_view: (s => [s.dataSource, s.displayMode, s.sorted, s.currentUnit])(r.hud.parts.statistics),
         dialogs: r.hud.parts.dialogs.dialogStack.length,
         entities,
     };

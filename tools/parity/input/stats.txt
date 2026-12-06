@@ -1,0 +1,41 @@
+# The statistics: G opens it on made-up numbers; the source, unit, sorting
+# and view buttons; Q, Escape and G close it.
+move 640 690
+stats_demo
+key g
+wait 400
+shot detailed.png
+move 970 80
+shot hover.png
+move 478 122
+down left
+up left
+wait 300
+shot delivered.png
+move 588 122
+down left
+up left
+move 950 122
+down left
+up left
+wait 300
+shot icons_stored.png
+move 781 122
+down left
+up left
+move 822 122
+down left
+up left
+move 355 122
+down left
+up left
+wait 300
+shot icons_unsorted.png
+key q
+key g
+key Escape
+key g
+key g
+key g
+move 640 690
+wait 300

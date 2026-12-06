@@ -138,11 +138,78 @@ impl ProductionAnalytics {
         slices[slices.len() - 2].get(&definition.to_short_key())
     }
 
+    /// `getPastShapeRate(dataSource, definition, historyOffset)`: the count
+    /// `offset` finished slices back (0 is the last finished one).
+    pub fn past_shape_rate(&self, source: DataSource, key: &str, offset: usize) -> i64 {
+        assert!(
+            offset < STATISTICS_GRAPH_SLICES - 1,
+            "Invalid slice offset: {offset}"
+        );
+        let slices = &self.history[source as usize];
+        slices[slices.len() - 2 - offset].get(key)
+    }
+
+    /// `getCurrentShapeRatesRaw(dataSource)`: the last finished slice, plus
+    /// every shape seen in the ten slices before it at 0, in the order a
+    /// JS object would keep them.
+    pub fn current_shape_rates_raw(&self, source: DataSource) -> CountMap {
+        let slices = &self.history[source as usize];
+        let mut values = slices[slices.len() - 2].clone();
+        for i in 0..10 {
+            let Some(past) = (slices.len() - 2)
+                .checked_sub(i + 1)
+                .and_then(|j| slices.get(j))
+            else {
+                continue;
+            };
+            for (key, _) in &past.entries {
+                values.add(key, 0);
+            }
+        }
+        values
+    }
+
     /// `update()`, called by the game loop once per frame after the ticks.
     pub fn update(&mut self, now: f64, stored_shapes: &CountMap) {
         if now - self.last_analytics_slice > ANALYTICS_SLICE_DURATION_SECONDS {
             self.last_analytics_slice = now;
             self.start_new_slice(stored_shapes);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rates_read_the_finished_slices() {
+        let mut a = ProductionAnalytics::new(&CountMap::default());
+        // Slice k gets "A" k times; "B" only in an old slice; "C" now.
+        a.history[DataSource::Produced as usize]
+            .back_mut()
+            .unwrap()
+            .add("B", 4);
+        for k in 1..=12 {
+            a.start_new_slice(&CountMap::default());
+            a.history[DataSource::Produced as usize]
+                .back_mut()
+                .unwrap()
+                .add("A", k);
+        }
+        a.history[DataSource::Produced as usize]
+            .back_mut()
+            .unwrap()
+            .add("C", 1);
+        a.start_new_slice(&CountMap::default());
+        assert_eq!(a.past_shape_rate(DataSource::Produced, "A", 0), 12);
+        assert_eq!(a.past_shape_rate(DataSource::Produced, "A", 3), 9);
+        // "B" was 12 slices back, past the ten getCurrentShapeRatesRaw looks
+        // at; "C" is in the last finished slice, before "A".
+        let raw = a.current_shape_rates_raw(DataSource::Produced);
+        assert_eq!(raw.entries, vec![("A".to_owned(), 12), ("C".to_owned(), 1)]);
+        a.start_new_slice(&CountMap::default());
+        let raw = a.current_shape_rates_raw(DataSource::Produced);
+        assert_eq!(raw.entries, vec![("A".to_owned(), 0), ("C".to_owned(), 0)]);
     }
 }

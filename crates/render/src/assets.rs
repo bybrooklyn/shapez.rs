@@ -124,6 +124,8 @@ pub struct Assets {
     pub font: Font,
     white: Region,
     shapes: HashMap<(Shape, u32), Region>,
+    /// What [`Assets::versioned`] last drew under each key, and when.
+    versions: HashMap<String, (u64, u64)>,
     glyphs: HashMap<(char, u32, bool, u8), Option<Glyph>>,
     /// The animated GIF last asked for, its frames already scaled and
     /// clipped: `(key, frames, frame in the atlas slot, atlas generation)`.
@@ -161,7 +163,8 @@ impl Assets {
     /// Loads every sprite from `res`.
     pub fn load_from(res: Resources) -> Result<Assets, ImageError> {
         let mut atlas = Atlas::new(ATLAS_SIZE, ATLAS_MIPS);
-        let sprite = |rel: String, scale_to| load(&res, &format!("res_raw/sprites/{rel}"), scale_to);
+        let sprite =
+            |rel: String, scale_to| load(&res, &format!("res_raw/sprites/{rel}"), scale_to);
         let white = atlas
             .insert("white", &Image::filled(8, 8, [255; 4]))
             .expect("atlas room");
@@ -228,6 +231,7 @@ impl Assets {
             font: Font::new(),
             white,
             shapes: HashMap::new(),
+            versions: HashMap::new(),
             resources: res,
             glyphs: HashMap::new(),
             gif: None,
@@ -303,6 +307,33 @@ impl Assets {
                     .expect("an image fits an empty atlas")
             }
         }
+    }
+
+    /// A dynamic image under `key` that changes over time (a statistics
+    /// graph): `make` runs when `version` differs from the one last drawn
+    /// there, or the atlas dropped it, and its pixels replace the old ones.
+    pub fn versioned(&mut self, key: &str, version: u64, make: impl FnOnce() -> Image) -> Region {
+        let generation = self.atlas.generation;
+        if self.versions.get(key) == Some(&(version, generation))
+            && let Some(r) = self.atlas.get(key)
+        {
+            return r;
+        }
+        let image = make();
+        let region = match self.atlas.overwrite(key, &image) {
+            Some(r) => r,
+            None => {
+                self.atlas.reset_dynamic();
+                self.shapes.clear();
+                self.glyphs.clear();
+                self.atlas
+                    .insert(key, &image)
+                    .expect("an image fits an empty atlas")
+            }
+        };
+        self.versions
+            .insert(key.to_string(), (version, self.atlas.generation));
+        region
     }
 
     /// A picture from upstream's `res/ui` (`rel` is relative to it), scaled

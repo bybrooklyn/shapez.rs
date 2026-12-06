@@ -160,25 +160,44 @@ impl<'a> Canvas<'a> {
     /// A filled rectangle with rounded corners (solid color), made of a
     /// center cross and four quarter circles drawn as small quads.
     pub fn rounded_rect(&mut self, space: Space, rect: Rect, radius: f32, color: Rgba) {
+        self.rounded_rect_corners(space, rect, radius, [true; 4], color);
+    }
+
+    /// A filled rectangle with only some corners rounded (top left, top
+    /// right, bottom right, bottom left), as `border-top-left-radius` and
+    /// friends draw. No pixel is covered twice, so translucent colors blend
+    /// once.
+    pub fn rounded_rect_corners(
+        &mut self,
+        space: Space,
+        rect: Rect,
+        radius: f32,
+        corners: [bool; 4],
+        color: Rgba,
+    ) {
         let r = radius.min(rect.w / 2.0).min(rect.h / 2.0);
-        if r <= 0.0 {
+        if r <= 0.0 || corners == [false; 4] {
             self.fill(space, rect, color);
             return;
         }
-        // Middle column and the two side strips.
+        let [tl, tr, br, bl] = corners;
+        let cut = |c: bool| if c { r } else { 0.0 };
+        // Middle column, then the two side strips cut where a corner is.
         self.fill(
             space,
             Rect::new(rect.x + r, rect.y, rect.w - 2.0 * r, rect.h),
             color,
         );
+        let (lt, lb) = (cut(tl), cut(bl));
         self.fill(
             space,
-            Rect::new(rect.x, rect.y + r, r, rect.h - 2.0 * r),
+            Rect::new(rect.x, rect.y + lt, r, rect.h - lt - lb),
             color,
         );
+        let (rt, rb) = (cut(tr), cut(br));
         self.fill(
             space,
-            Rect::new(rect.x + rect.w - r, rect.y + r, r, rect.h - 2.0 * r),
+            Rect::new(rect.x + rect.w - r, rect.y + rt, r, rect.h - rt - rb),
             color,
         );
         // Corners from the round "dot" sprite, one quadrant each.
@@ -187,26 +206,31 @@ impl<'a> Canvas<'a> {
         let half_h = dot.h / 2;
         let size = self.assets.atlas.size();
         let quads = [
-            (dot.sub(0, 0, half_w, half_h, size), rect.x, rect.y),
+            (tl, dot.sub(0, 0, half_w, half_h, size), rect.x, rect.y),
             (
+                tr,
                 dot.sub(half_w, 0, half_w, half_h, size),
                 rect.x + rect.w - r,
                 rect.y,
             ),
             (
+                bl,
                 dot.sub(0, half_h, half_w, half_h, size),
                 rect.x,
                 rect.y + rect.h - r,
             ),
             (
+                br,
                 dot.sub(half_w, half_h, half_w, half_h, size),
                 rect.x + rect.w - r,
                 rect.y + rect.h - r,
             ),
         ];
-        for (region, x, y) in quads {
-            self.list
-                .sprite(space, &region, Rect::new(x, y, r, r), color);
+        for (on, region, x, y) in quads {
+            if on {
+                self.list
+                    .sprite(space, &region, Rect::new(x, y, r, r), color);
+            }
         }
     }
 }

@@ -9,7 +9,8 @@
 //! `key NAME` (press and release), `keydown NAME`, `keyup NAME`,
 //! `wheel DELTA_Y` (browser sign: negative zooms in), `wait MS`,
 //! `shot NAME.png` (a screenshot into `$SHOT_DIR`, default the current
-//! directory).
+//! directory), `stats_demo` (fills the production statistics and the hub's
+//! storage with the same made-up numbers `upstream_input.mjs` uses).
 //! Key names are Playwright's: `w`, `1`, `Escape`, `Shift`, `Tab`, ...
 //!
 //! Between steps the game runs frames of 1/60 s, as a browser would.
@@ -61,12 +62,21 @@ fn main() {
             ["keydown", k] => game.key_down(key(k).unwrap_or_else(|| bad(()))),
             ["keyup", k] => game.key_up(key(k).unwrap_or_else(|| bad(()))),
             ["wheel", dy] => {
-                let dy: f32 = dy.parse().unwrap();
-                game.wheel(dy < 0.0);
+                game.wheel(dy.parse().unwrap());
             }
             ["shot", name] => {
                 let dir = std::env::var("SHOT_DIR").unwrap_or_else(|_| ".".into());
-                shot(&mut gpu, &mut game, &PathBuf::from(dir).join(name), w as u32, h as u32);
+                shot(
+                    &mut gpu,
+                    &mut game,
+                    &PathBuf::from(dir).join(name),
+                    w as u32,
+                    h as u32,
+                );
+                continue;
+            }
+            ["stats_demo"] => {
+                stats_demo(&mut game.world);
                 continue;
             }
             ["wait", ms] => {
@@ -96,8 +106,12 @@ fn shot(
 ) {
     let (gpu, renderer) = gpu.get_or_insert_with(|| {
         let gpu = Gpu::headless().expect("gpu");
-        let renderer =
-            SpriteRenderer::new(&gpu, wgpu::TextureFormat::Rgba8Unorm, ATLAS_SIZE, ATLAS_MIPS);
+        let renderer = SpriteRenderer::new(
+            &gpu,
+            wgpu::TextureFormat::Rgba8Unorm,
+            ATLAS_SIZE,
+            ATLAS_MIPS,
+        );
         (gpu, renderer)
     });
     let camera = game.camera;
@@ -105,6 +119,33 @@ fn shot(
     renderer.upload(gpu, &game.assets.atlas.take_uploads());
     let image = render_offscreen(gpu, renderer, w, h, [0.0; 4], &camera, &game.list);
     std::fs::write(out, image.to_png()).expect("write png");
+}
+
+/// The numbers of `upstream_input.mjs`'s `stats_demo`, slice by slice.
+fn stats_demo(world: &mut shapez_sim::World) {
+    use shapez_sim::analytics::DataSource;
+    let history = &mut world.analytics.history;
+    for i in 0..history[DataSource::Produced as usize].len() {
+        let p = &mut history[DataSource::Produced as usize][i];
+        p.add("CuCuCuCu", ((i * 37) % 23 + 5) as i64);
+        if i >= 60 {
+            p.add("RuRuRuRu", (i as i64 - 60) * 2);
+        }
+        if i == 95 {
+            p.add("SuSuSuSu", 7);
+        }
+        if i == 98 {
+            p.add("WuWuWuWu", 12);
+        }
+        if i >= 90 {
+            p.add("CuRuSuWu", 3);
+        }
+        if i >= 50 {
+            history[DataSource::Delivered as usize][i].add("CuCuCuCu", (i % 5) as i64);
+        }
+    }
+    world.hub_goals.stored_shapes.add("CuCuCuCu", 1234567);
+    world.hub_goals.stored_shapes.add("RuRuRuRu", 42);
 }
 
 fn button(name: &str) -> Option<MouseButton> {
@@ -162,13 +203,18 @@ fn state_json(game: &Game) -> String {
         .map(|b| format!("\"{}\"", b.id()))
         .unwrap_or_else(|| "null".into());
     format!(
-        "{{\"center\":[{:.3},{:.3}],\"zoom\":{:.5},\"selected\":{},\"shop\":{},\"menu\":{},\"dialogs\":{},\"entities\":[{}]}}\n",
+        "{{\"center\":[{:.3},{:.3}],\"zoom\":{:.5},\"selected\":{},\"shop\":{},\"menu\":{},\"stats\":{},\"stats_view\":{},\"dialogs\":{},\"entities\":[{}]}}\n",
         game.camera.center[0],
         game.camera.center[1],
         game.camera.zoom,
         selected,
         game.hud.shop_open,
         game.settings_menu.visible,
+        game.statistics.visible,
+        {
+            let (source, mode, sorted, unit) = game.statistics.view();
+            format!("[\"{source}\",\"{mode}\",{sorted},\"{unit}\"]")
+        },
         game.dialogs.stack.len(),
         list.join(",")
     )

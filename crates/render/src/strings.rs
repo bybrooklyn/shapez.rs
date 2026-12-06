@@ -234,11 +234,9 @@ pub mod interactive_tutorial {
 /// `T.dialogs`.
 pub mod dialogs {
     pub const MASS_DELETE_CONFIRM_TITLE: &str = "Confirm delete";
-    pub const MASS_DELETE_CONFIRM_DESC: &str =
-        "You are deleting a lot of buildings (<count> to be exact)! Are you sure you want to do this?";
+    pub const MASS_DELETE_CONFIRM_DESC: &str = "You are deleting a lot of buildings (<count> to be exact)! Are you sure you want to do this?";
     pub const MASS_CUT_CONFIRM_TITLE: &str = "Confirm cut";
-    pub const MASS_CUT_CONFIRM_DESC: &str =
-        "You are cutting a lot of buildings (<count> to be exact)! Are you sure you want to do this?";
+    pub const MASS_CUT_CONFIRM_DESC: &str = "You are cutting a lot of buildings (<count> to be exact)! Are you sure you want to do this?";
     pub const BLUEPRINTS_NOT_UNLOCKED_TITLE: &str = "Not unlocked yet";
     pub const BLUEPRINTS_NOT_UNLOCKED_DESC: &str = "Complete level 12 to unlock Blueprints!";
 }
@@ -248,6 +246,21 @@ pub mod settings_menu {
     pub const PLAYTIME: &str = "Playtime";
     pub const BUILDINGS_PLACED: &str = "Buildings";
     pub const BELTS_PLACED: &str = "Belts";
+}
+
+/// `T.ingame.statistics`.
+pub mod statistics {
+    pub const TITLE: &str = "Statistics";
+    pub const PRODUCED_TITLE: &str = "Produced";
+    pub const PRODUCED_DESCRIPTION: &str =
+        "All shapes produced within your factory, including intermediate products.";
+    pub const DELIVERED_TITLE: &str = "Delivered";
+    pub const DELIVERED_DESCRIPTION: &str = "Shapes which are being delivered to the Hub.";
+    pub const STORED_TITLE: &str = "Stored";
+    pub const STORED_DESCRIPTION: &str = "All shapes stored within the Hub.";
+    pub const NO_SHAPES_PRODUCED: &str = "No shapes have been produced so far.";
+    /// `shapesDisplayUnits`: second, minute, hour.
+    pub const DISPLAY_UNITS: [&str; 3] = ["<shapes> / s", "<shapes> / m", "<shapes> / h"];
 }
 
 /// `T.global.time.xMinutes`.

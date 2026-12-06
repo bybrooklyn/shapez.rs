@@ -10,3 +10,4 @@ pub mod input;
 pub mod mass_select;
 pub mod placer;
 pub mod settings_menu;
+pub mod statistics;

@@ -104,6 +104,9 @@ pub struct DrawList {
     /// CSS `backdrop-filter: blur()`s, in order: before the instance at
     /// `at` is drawn, what lies under `rect` is blurred.
     pub backdrop_blurs: Vec<BackdropBlur>,
+    /// CSS `overflow: hidden` / `scroll`: screen-space sprites are cut to
+    /// this rectangle (logical pixels), their texture coordinates with them.
+    pub clip: Option<Rect>,
 }
 
 /// A blur of everything drawn so far under a screen rectangle.
@@ -121,6 +124,7 @@ impl DrawList {
     pub fn clear(&mut self) {
         self.instances.clear();
         self.backdrop_blurs.clear();
+        self.clip = None;
     }
 
     /// `backdrop-filter: blur(sigma)` on `rect` (logical screen pixels):
@@ -169,12 +173,34 @@ impl DrawList {
 
     /// A sprite filling `rect`.
     pub fn sprite(&mut self, space: Space, region: &Region, rect: Rect, tint: Rgba) {
+        let mut rect = rect;
+        let mut uv = region.uv;
+        if space == Space::Screen
+            && let Some(clip) = self.clip
+        {
+            let x0 = rect.x.max(clip.x);
+            let y0 = rect.y.max(clip.y);
+            let x1 = (rect.x + rect.w).min(clip.x + clip.w);
+            let y1 = (rect.y + rect.h).min(clip.y + clip.h);
+            if x1 <= x0 || y1 <= y0 {
+                return;
+            }
+            let du = (uv[2] - uv[0]) / rect.w;
+            let dv = (uv[3] - uv[1]) / rect.h;
+            uv = [
+                uv[0] + (x0 - rect.x) * du,
+                uv[1] + (y0 - rect.y) * dv,
+                uv[0] + (x1 - rect.x) * du,
+                uv[1] + (y1 - rect.y) * dv,
+            ];
+            rect = Rect::new(x0, y0, x1 - x0, y1 - y0);
+        }
         let (cx, cy) = rect.center();
         self.instances.push(Instance {
             center: [cx, cy],
             half_size: [rect.w / 2.0, rect.h / 2.0],
             rotation: [1.0, 0.0],
-            uv: region.uv,
+            uv,
             color: tint.premultiplied(),
             flags: space as u32,
         });

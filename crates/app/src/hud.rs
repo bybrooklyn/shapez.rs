@@ -241,6 +241,8 @@ pub enum HudAction {
     Save,
     /// The settings button: `settingsMenu.show()`.
     OpenSettingsMenu,
+    /// The stats button: `statistics.show()`.
+    OpenStatistics,
     /// A waypoint click: `moveToWaypoint` (world pixels, zoom level).
     MoveTo { center: [f32; 2], zoom: f32 },
 }
@@ -621,11 +623,27 @@ fn keybinding_rows(
         vec![Key(bindings::LOCK_BELT_DIRECTION)],
         t::LOCK_BELT_DIRECTION,
     );
-    add(selected, vec![Key(bindings::CONFIRM_MASS_DELETE)], t::DELETE);
+    add(
+        selected,
+        vec![Key(bindings::CONFIRM_MASS_DELETE)],
+        t::DELETE,
+    );
     add(selected, vec![Key(bindings::BACK)], t::CLEAR_SELECTION);
-    add(selected, vec![Key(bindings::MASS_SELECT_CUT)], t::CUT_SELECTION);
-    add(selected, vec![Key(bindings::MASS_SELECT_COPY)], t::COPY_SELECTION);
-    add(selected, vec![Key(bindings::MASS_SELECT_CLEAR)], t::CLEAR_BELTS);
+    add(
+        selected,
+        vec![Key(bindings::MASS_SELECT_CUT)],
+        t::CUT_SELECTION,
+    );
+    add(
+        selected,
+        vec![Key(bindings::MASS_SELECT_COPY)],
+        t::COPY_SELECTION,
+    );
+    add(
+        selected,
+        vec![Key(bindings::MASS_SELECT_CLEAR)],
+        t::CLEAR_BELTS,
+    );
     add(
         world
             .hub_goals
@@ -931,7 +949,7 @@ impl Hud {
     }
 
     /// `isShapePinned`.
-    fn is_shape_pinned(world: &World, extras: &SaveExtras, key: &str) -> bool {
+    pub(crate) fn is_shape_pinned(world: &World, extras: &SaveExtras, key: &str) -> bool {
         key == world.hub_goals.current_goal.definition.to_short_key()
             || key == BLUEPRINT_SHAPE
             || extras.pinned_shapes.iter().any(|k| k == key)
@@ -1233,6 +1251,7 @@ impl Hud {
                 self.open_shop();
                 None
             }
+            Target::Menu(1) => Some(HudAction::OpenStatistics),
             Target::Menu(2) => Some(HudAction::Save),
             Target::Menu(3) => Some(HudAction::OpenSettingsMenu),
             // Statistics aren't ported yet.
