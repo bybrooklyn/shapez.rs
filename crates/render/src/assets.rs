@@ -206,6 +206,9 @@ pub struct Assets {
     lq_scales: Vec<(String, u32, Image)>,
     /// Whether they are drawn at that resolution now.
     low_quality: bool,
+    /// `sprites/wires/wires_preview.png`'s pixels: the layer preview's
+    /// `destination-in` mask, applied on the CPU.
+    pub wires_preview_mask: Image,
 }
 
 /// A glyph in the atlas, metrics in pixels at its raster size.
@@ -302,8 +305,12 @@ impl Assets {
             images.push((format!("wires/{name}"), image));
             lq_scales.push((format!("wires/{name}"), 2));
         }
+        let mut wires_preview_mask = Image::new(1, 1);
         for name in WIRE_SMALL_SPRITES {
             let image = sprite(format!("wires/{name}.png"), None)?;
+            if *name == "wires_preview" {
+                wires_preview_mask = image.clone();
+            }
             images.push((format!("wires/{name}"), image));
         }
         for name in BUILDING_ICONS {
@@ -338,6 +345,7 @@ impl Assets {
             gif: None,
             lq_scales: lq_sources,
             low_quality: false,
+            wires_preview_mask,
         })
     }
 

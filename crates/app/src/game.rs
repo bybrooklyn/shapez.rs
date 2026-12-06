@@ -24,11 +24,13 @@ use crate::controls::{CameraControls, ControlPrefs, MoveKeys};
 use crate::dialogs::{Answer, Dialogs, Purpose};
 use crate::hud::{self, Hud, HudAction, Placing};
 use crate::input::{Key, MouseButton, bindings};
+use crate::layer_preview;
 use crate::mass_select::{MassAction, MassSelector};
 use crate::placer::{MAP_OVERVIEW_MIN_ZOOM, Mods, Placer};
 use crate::settings_menu::{MenuButton, SettingsMenu};
 use crate::shape_tooltip;
 use crate::statistics::Statistics;
+use crate::wire_info;
 
 /// The simulation's tick rate (`globalConfig.defaultUpdateRate` at 60 Hz).
 pub const TICK_RATE: f64 = 60.0;
@@ -1011,6 +1013,21 @@ impl Game {
         self.mass.draw(&mut canvas, &self.world, &self.camera);
         self.placer
             .draw(&mut canvas, &self.world, self.mouse, mods, canvas_time);
+        // The placer ends with `drawLayerPeek` for buildings that show it.
+        if !overview
+            && self
+                .placer
+                .current()
+                .is_some_and(layer_preview::shows_preview)
+        {
+            layer_preview::draw(
+                &mut canvas,
+                &self.world,
+                &self.camera,
+                &self.scene.settings.theme,
+                self.mouse,
+            );
+        }
         self.blueprints.draw(&mut canvas, &self.world, self.mouse);
         // `colorBlindHelper` draws after the placers.
         let color_below = if self.prefs.color_blind_helper {
@@ -1039,6 +1056,15 @@ impl Game {
         {
             shape_tooltip::draw(&mut canvas, &self.world, &self.camera, id);
         }
+        // `hud.drawOverlays`: screen space, under the HUD's DOM parts.
+        wire_info::draw(
+            &mut canvas,
+            &self.world,
+            &self.camera,
+            &self.scene.settings.theme,
+            self.mouse,
+            overview,
+        );
         self.hud.draw(
             &mut canvas,
             &self.world,

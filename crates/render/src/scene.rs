@@ -276,6 +276,23 @@ pub fn silhouette_color(
     }
 }
 
+/// `MapChunkView.drawSingleWiresOverviewTile`: the rectangles a tile's
+/// silhouette fills, in tile units (0..1 from the tile's corner), and its
+/// `getSilhouetteColor`.
+pub fn wires_overview_tile(theme: &Theme, entity: &Entity) -> (Vec<[f32; 4]>, u32) {
+    let data = building_data(entity.static_map.code);
+    let color = silhouette_color(theme, data.meta, data.variant, data.rotation_variant);
+    let third = 1.0 / CHUNK_OVERLAY_RES as f32;
+    let rects = match overlay_matrix(entity) {
+        Some(matrix) => (0..9)
+            .filter(|i| matrix[*i] != 0)
+            .map(|i| [(i % 3) as f32 * third, (i / 3) as f32 * third, third, third])
+            .collect(),
+        None => vec![[0.0, 0.0, 1.0, 1.0]],
+    };
+    (rects, color)
+}
+
 type Matrix = [u8; 9];
 
 /// `rotateFlatMatrix3x3`: a quarter turn clockwise.

@@ -263,8 +263,7 @@ continue. What upstream has that this build lacks is listed in `PARITY.md`.
 2. **Sound and music** — upstream's sounds (`sound_proxy.js` events).
 3. **Wires** — the simulation is ported and matches upstream (`wires_oracle`);
    the wires layer works in the app (E, its toolbar, drawing, the constant
-   signal dialog, lever clicks); left: the wire info overlay and the layer
-   peek preview.
+   signal dialog, lever clicks, the wire info overlay and the layer peek).
 4. **Belt hot-path optimization** — measured against the reference port
    (SPEC §12), keeping `differential_world` green.
 
