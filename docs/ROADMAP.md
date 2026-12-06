@@ -235,16 +235,31 @@ continue. What upstream has that this build lacks is listed in `PARITY.md`.
   - `examples/hud_shot` renders the HUD, shop, level-complete screen and
     notifications offscreen; `tools/window/drive.sh` plays the real window
     under Xvfb with xdotool (place, delete, move, shop, zoom, close, reopen)
-    and saves screenshots. Both were looked at; there is no pixel comparison
-    against upstream yet (that needs upstream's npm build).
+    and saves screenshots. Both were looked at; `tools/parity` now compares
+    against upstream pixel for pixel (see below).
+
+### Done — visual parity tooling (2026-12-06)
+
+- `tools/parity/` compares the two games: with upstream's dev build running
+  (its npm packages installed in the cloud, never shipped), it writes the
+  same savegame for both games, screenshots upstream's Electron build frozen
+  at load and `examples/parity_shot` offscreen, and diffs them per region.
+  Fresh game: 67% of pixels differed at first, now 1.37%; demo factory
+  2.70%.
+- Fixed from the diffs: the vignette, the keybinding overlay, the
+  interactive tutorial (panel, rich text, GIF, toolbar glow), the HUB
+  marker list, miners showing their item on load (`stage5FirstUpdate`),
+  DOM text at regular weight (`font-synthesis: none`), Skia's fake-bold
+  outset and Chromium's text gamma.
+- Left, and why: glyph edges (a different rasterizer), GIF frames and CSS
+  animations (wall-clock time), the `backdrop-filter` blur, the tutorial's
+  canvas overlays while a building is selected, marker editing.
 
 ### Next
 
-1. **Visual parity** — run upstream's own build (needs its npm packages) and
-   compare screenshots of the same savegames pixel for pixel; fix what
-   differs. Then the missing HUD parts: statistics, settings, the main menu
-   and savegame list, the variants panel, tutorial hints, mass selection and
-   blueprints, waypoints, the keybinding overlay.
+1. **Missing HUD parts** — statistics, settings, the main menu and savegame
+   list, the variants panel, mass selection and blueprints, marker editing,
+   the tutorial's canvas overlays. Each gets a parity scene as it lands.
 2. **Sound and music** — upstream's sounds (`sound_proxy.js` events).
 3. **Wires** (wire networks) — needed for the quad painter's wire-gated
    inputs, filters, readers, displays and levers.

@@ -41,7 +41,7 @@ Current dependencies (all permissive and GPL-3.0-compatible):
 - `crates/sim`: none.
 - `crates/save`: `miniz_oxide` (MIT/Zlib/Apache-2.0).
 - `crates/render`: `wgpu` (MIT/Apache-2.0), `bytemuck` (Zlib/MIT/Apache-2.0),
-  `png` (MIT/Apache-2.0), `tiny-skia` (BSD-3-Clause), `fontdue`
+  `png` (MIT/Apache-2.0), `gif` and its `weezl` (MIT/Apache-2.0), `tiny-skia` (BSD-3-Clause), `fontdue`
   (MIT/Apache-2.0/Zlib), `pollster` (Apache-2.0/MIT); build-time `wesl`
   (MIT/Apache-2.0).
 - `crates/app`: `winit` (Apache-2.0), plus `wgpu` and `pollster` above.
