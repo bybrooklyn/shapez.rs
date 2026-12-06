@@ -1,0 +1,7 @@
+# F opens the shop, Escape closes it; Tab cycles the toolbar.
+key f
+wait 300
+key Escape
+wait 300
+key Tab
+key Tab

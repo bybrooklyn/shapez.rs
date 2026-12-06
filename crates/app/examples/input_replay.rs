@@ -1,0 +1,141 @@
+//! Plays a script of mouse and key input into the game and prints what came
+//! of it, for comparing with upstream fed the same input
+//! (`tools/parity/upstream_input.mjs`).
+//!
+//!   input_replay SAVES_DIR SCRIPT [WIDTH HEIGHT]
+//!
+//! The script has one step per line (`#` starts a comment):
+//! `move X Y`, `down left|right|middle`, `up left|right|middle`,
+//! `key NAME` (press and release), `keydown NAME`, `keyup NAME`,
+//! `wheel DELTA_Y` (browser sign: negative zooms in), `wait MS`.
+//! Key names are Playwright's: `w`, `1`, `Escape`, `Shift`, `Tab`, ...
+//!
+//! Between steps the game runs frames of 1/60 s, as a browser would.
+
+use std::path::PathBuf;
+
+use shapez_app::game::Game;
+use shapez_app::input::{Key, MouseButton};
+use shapez_render::assets::Assets;
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    if args.len() < 3 {
+        eprintln!("usage: input_replay SAVES_DIR SCRIPT [W H]");
+        std::process::exit(2);
+    }
+    let w: f32 = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(1280.0);
+    let h: f32 = args.get(4).and_then(|s| s.parse().ok()).unwrap_or(720.0);
+    let script = std::fs::read_to_string(&args[2]).expect("script");
+    let assets = Assets::load_default().expect("assets");
+    let mut game = Game::open_latest(PathBuf::from(&args[1]), assets, [w, h], 1.0, 1234)
+        .expect("open savegame");
+    let frame = 1000.0 / 60.0;
+    game.frame(frame);
+    for (n, line) in script.lines().enumerate() {
+        let line = line.split('#').next().unwrap().trim();
+        if line.is_empty() {
+            continue;
+        }
+        let parts: Vec<&str> = line.split_whitespace().collect();
+        let bad = |_: ()| -> ! { panic!("line {}: can't read {line:?}", n + 1) };
+        match parts.as_slice() {
+            ["move", x, y] => game.mouse_move([x.parse().unwrap(), y.parse().unwrap()]),
+            ["down", b] => {
+                let pos = game.mouse.unwrap_or([0.0, 0.0]);
+                game.mouse_down(pos, button(b).unwrap_or_else(|| bad(())));
+            }
+            ["up", b] => {
+                let pos = game.mouse.unwrap_or([0.0, 0.0]);
+                game.mouse_up(pos, button(b).unwrap_or_else(|| bad(())));
+            }
+            ["key", k] => {
+                let key = key(k).unwrap_or_else(|| bad(()));
+                game.key_down(key);
+                game.key_up(key);
+            }
+            ["keydown", k] => game.key_down(key(k).unwrap_or_else(|| bad(()))),
+            ["keyup", k] => game.key_up(key(k).unwrap_or_else(|| bad(()))),
+            ["wheel", dy] => {
+                let dy: f32 = dy.parse().unwrap();
+                game.wheel(dy < 0.0);
+            }
+            ["wait", ms] => {
+                let mut left: f64 = ms.parse().unwrap();
+                while left > 0.0 {
+                    game.frame(frame.min(left));
+                    left -= frame;
+                }
+                continue;
+            }
+            _ => bad(()),
+        }
+        // Each input lands between two frames.
+        game.frame(frame);
+    }
+    print!("{}", state_json(&game));
+}
+
+fn button(name: &str) -> Option<MouseButton> {
+    Some(match name {
+        "left" => MouseButton::Left,
+        "right" => MouseButton::Right,
+        "middle" => MouseButton::Middle,
+        _ => return None,
+    })
+}
+
+fn key(name: &str) -> Option<Key> {
+    Some(match name {
+        "Escape" => Key::Escape,
+        "Enter" => Key::Enter,
+        "Space" | " " => Key::Space,
+        "Tab" => Key::Tab,
+        "Shift" => Key::Shift,
+        "Control" => Key::Ctrl,
+        "Alt" => Key::Alt,
+        "ArrowUp" => Key::ArrowUp,
+        "ArrowDown" => Key::ArrowDown,
+        "ArrowLeft" => Key::ArrowLeft,
+        "ArrowRight" => Key::ArrowRight,
+        "+" | "Equal" => Key::Plus,
+        "-" | "Minus" => Key::Minus,
+        "F2" => Key::F2,
+        s if s.chars().count() == 1 && s.chars().all(|c| c.is_ascii_alphanumeric()) => {
+            Key::ch(s.chars().next().unwrap())
+        }
+        _ => return None,
+    })
+}
+
+/// The same fields `upstream_input.mjs` prints.
+fn state_json(game: &Game) -> String {
+    let mut entities: Vec<(u32, i32, i32, i32)> = game
+        .world
+        .entities
+        .iter()
+        .map(|e| {
+            let s = &e.static_map;
+            (s.code.0, s.origin.x, s.origin.y, s.rotation.degrees())
+        })
+        .collect();
+    entities.sort();
+    let list: Vec<String> = entities
+        .iter()
+        .map(|(c, x, y, r)| format!("[{c},{x},{y},{r}]"))
+        .collect();
+    let selected = game
+        .placer
+        .current()
+        .map(|b| format!("\"{}\"", b.id()))
+        .unwrap_or_else(|| "null".into());
+    format!(
+        "{{\"center\":[{:.3},{:.3}],\"zoom\":{:.5},\"selected\":{},\"shop\":{},\"entities\":[{}]}}\n",
+        game.camera.center[0],
+        game.camera.center[1],
+        game.camera.zoom,
+        selected,
+        game.hud.shop_open,
+        list.join(",")
+    )
+}

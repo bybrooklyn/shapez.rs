@@ -1,0 +1,18 @@
+# Place a rotated belt, pick it with Q, place copies; arrows set rotation.
+move 760 150
+key 1
+key r
+key r
+down left
+up left
+key Escape
+move 760 150
+key q
+move 840 150
+down left
+up left
+move 840 230
+key ArrowLeft
+down left
+up left
+key Escape

@@ -1,0 +1,21 @@
+# Select belts with 1 and drag a line, then a second line with R pressed first.
+move 820 150
+key 1
+move 820 150
+down left
+move 860 150
+move 900 150
+move 940 150
+move 980 150
+up left
+move 820 230
+key r
+down left
+up left
+move 900 230
+key r
+down left
+move 900 270
+move 900 310
+up left
+key Escape

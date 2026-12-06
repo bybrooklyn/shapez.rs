@@ -1,0 +1,25 @@
+# Place belts, then delete one with a right click and two with a right drag;
+# a right click while placing.
+move 760 150
+key 1
+down left
+move 800 150
+move 840 150
+move 880 150
+move 920 150
+move 960 150
+up left
+key Escape
+move 800 150
+down right
+up right
+move 880 150
+down right
+move 920 150
+move 960 150
+up right
+move 760 230
+key 1
+move 760 230
+down right
+up right

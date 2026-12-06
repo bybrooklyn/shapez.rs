@@ -47,3 +47,19 @@ What can't match exactly, and isn't chased: text is rasterized by a different
 engine (glyph edges differ by a few levels), animated GIFs and CSS
 animations depend on wall-clock time, and `backdrop-filter` blurs aren't
 drawn.
+
+## Controls
+
+`input_run.sh` feeds the same mouse and key scripts (`input/*.txt`) to both
+games on a fresh savegame and compares the camera, the selected building,
+the shop and every building placed:
+
+```
+UPSTREAM=... PLAYWRIGHT=... xvfb-run -a -s "-screen 0 1600x900x24" \
+  tools/parity/input_run.sh OUTDIR [SCRIPT.txt...]
+```
+
+Upstream gets its input through Chromium (Playwright), shapez.rs through
+`examples/input_replay`, which calls the game's input functions directly.
+So this checks the game's handling of input, not the window layer's
+translation of OS events (that is `tools/window/drive.sh`).

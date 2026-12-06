@@ -1,0 +1,14 @@
+# WASD with and without shift, and the zoom keys.
+keydown w
+wait 400
+keyup w
+keydown d
+wait 300
+keyup d
+keydown Shift
+keydown s
+wait 300
+keyup s
+keyup Shift
+key Minus
+wait 800

@@ -1,0 +1,9 @@
+# Drag the map with the left button, let go mid-swipe so it coasts.
+move 700 500
+down left
+move 680 490
+move 650 480
+move 600 470
+move 540 460
+up left
+wait 1500

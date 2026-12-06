@@ -1,0 +1,8 @@
+# Zoom in three notches towards a point, out one notch elsewhere.
+move 900 200
+wheel -100
+wheel -100
+wheel -100
+move 300 500
+wheel 100
+wait 500
