@@ -358,6 +358,8 @@ pub struct Hud {
     pin_clicked: Vec<(UpgradeId, usize, f64)>,
     /// When the shape viewer showed, taken at its first frame.
     viewer_shown_at: std::cell::Cell<Option<f64>>,
+    /// The regular and the wires toolbar's slides, moved as drawn.
+    toolbar_slides: [std::cell::Cell<Slide>; 2],
     /// `HUDShapeViewer`, while it shows.
     pub shape_viewer: Option<ShapeViewer>,
     pub unlock: Option<UnlockScreen>,
@@ -665,6 +667,41 @@ fn keyframes(frames: &[(f32, f32)], t: f32) -> f32 {
     frames.last().map_or(0.0, |f| f.1)
 }
 
+/// A toolbar's slide (`transition: transform 120ms ease-in-out` between
+/// its place and `translateY(10rem)` when not `.visible`): 0 in place,
+/// 1 down. Starts down, as upstream attaches its class a frame in.
+#[derive(Debug, Clone, Copy)]
+struct Slide {
+    shown: bool,
+    at: f64,
+    from: f32,
+}
+
+impl Default for Slide {
+    fn default() -> Slide {
+        Slide {
+            shown: false,
+            at: f64::NEG_INFINITY,
+            from: 1.0,
+        }
+    }
+}
+
+impl Slide {
+    fn offset(&self, now: f64) -> f32 {
+        let to = if self.shown { 0.0 } else { 1.0 };
+        self.from + (to - self.from) * ease(((now - self.at) / 0.12) as f32)
+    }
+
+    fn set(&mut self, shown: bool, now: f64) {
+        if shown != self.shown {
+            self.from = self.offset(now);
+            self.shown = shown;
+            self.at = now;
+        }
+    }
+}
+
 /// A pinned shape row (`HUDPinnedShapes` handle).
 struct PinnedRow {
     key: String,
@@ -864,6 +901,7 @@ impl Hud {
             shop_rendered_at: Default::default(),
             pin_clicked: Vec::new(),
             viewer_shown_at: Default::default(),
+            toolbar_slides: Default::default(),
             shape_viewer: None,
             unlock: None,
             notifications: Vec::new(),
@@ -1009,7 +1047,15 @@ impl Hud {
     /// The cells of the toolbar: (index, rect, unlocked). Secondary cells
     /// only while any secondary building is unlocked.
     fn toolbar_cells(&self, ui: &Ui, world: &World) -> (Vec<(usize, Rect, bool)>, Vec<Rect>) {
-        let layer = world.current_layer;
+        Self::layer_toolbar_cells(ui, world, world.current_layer)
+    }
+
+    /// [`Hud::toolbar_cells`] of `layer`'s toolbar.
+    fn layer_toolbar_cells(
+        ui: &Ui,
+        world: &World,
+        layer: Layer,
+    ) -> (Vec<(usize, Rect, bool)>, Vec<Rect>) {
         let n = primary(layer).len();
         let mut cells = Vec::new();
         let mut rows = Vec::new();
@@ -1727,8 +1773,23 @@ impl Hud {
         // Upstream's HUD parts stack in DOM order: the toolbar comes before
         // the vignette, every game-mode part (pinned shapes, menu, shop, ...)
         // after it.
-        if self.toolbar_visible(map_overview) {
-            self.draw_toolbar(canvas, &ui, world, current, &under, now);
+        // Both toolbars (`visibilityCondition`: no map overview, their
+        // layer), each sliding up as it shows and down as it hides; the
+        // one sliding away takes no pointer.
+        for (slot, layer) in [Layer::Regular, Layer::Wires].into_iter().enumerate() {
+            let mut slide = self.toolbar_slides[slot].get();
+            let shown = !map_overview && world.current_layer == layer;
+            slide.set(shown, now);
+            self.toolbar_slides[slot].set(slide);
+            let offset = slide.offset(now);
+            if offset >= 1.0 {
+                continue;
+            }
+            let start = canvas.list.len();
+            let none = |_: &Rect| false;
+            let hover: &dyn Fn(&Rect) -> bool = if shown { &under } else { &none };
+            self.draw_toolbar(canvas, &ui, world, layer, current, hover, now);
+            canvas.list.translate_from(start, 0.0, offset * ui.r(10.0));
         }
         if self.vignette {
             Self::draw_vignette(canvas, &ui);
@@ -1939,16 +2000,18 @@ impl Hud {
         );
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn draw_toolbar(
         &self,
         canvas: &mut Canvas,
         ui: &Ui,
         world: &World,
+        layer: Layer,
         current: Option<MetaBuilding>,
         hover: &dyn Fn(&Rect) -> bool,
         now: f64,
     ) {
-        let (cells, rows) = self.toolbar_cells(ui, world);
+        let (cells, rows) = Self::layer_toolbar_cells(ui, world, layer);
         // Dark: rgba(lightness($darkModeGameBackground, -15%), 0.95).
         let bg = if self.dark {
             Rgba::from_rgba(49, 52, 60, 0.95)
@@ -1967,7 +2030,7 @@ impl Hud {
             _ => None,
         };
         for (i, rect, unlocked) in cells {
-            let e = toolbar_entry(world.current_layer, i);
+            let e = toolbar_entry(layer, i);
             if unlocked {
                 let selected = Some(e) == current;
                 let is_pointed = !selected && Some(e) == pointed;
@@ -3223,7 +3286,11 @@ mod tests {
         // invisible; a second on, both are in.
         assert_eq!(first[0].color[3], 0.0);
         assert!(first[1..].iter().all(|i| i.color[3] == 0.0));
-        assert!((later[0].color[3] - MODAL_BG.0[3]).abs() < 1e-4, "{:?}", &later[..2]);
+        assert!(
+            (later[0].color[3] - MODAL_BG.0[3]).abs() < 1e-4,
+            "{:?}",
+            &later[..2]
+        );
         // 0.09 s in (30% of the pop), the pinned button is at 120%.
         let pop = frame(&hud, 100.09);
         let grown = pop
@@ -3236,5 +3303,64 @@ mod tests {
         hud.close_shop();
         hud.open_shop();
         assert_eq!(frame(&hud, 200.0)[0].color[3], 0.0);
+    }
+
+    #[test]
+    fn the_toolbars_slide_in_and_swap_with_the_layer() {
+        let mut world = World::new_game(1, 60.0, Default::default());
+        let mut hud = Hud::new(&world);
+        hud.vignette = false;
+        let hud = hud;
+        let extras = SaveExtras::default();
+        // The bottom of the toolbar row's background.
+        let toolbar_bottom = |hud: &Hud, world: &World, now: f64| {
+            let mut assets = shapez_render::assets::Assets::load_default().expect("assets");
+            let mut list = shapez_render::draw::DrawList::default();
+            let camera = shapez_render::camera::Camera::new([1280.0, 720.0]);
+            let mut canvas = Canvas::new(&mut list, &mut assets, camera, 1.0);
+            hud.draw(
+                &mut canvas,
+                world,
+                &extras,
+                Placing::default(),
+                None,
+                false,
+                now,
+            );
+            list.instances
+                .iter()
+                .filter(|i| (i.center[0] - 640.0).abs() < 1.0 && i.half_size[0] > 100.0)
+                .map(|i| i.center[1] + i.half_size[1])
+                .fold(f32::MIN, f32::max)
+        };
+        // The first frame has it 10rem down (out of sight); halfway
+        // through the 0.12 s it is 5rem down, then in place.
+        assert_eq!(toolbar_bottom(&hud, &world, 10.0), f32::MIN);
+        let half = toolbar_bottom(&hud, &world, 10.06);
+        let placed = toolbar_bottom(&hud, &world, 10.2);
+        assert!(placed > 680.0 && placed <= 710.0, "{placed}");
+        let rem = Ui::new([1280.0, 720.0]).r(1.0);
+        assert!((half - placed - 5.0 * rem).abs() < 0.01, "{half}");
+        // To the wires layer: the regular toolbar slides away as the wires
+        // one comes up; halfway, both are drawn.
+        world.current_layer = Layer::Wires;
+        let mut assets = shapez_render::assets::Assets::load_default().expect("assets");
+        let mut list = shapez_render::draw::DrawList::default();
+        let camera = shapez_render::camera::Camera::new([1280.0, 720.0]);
+        let mut canvas = Canvas::new(&mut list, &mut assets, camera, 1.0);
+        hud.draw(
+            &mut canvas,
+            &world,
+            &extras,
+            Placing::default(),
+            None,
+            false,
+            20.0,
+        );
+        let slides = hud.toolbar_slides.clone().map(|s| s.get());
+        assert!((slides[0].offset(20.06) - 0.5).abs() < 1e-3);
+        assert!((slides[1].offset(20.06) - 0.5).abs() < 1e-3);
+        assert_eq!(slides[0].offset(20.2), 1.0);
+        assert_eq!(slides[1].offset(20.2), 0.0);
     }
 }
