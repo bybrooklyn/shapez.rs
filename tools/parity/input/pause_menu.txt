@@ -1,0 +1,22 @@
+# Escape first drops the selected building, then opens the pause menu.
+# Escape closes it; the gear opens it; continue closes it; the gear again.
+move 1100 600
+key 1
+key Escape
+key Escape
+wait 400
+shot menu.png
+move 640 353
+shot hover.png
+key Escape
+move 1245 35
+down left
+up left
+wait 300
+move 496 353
+down left
+up left
+move 1245 35
+down left
+up left
+wait 400

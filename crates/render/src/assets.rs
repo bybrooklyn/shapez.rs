@@ -317,6 +317,23 @@ impl Assets {
         Some(self.cached(&key, || image))
     }
 
+    /// [`Assets::ui_image`] through CSS `filter: invert(1)`.
+    pub fn ui_image_inverted(&mut self, rel: &str, w: u32, h: u32) -> Option<Region> {
+        let key = format!("res_ui_inverted/{rel}@{w}x{h}");
+        if let Some(r) = self.atlas.get(&key) {
+            return Some(r);
+        }
+        let mut image = load(&self.resources, &format!("res/ui/{rel}"), Some((w, h))).ok()?;
+        // Premultiplied: (1 - c / a) * a = a - c.
+        for px in image.data.as_chunks_mut::<4>().0 {
+            let a = px[3];
+            for c in &mut px[..3] {
+                *c = a.saturating_sub(*c);
+            }
+        }
+        Some(self.cached(&key, || image))
+    }
+
     /// The frame showing `t_ms` milliseconds into an animated GIF from
     /// upstream's `res/ui`, scaled to `size` x `size` pixels (the GIFs are
     /// square, so `background-size: cover` is a plain scale) with corners

@@ -242,3 +242,13 @@ pub mod dialogs {
     pub const BLUEPRINTS_NOT_UNLOCKED_TITLE: &str = "Not unlocked yet";
     pub const BLUEPRINTS_NOT_UNLOCKED_DESC: &str = "Complete level 12 to unlock Blueprints!";
 }
+
+/// `T.ingame.settingsMenu`.
+pub mod settings_menu {
+    pub const PLAYTIME: &str = "Playtime";
+    pub const BUILDINGS_PLACED: &str = "Buildings";
+    pub const BELTS_PLACED: &str = "Belts";
+}
+
+/// `T.global.time.xMinutes`.
+pub const X_MINUTES: &str = "<x> minutes";

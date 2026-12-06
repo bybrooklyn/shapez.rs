@@ -52,6 +52,7 @@ Verification columns: **Behavioral** = differential/property tested vs upstream;
 | Game loop + autosave | `states/ingame.js`, `game/core.js`, `game/automatic_save.js` | `app/game.rs` | 🟡 | 🟡 | n/a | 120 s autosave, save button, open newest save; saves on window close (upstream saves on leaving the game); pause path not ported |
 | Statistics, settings, main menu, savegame list | `hud/parts/statistics*.js`, `states/{settings,main_menu}.js` | — | ⬜ | ⬜ | ⬜ | the window opens straight into the newest game |
 | HUD: modal dialogs | `hud/parts/modal_dialogs.js`, `core/modal_dialog_elements.ts`, `css/ingame_hud/dialogs.scss` | `app/dialogs.rs` | 🟡 | ✅ | ✅ | info and warning dialogs, stacking, Enter/Escape buttons with keycaps, timed buttons, fade-in; replayed (`mass_delete_dialog.txt`) and pixel-compared (box 5/255 mean difference, from text edges; whole frame 0.8/255 with the backdrop blur); input dialogs, close buttons and the loading dialog not ported |
+| HUD: pause menu | `hud/parts/settings_menu.js`, `css/ingame_hud/settings_menu.scss` | `app/settings_menu.rs` | 🟡 | ✅ | ✅ | Escape after the placers, the gear button, continue, stats, pauses the game and the canvas; replayed (`pause_menu.txt`, 0.6/255 mean difference); its settings and menu buttons wait for those screens |
 | UI (states) | `src/js/states/*`, `src/css/*` | `app/hud.rs` | 🟡 | ⬜ | ⬜ | in-game HUD only |
 | Audio | `platform/sound.js`, `sound_proxy.js` | — | ⬜ | ⬜ | ⬜ | — |
 | Localization | `translations/`, `languages.ts` | — | ⬜ | ⬜ | ⬜ | preserve resources |

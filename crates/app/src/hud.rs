@@ -239,6 +239,8 @@ pub enum HudAction {
     Select(Option<MetaBuilding>),
     /// The save button.
     Save,
+    /// The settings button: `settingsMenu.show()`.
+    OpenSettingsMenu,
     /// A waypoint click: `moveToWaypoint` (world pixels, zoom level).
     MoveTo { center: [f32; 2], zoom: f32 },
 }
@@ -1232,7 +1234,8 @@ impl Hud {
                 None
             }
             Target::Menu(2) => Some(HudAction::Save),
-            // Statistics and settings aren't ported yet.
+            Target::Menu(3) => Some(HudAction::OpenSettingsMenu),
+            // Statistics aren't ported yet.
             Target::Menu(_) => None,
             Target::Unpin(key) => {
                 Self::unpin_shape(extras, &key);

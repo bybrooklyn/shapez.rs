@@ -107,6 +107,8 @@ const state = await win.evaluate(() => {
         zoom: r.camera.zoomLevel,
         selected: meta ? meta.getId() : null,
         shop: !!(r.hud.parts.shop && r.hud.parts.shop.visible),
+        menu: !!r.hud.parts.settingsMenu.visible,
+        dialogs: r.hud.parts.dialogs.dialogStack.length,
         entities,
     };
 });

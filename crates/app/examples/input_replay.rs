@@ -162,12 +162,14 @@ fn state_json(game: &Game) -> String {
         .map(|b| format!("\"{}\"", b.id()))
         .unwrap_or_else(|| "null".into());
     format!(
-        "{{\"center\":[{:.3},{:.3}],\"zoom\":{:.5},\"selected\":{},\"shop\":{},\"entities\":[{}]}}\n",
+        "{{\"center\":[{:.3},{:.3}],\"zoom\":{:.5},\"selected\":{},\"shop\":{},\"menu\":{},\"dialogs\":{},\"entities\":[{}]}}\n",
         game.camera.center[0],
         game.camera.center[1],
         game.camera.zoom,
         selected,
         game.hud.shop_open,
+        game.settings_menu.visible,
+        game.dialogs.stack.len(),
         list.join(",")
     )
 }

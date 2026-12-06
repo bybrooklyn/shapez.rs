@@ -23,12 +23,22 @@ use crate::hud::{self, Hud, HudAction, Placing};
 use crate::input::{Key, MouseButton, bindings};
 use crate::mass_select::{MassAction, MassSelector};
 use crate::placer::{MAP_OVERVIEW_MIN_ZOOM, Mods, Placer};
+use crate::settings_menu::{MenuButton, SettingsMenu};
 
 /// The simulation's tick rate (`globalConfig.defaultUpdateRate` at 60 Hz).
 pub const TICK_RATE: f64 = 60.0;
 
 /// `autosaveInterval` "two_minutes" (the default), in seconds.
 pub const AUTOSAVE_SECONDS: f64 = 120.0;
+
+/// Another screen the game wants.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StateRequest {
+    /// `goToSettings()`.
+    Settings,
+    /// `goBackToMenu()`.
+    Menu,
+}
 
 /// Where a game is kept.
 pub struct Savegame {
@@ -48,6 +58,14 @@ pub struct Game {
     pub hud: Hud,
     /// `HUDModalDialogs`.
     pub dialogs: Dialogs,
+    /// `HUDSettingsMenu`: the pause menu.
+    pub settings_menu: SettingsMenu,
+    /// A screen the game asks to go to (`goToSettings`, `goBackToMenu`),
+    /// for the app to act on.
+    pub request: Option<StateRequest>,
+    /// The time the canvas froze at while rendering is paused
+    /// (`shouldPauseRendering`).
+    paused_render: Option<f64>,
     pub scene: Scene,
     pub assets: Assets,
     pub list: DrawList,
@@ -93,6 +111,9 @@ impl Game {
             placer: Placer::new(),
             mass: MassSelector::default(),
             dialogs: Dialogs::default(),
+            settings_menu: SettingsMenu::default(),
+            request: None,
+            paused_render: None,
             hud,
             scene: Scene::new(),
             assets,
@@ -184,6 +205,9 @@ impl Game {
             Some(HudAction::MoveTo { center, zoom }) => {
                 self.controls.move_to(center, zoom);
             }
+            Some(HudAction::OpenSettingsMenu) => {
+                self.settings_menu.show(&self.world, self.realtime);
+            }
             Some(HudAction::Save) => {
                 if let Err(e) = self.save() {
                     eprintln!("saving failed: {e}");
@@ -233,6 +257,12 @@ impl Game {
             }
             return;
         }
+        if self.settings_menu.visible {
+            if !repeat && key == bindings::BACK {
+                self.settings_menu.close();
+            }
+            return;
+        }
         // The level-complete screen takes all keys.
         if self.hud.unlock.is_some() {
             return;
@@ -254,9 +284,10 @@ impl Game {
         match key {
             k if k == bindings::MENU_OPEN_SHOP => self.hud.open_shop(),
             k if k == bindings::BACK => {
-                // The mass selector's handler was added to the top.
-                if !self.mass.back() {
-                    self.placer.abort_placement(&self.world);
+                // The mass selector's handler was added to the top; the
+                // settings menu's comes after the placers'.
+                if !self.mass.back() && !self.placer.abort_placement(&self.world) {
+                    self.settings_menu.show(&self.world, self.realtime);
                 }
             }
             k if k == bindings::CONFIRM_MASS_DELETE => {
@@ -384,7 +415,16 @@ impl Game {
 
     /// Whether something covers the game (`isBlockingOverlay`).
     fn blocking_overlay(&self) -> bool {
-        self.dialogs.is_open() || self.hud.blocking_overlay_open()
+        self.dialogs.is_open() || self.settings_menu.visible || self.hud.blocking_overlay_open()
+    }
+
+    /// A click on a settings menu button.
+    fn on_menu_button(&mut self, button: MenuButton) {
+        match button {
+            MenuButton::Continue => self.settings_menu.close(),
+            MenuButton::Settings => self.request = Some(StateRequest::Settings),
+            MenuButton::Menu => self.request = Some(StateRequest::Menu),
+        }
     }
 
     // ---- mouse -----------------------------------------------------------
@@ -395,7 +435,9 @@ impl Game {
         let overview = self.map_overview();
         let canvas = Canvas::new(&mut self.scratch, &mut self.assets, self.camera, self.dpr);
         // A dialog covers the screen.
-        if self.dialogs.mouse_down(&canvas, pos, self.realtime) {
+        if self.dialogs.mouse_down(&canvas, pos, self.realtime)
+            || self.settings_menu.mouse_down(&canvas, pos)
+        {
             return;
         }
         if self.hud.mouse_down(
@@ -452,6 +494,14 @@ impl Game {
             }
             return;
         }
+        if self.settings_menu.visible {
+            let button = self.settings_menu.mouse_up(&canvas, pos);
+            self.controls.stop_drag();
+            if let Some(button) = button {
+                self.on_menu_button(button);
+            }
+            return;
+        }
         let action = self.hud.mouse_up(
             &canvas,
             pos,
@@ -487,7 +537,17 @@ impl Game {
     pub fn frame(&mut self, dt_ms: f64) {
         let dt_ms = dt_ms.clamp(0.0, 1000.0);
         self.realtime += dt_ms / 1000.0;
-        self.world.advance(dt_ms);
+        // The settings menu pauses the game (`shouldPauseGame`) and the
+        // canvas (`shouldPauseRendering`).
+        let paused = self.settings_menu.visible;
+        if !paused {
+            self.world.advance(dt_ms);
+        }
+        self.paused_render = match (paused, self.paused_render) {
+            (true, None) => Some(self.realtime),
+            (true, at) => at,
+            (false, _) => None,
+        };
 
         let overlay = self.blocking_overlay();
         let held = |k| !overlay && self.pressed.contains(&k);
@@ -534,11 +594,12 @@ impl Game {
         let mods = self.mods();
         let overview = self.map_overview();
         let mut canvas = Canvas::new(&mut self.list, &mut self.assets, self.camera, self.dpr);
-        self.scene.draw(&mut canvas, &self.world, self.realtime);
+        let canvas_time = self.paused_render.unwrap_or(self.realtime);
+        self.scene.draw(&mut canvas, &self.world, canvas_time);
         // `partsOrder`: the mass selector draws before the placer.
         self.mass.draw(&mut canvas, &self.world, &self.camera);
         self.placer
-            .draw(&mut canvas, &self.world, self.mouse, mods, self.realtime);
+            .draw(&mut canvas, &self.world, self.mouse, mods, canvas_time);
         self.hud.draw(
             &mut canvas,
             &self.world,
@@ -550,8 +611,14 @@ impl Game {
                 anything_selected: !self.mass.selected.is_empty(),
             },
             // The dialog's overlay takes the pointer.
-            self.mouse.filter(|_| !self.dialogs.is_open()),
+            self.mouse
+                .filter(|_| !self.dialogs.is_open() && !self.settings_menu.visible),
             overview,
+            self.realtime,
+        );
+        self.settings_menu.draw(
+            &mut canvas,
+            self.mouse.filter(|_| !self.dialogs.is_open()),
             self.realtime,
         );
         self.dialogs.draw(&mut canvas, self.mouse, self.realtime);
