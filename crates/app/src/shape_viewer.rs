@@ -112,14 +112,18 @@ impl ShapeViewer {
         ui: &Ui,
         dark: bool,
         hover: &dyn Fn(&Rect) -> bool,
+        since_shown: f64,
     ) {
         let r = |v: f32| ui.r(v);
+        let (k, element, inner_fade) = crate::dialogs::entrance(since_shown);
         // `.ingameDialog.visible`: blurred and dimmed behind.
         let screen = Rect::new(0.0, 0.0, ui.w, ui.h);
         canvas.backdrop_blur(screen, r(0.3));
-        canvas.fill(S, screen, if dark { DARK_MODAL_BG } else { MODAL_BG });
+        let modal = if dark { DARK_MODAL_BG } else { MODAL_BG };
+        canvas.fill(S, screen, modal.with_alpha(k * element));
         let layout = self.layout(canvas, ui);
         let inner = layout.inner;
+        let inner_start = canvas.list.len();
         // box-shadow: 0 0.5rem 1.5rem rgba(0, 0, 0, 0.1)
         let (shadow, margin) =
             canvas
@@ -232,6 +236,7 @@ impl ShapeViewer {
             Rgba::WHITE.with_alpha(opacity),
             Align::Center,
         );
+        canvas.list.fade_from(inner_start, inner_fade * element);
     }
 }
 

@@ -543,16 +543,15 @@ impl Statistics {
         let ui = Ui::new(canvas.camera.viewport);
         let r = |v: f32| ui.r(v);
         let hover = |rect: &Rect| mouse.is_some_and(|m| rect.contains(m[0], m[1]));
-        // `.ingameDialog`: fades in over 0.12 s from a transparent
-        // background at half opacity, then blurs what's behind it.
-        let k = (((now - self.shown_at) / 0.12) as f32).clamp(0.0, 1.0);
-        let o = 0.5 + 0.5 * k;
+        // `.ingameDialog`'s entrance; `o` is `.dialogInner`'s opacity.
+        let (k, element, inner_fade) = crate::dialogs::entrance(now - self.shown_at);
+        let o = element * inner_fade;
         let fade = |c: Rgba| c.with_alpha(o);
         let full = Rect::new(0.0, 0.0, ui.w, ui.h);
         canvas.backdrop_blur(full, r(0.3));
         let dark = self.dark;
         let modal = if dark { DARK_MODAL_BG } else { MODAL_BG };
-        canvas.fill(S, full, modal.with_alpha(k * o));
+        canvas.fill(S, full, modal.with_alpha(k * element));
         let layout = self.layout(&ui, canvas);
         let dialog = layout.dialog;
 

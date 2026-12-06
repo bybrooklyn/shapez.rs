@@ -1084,14 +1084,14 @@ impl Dialogs {
             let t = (now - dialog.shown_at) as f32;
             // The 0.12 s entrance: the background fades in from
             // transparent while the whole element goes from 0.5 opacity.
-            let k = (t / 0.12).clamp(0.0, 1.0);
+            let (k, element, inner_fade) = entrance(t as f64);
             // Dark: rgba(lightness($darkModeGameBackground, -5%), 0.9).
             let modal = if self.dark {
                 Rgba::from_rgba(72, 76, 88, 0.9)
             } else {
                 MODAL_BG
             };
-            let bg_alpha = modal.0[3] * k * (0.5 + 0.5 * k);
+            let bg_alpha = modal.0[3] * k * element;
             let top = i + 1 == self.stack.len();
             if top {
                 // `.ingameDialog.visible { backdrop-filter: blur(0.3rem) }`:
@@ -1109,11 +1109,10 @@ impl Dialogs {
             }
             if dialog.kind == Kind::Loading {
                 // Not a `.dialogInner`: only the element's own fade.
-                draw_loading(canvas, &ui, &dialog.content, t, 0.5 + 0.5 * k);
+                draw_loading(canvas, &ui, &dialog.content, t, element);
                 continue;
             }
-            // `.dialogInner` fades in over 0.2 s.
-            let o = (t / 0.2).clamp(0.0, 1.0) * (0.5 + 0.5 * k);
+            let o = inner_fade * element;
             self.draw_inner(canvas, &ui, dialog, mouse, now, o);
         }
     }
@@ -1637,8 +1636,25 @@ fn draw_loading(canvas: &mut Canvas, ui: &Ui, text: &str, t: f32, alpha: f32) {
     }
 }
 
+/// `.ingameDialog`'s entrance, `t` seconds after it shows: how much of
+/// its background color has come in (the 0.12 s animation from
+/// `transparent`), the element's opacity (from 0.5 in the same
+/// animation), and `.dialogInner`'s opacity (its 0.2 s transition, which
+/// starts when `DynamicDomAttach` adds `visible` 15 ms in).
+pub(crate) fn entrance(t: f64) -> (f32, f32, f32) {
+    let k = ease_in_out((t / 0.12) as f32);
+    let inner = ease_in_out(((t - 0.015) / 0.2) as f32);
+    (k, 0.5 + 0.5 * k, inner)
+}
+
 /// CSS `ease-in-out`: `cubic-bezier(0.42, 0, 0.58, 1)`.
-fn ease_in_out(x: f32) -> f32 {
+pub(crate) fn ease_in_out(x: f32) -> f32 {
+    if x <= 0.0 {
+        return 0.0;
+    }
+    if x >= 1.0 {
+        return 1.0;
+    }
     // Solve the curve's x(u) = x by bisection, then take y(u).
     let bez = |u: f32, a: f32, b: f32| {
         3.0 * (1.0 - u) * (1.0 - u) * u * a + 3.0 * (1.0 - u) * u * u * b + u * u * u

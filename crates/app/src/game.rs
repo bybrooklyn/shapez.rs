@@ -281,6 +281,7 @@ impl Game {
         self.hud.compact_building_info = settings.bool("compactBuildingInfo");
         self.dialogs.dark = dark;
         self.statistics.dark = dark;
+        self.settings_menu.dark = dark;
         self.assets.item_theme = if dark {
             shapez_render::shapes::ItemTheme::DARK
         } else {

@@ -167,6 +167,29 @@ impl DrawList {
         }
     }
 
+    /// CSS `opacity` on an element, per instance: multiplies the alpha of
+    /// every instance drawn since `start`.
+    pub fn fade_from(&mut self, start: usize, opacity: f32) {
+        if opacity >= 1.0 {
+            return;
+        }
+        for instance in &mut self.instances[start..] {
+            instance.color[3] *= opacity;
+        }
+    }
+
+    /// CSS `transform: translate()` on an element: moves every instance
+    /// drawn since `start`.
+    pub fn translate_from(&mut self, start: usize, dx: f32, dy: f32) {
+        if dx == 0.0 && dy == 0.0 {
+            return;
+        }
+        for instance in &mut self.instances[start..] {
+            instance.center[0] += dx;
+            instance.center[1] += dy;
+        }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.instances.is_empty()
     }

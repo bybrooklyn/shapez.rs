@@ -348,11 +348,20 @@ enum Target {
 #[derive(Debug, Clone)]
 pub struct Hud {
     pub shop_open: bool,
+    /// When the shop last showed (its entrance) and last rendered its rows
+    /// (`show()`, `rerenderFull()` after a purchase), which restarts their
+    /// animations; taken at the first frame drawn.
+    shop_shown_at: std::cell::Cell<Option<f64>>,
+    shop_rendered_at: std::cell::Cell<Option<f64>>,
+    /// Pin buttons clicked since the rows rendered, and when: each plays
+    /// its `pinned` or `unpinned` animation.
+    pin_clicked: Vec<(UpgradeId, usize, f64)>,
+    /// When the shape viewer showed, taken at its first frame.
+    viewer_shown_at: std::cell::Cell<Option<f64>>,
     /// `HUDShapeViewer`, while it shows.
     pub shape_viewer: Option<ShapeViewer>,
     pub unlock: Option<UnlockScreen>,
     pub notifications: Vec<Notification>,
-    /// `lastSelectedIndex` of the toolbar.
     /// `lastSelectedIndex` of the regular and the wires toolbar.
     last_selected_index: [usize; 2],
     last_level: u64,
@@ -634,10 +643,9 @@ pub(crate) fn layout_rich_text_kbd(
     lines
 }
 
-/// Upstream's `ease-in-out` for keyframe segments, approximated.
+/// Upstream's `ease-in-out` for keyframe segments.
 fn ease(t: f32) -> f32 {
-    let t = t.clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
+    crate::dialogs::ease_in_out(t)
 }
 
 /// Samples keyframes `(at, value)` (at in 0..1) with easing per segment.
@@ -852,6 +860,10 @@ impl Hud {
     pub fn new(world: &World) -> Hud {
         Hud {
             shop_open: false,
+            shop_shown_at: Default::default(),
+            shop_rendered_at: Default::default(),
+            pin_clicked: Vec::new(),
+            viewer_shown_at: Default::default(),
             shape_viewer: None,
             unlock: None,
             notifications: Vec::new(),
@@ -896,9 +908,19 @@ impl Hud {
     }
 
     pub fn open_shop(&mut self) {
-        if self.unlock.is_none() {
+        if self.unlock.is_none() && !self.shop_open {
             self.shop_open = true;
+            self.shop_shown_at.set(None);
+            self.shop_rendered_at.set(None);
+            self.pin_clicked.clear();
         }
+    }
+
+    /// Seconds since the shape viewer showed (its first frame is 0).
+    fn viewer_since(&self, now: f64) -> f64 {
+        let at = self.viewer_shown_at.get().unwrap_or(now);
+        self.viewer_shown_at.set(Some(at));
+        now - at
     }
 
     pub fn close_shop(&mut self) {
@@ -1547,12 +1569,16 @@ impl Hud {
             Target::ShopBuy(id) => {
                 if world.try_unlock_upgrade(id) {
                     audio::play(Sound::UnlockUpgrade);
+                    self.shop_rendered_at.set(None);
+                    self.pin_clicked.clear();
                 }
                 None
             }
             Target::ShopPin(id, k) => {
                 let tier = upgrades()[id.index()].get(world.hub_goals.upgrade_level(id) as usize);
                 if let Some(req) = tier.and_then(|t| t.required.get(k)) {
+                    self.pin_clicked.retain(|c| (c.0, c.1) != (id, k));
+                    self.pin_clicked.push((id, k, now));
                     if Self::is_shape_pinned(world, extras, req.shape) {
                         Self::unpin_shape(extras, req.shape);
                     } else {
@@ -1572,12 +1598,14 @@ impl Hud {
                     .and_then(|t| t.required.get(k))
                     .and_then(|req| Shape::parse(req.shape).ok());
                 self.shape_viewer = shape.map(ShapeViewer::new);
+                self.viewer_shown_at.set(None);
                 None
             }
             Target::PinnedInfo(i) => {
                 let row = Self::pinned_rows(world, extras).into_iter().nth(i);
                 if let Some(shape) = row.and_then(|r| r.shape) {
                     self.shape_viewer = Some(ShapeViewer::new(shape));
+                    self.viewer_shown_at.set(None);
                 }
                 None
             }
@@ -1684,7 +1712,7 @@ impl Hud {
                 self.draw_shop(canvas, &ui, world, extras, &under_viewer, now);
             }
             if let Some(v) = &self.shape_viewer {
-                v.draw(canvas, &ui, self.dark, &hover);
+                v.draw(canvas, &ui, self.dark, &hover, self.viewer_since(now));
             }
             if let Some(screen) = &self.unlock {
                 self.draw_unlock(canvas, &ui, screen, &hover, now);
@@ -1743,7 +1771,7 @@ impl Hud {
             self.draw_shop(canvas, &ui, world, extras, &under_viewer, now);
         }
         if let Some(v) = &self.shape_viewer {
-            v.draw(canvas, &ui, self.dark, &hover);
+            v.draw(canvas, &ui, self.dark, &hover, self.viewer_since(now));
         }
         if let Some(screen) = &self.unlock {
             self.draw_unlock(canvas, &ui, screen, &hover, now);
@@ -2492,6 +2520,11 @@ impl Hud {
         now: f64,
     ) {
         let r = |v: f32| ui.r(v);
+        let shown_at = self.shop_shown_at.get().unwrap_or(now);
+        self.shop_shown_at.set(Some(shown_at));
+        let rendered_at = self.shop_rendered_at.get().unwrap_or(now);
+        self.shop_rendered_at.set(Some(rendered_at));
+        let (k, element, inner_fade) = crate::dialogs::entrance(now - shown_at);
         // `.ingameDialog.visible { backdrop-filter: blur(0.3rem) }`.
         canvas.backdrop_blur(Rect::new(0.0, 0.0, ui.w, ui.h), r(0.3));
         let dark = self.dark;
@@ -2500,8 +2533,13 @@ impl Hud {
         } else {
             (MODAL_BG, Rgba::WHITE)
         };
-        canvas.fill(S, Rect::new(0.0, 0.0, ui.w, ui.h), modal);
+        canvas.fill(
+            S,
+            Rect::new(0.0, 0.0, ui.w, ui.h),
+            modal.with_alpha(k * element),
+        );
         let layout = Self::shop_layout(ui, canvas, world);
+        let inner_start = canvas.list.len();
         canvas.rounded_rect(S, layout.dialog, r(0.6), inner);
         // The title and its close button are inverted in the dark theme.
         let title_start = canvas.list.len();
@@ -2601,7 +2639,7 @@ impl Hud {
                 Align::Right,
             );
 
-            for req in requirements {
+            for (k, req) in requirements.iter().enumerate() {
                 let rect = req.rect;
                 if let Ok(shape) = Shape::parse(req.shape_key) {
                     canvas.shape(
@@ -2614,9 +2652,10 @@ impl Hud {
                     );
                 }
                 // Pin button.
-                let (icon, size, alpha) = if req.shape_key == goal_key {
+                let pinned = Self::is_shape_pinned(world, extras, req.shape_key);
+                let (icon, size, mut alpha) = if req.shape_key == goal_key {
                     ("ui/current_goal_marker", 0.95, 0.6)
-                } else if Self::is_shape_pinned(world, extras, req.shape_key) {
+                } else if pinned {
                     (
                         "ui/unpin_shape",
                         0.75,
@@ -2625,9 +2664,29 @@ impl Hud {
                 } else {
                     ("ui/pin", 0.95, if hover(&req.pin) { 0.7 } else { 0.6 })
                 };
+                // `.pinned` and `.unpinned` play a 0.3 s pop when set: for a
+                // shape pinned when the rows rendered, and on each click.
+                let clicked = self
+                    .pin_clicked
+                    .iter()
+                    .find(|c| (c.0, c.1) == (row.id, k))
+                    .map(|c| c.2);
+                let popped_at = if req.shape_key == goal_key {
+                    None
+                } else {
+                    clicked.or(pinned.then_some(rendered_at))
+                };
+                let mut scale = 1.0;
+                if let Some(at) = popped_at {
+                    let t = ((now - at) / 0.3) as f32;
+                    if t < 1.0 {
+                        scale = keyframes(&[(0.0, 0.8), (0.3, 1.2), (1.0, 1.0)], t);
+                        alpha = keyframes(&[(0.0, 1.0), (0.3, 1.0), (1.0, alpha)], t);
+                    }
+                }
                 let (px, py) = req.pin.center();
                 let pin_start = canvas.list.len();
-                canvas.named_centered(S, icon, px, py, req.pin.w * size, alpha);
+                canvas.named_centered(S, icon, px, py, req.pin.w * size * scale, alpha);
                 if dark {
                     canvas.list.invert_from(pin_start);
                 }
@@ -2684,7 +2743,9 @@ impl Hud {
             let mut rect = row.buy;
             let (bg, mut opacity) = if buyable {
                 // Pulses to a 10% lighter green and 102% size at 50% of 1s.
-                let k = keyframes(&[(0.0, 0.0), (0.5, 1.0), (1.0, 0.0)], (now % 1.0) as f32);
+                // The animation starts with the row's element.
+                let phase = ((now - rendered_at) % 1.0) as f32;
+                let k = keyframes(&[(0.0, 0.0), (0.5, 1.0), (1.0, 0.0)], phase);
                 let s = 1.0 + 0.02 * k;
                 let (cx, cy) = rect.center();
                 rect = Rect::new(
@@ -2719,6 +2780,7 @@ impl Hud {
                 opacity,
             );
         }
+        canvas.list.fade_from(inner_start, inner_fade * element);
     }
 
     fn draw_unlock(
@@ -2730,6 +2792,13 @@ impl Hud {
         now: f64,
     ) {
         let r = |v: f32| ui.r(v);
+        // The entrance: the screen fades in over 0.1 s, the dialog over
+        // 0.5 s, while the title and subtitle drop in from above and the
+        // contents swing in from the left, overshooting twice.
+        let t = (now - screen.shown_at) as f32;
+        let vh = ui.h / 100.0;
+        let vw = ui.w / 100.0;
+        let all_start = canvas.list.len();
         // `background: rgba(#333538, 0.98) dialog_bg_pattern.png top left /
         // 1rem repeat`: the pattern over the color.
         canvas.fill(
@@ -2755,10 +2824,12 @@ impl Hud {
             }
         }
         let layout = Self::unlock_layout(ui, canvas, screen);
+        let dialog_start = canvas.list.len();
         let cx = ui.w / 2.0;
         let title = strings::level_title()
             .replace("<level>", &format!("{:02}", screen.level))
             .to_uppercase();
+        let title_start = canvas.list.len();
         text_line(
             canvas,
             &title,
@@ -2770,6 +2841,12 @@ impl Hud {
             Rgba::WHITE,
             Align::Center,
         );
+        let drop = keyframes(
+            &[(0.0, -50.0), (0.5, 5.0), (0.75, -2.0), (1.0, 0.0)],
+            t / 0.5,
+        );
+        canvas.list.translate_from(title_start, 0.0, drop * vh);
+        let subtitle_start = canvas.list.len();
         text_line(
             canvas,
             &strings::level_completed().to_uppercase(),
@@ -2781,6 +2858,12 @@ impl Hud {
             GREEN,
             Align::Center,
         );
+        let drop = keyframes(
+            &[(0.0, -60.0), (0.5, 6.0), (0.75, -3.0), (1.0, 0.0)],
+            t / 0.5,
+        );
+        canvas.list.translate_from(subtitle_start, 0.0, drop * vh);
+        let contents_start = canvas.list.len();
         let left = cx - r(20.0);
         // `.rewardDesc`: #aaacaf, its `<strong>` white.
         for (i, line) in layout.desc_lines.iter().enumerate() {
@@ -2818,6 +2901,11 @@ impl Hud {
                 canvas.sprite(S, &region, *rect, Rgba::WHITE);
             }
         }
+        let swing = keyframes(
+            &[(0.0, -100.0), (0.5, 5.0), (0.75, -2.0), (1.0, 0.0)],
+            t / 0.5,
+        );
+        canvas.list.translate_from(contents_start, swing * vw, 0.0);
         let ready = Self::unlock_button_ready(screen, now);
         let opacity = if !ready {
             0.8
@@ -2845,6 +2933,8 @@ impl Hud {
                 Rgba::from_rgba(0, 10, 20, 0.8 * 0.8),
             );
         }
+        canvas.list.fade_from(dialog_start, ease(t / 0.5));
+        canvas.list.fade_from(all_start, ease(t / 0.1));
     }
 
     fn draw_notifications(&self, canvas: &mut Canvas, ui: &Ui, now: f64) {
@@ -3052,5 +3142,99 @@ mod tests {
         assert_eq!(screen.level, 1);
         assert_eq!(screen.reward, Reward::CutterAndTrash);
         assert!(hud.blocking_overlay_open());
+    }
+
+    /// Draws the HUD's level-complete screen `t` seconds after it shows.
+    fn unlock_frame(hud: &Hud, t: f64) -> Vec<shapez_render::draw::Instance> {
+        let mut assets = shapez_render::assets::Assets::load_default().expect("assets");
+        let mut list = shapez_render::draw::DrawList::default();
+        let camera = shapez_render::camera::Camera::new([1280.0, 720.0]);
+        let mut canvas = Canvas::new(&mut list, &mut assets, camera, 1.0);
+        let ui = Ui::new(canvas.camera.viewport);
+        let screen = hud.unlock.as_ref().unwrap();
+        hud.draw_unlock(&mut canvas, &ui, screen, &|_| false, screen.shown_at + t);
+        list.instances
+    }
+
+    #[test]
+    fn the_level_screen_drops_and_swings_in() {
+        let mut world = World::new_game(1, 60.0, Default::default());
+        let mut hud = Hud::new(&world);
+        world.hub_goals.on_goal_completed(1);
+        hud.update(&world, 10.0);
+        let done = unlock_frame(&hud, 1.0);
+        let start = unlock_frame(&hud, 0.0);
+        let half = unlock_frame(&hud, 0.25);
+        assert_eq!(done.len(), half.len());
+        // At 0 s nothing shows; at 0.25 s the screen is in and the dialog
+        // half faded.
+        assert!(start.iter().all(|i| i.color[3] == 0.0));
+        assert!((half[0].color[3] - done[0].color[3]).abs() < 1e-4);
+        // Halfway through the 0.5 s, the moving parts sit at their first
+        // overshoot: the title 5vh, the subtitle 6vh down, the contents
+        // 5vw right (the button's wipe shrinks, so skip what changed size).
+        let mut moves: Vec<(i32, i32)> = half
+            .iter()
+            .zip(&done)
+            .filter(|(a, b)| a.half_size == b.half_size)
+            .map(|(a, b)| {
+                (
+                    ((a.center[0] - b.center[0]) * 10.0).round() as i32,
+                    ((a.center[1] - b.center[1]) * 10.0).round() as i32,
+                )
+            })
+            .collect();
+        moves.sort();
+        moves.dedup();
+        assert_eq!(moves, [(0, 0), (0, 360), (0, 432), (640, 0)]);
+        let faded = half
+            .iter()
+            .zip(&done)
+            .filter(|(a, b)| a.color[3] > 0.0 && (a.color[3] / b.color[3] - 0.5).abs() < 1e-3)
+            .count();
+        assert!(faded > 10);
+    }
+
+    #[test]
+    fn the_shop_fades_in_and_its_pinned_buttons_pop() {
+        let world = World::new_game(1, 60.0, Default::default());
+        let mut extras = SaveExtras::default();
+        let mut hud = Hud::new(&world);
+        let goal = world.hub_goals.current_goal.definition.to_short_key();
+        let shape = upgrades()
+            .iter()
+            .map(|tiers| tiers[0].required[0].shape)
+            .find(|s| *s != goal)
+            .unwrap();
+        Hud::pin_shape(&world, &mut extras, shape);
+        hud.open_shop();
+        let frame = |hud: &Hud, now: f64| {
+            let mut assets = shapez_render::assets::Assets::load_default().expect("assets");
+            let mut list = shapez_render::draw::DrawList::default();
+            let camera = shapez_render::camera::Camera::new([1280.0, 720.0]);
+            let mut canvas = Canvas::new(&mut list, &mut assets, camera, 1.0);
+            let ui = Ui::new(canvas.camera.viewport);
+            hud.draw_shop(&mut canvas, &ui, &world, &extras, &|_| false, now);
+            list.instances
+        };
+        let first = frame(&hud, 100.0);
+        let later = frame(&hud, 101.0);
+        // The first frame: the background is transparent and the dialog
+        // invisible; a second on, both are in.
+        assert_eq!(first[0].color[3], 0.0);
+        assert!(first[1..].iter().all(|i| i.color[3] == 0.0));
+        assert!((later[0].color[3] - MODAL_BG.0[3]).abs() < 1e-4, "{:?}", &later[..2]);
+        // 0.09 s in (30% of the pop), the pinned button is at 120%.
+        let pop = frame(&hud, 100.09);
+        let grown = pop
+            .iter()
+            .zip(&later)
+            .filter(|(a, b)| (a.half_size[0] / b.half_size[0] - 1.2).abs() < 1e-3)
+            .count();
+        assert!(grown >= 1, "the pinned button pops");
+        // Closing and opening again restarts the entrance.
+        hud.close_shop();
+        hud.open_shop();
+        assert_eq!(frame(&hud, 200.0)[0].color[3], 0.0);
     }
 }

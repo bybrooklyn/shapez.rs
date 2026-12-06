@@ -231,6 +231,9 @@ fn shot(dir: PathBuf, out: PathBuf, w: u32, h: u32) {
     if let (Ok(x), Ok(y)) = (std::env::var("MOUSE_X"), std::env::var("MOUSE_Y")) {
         game.mouse_move([x.parse().expect("MOUSE_X"), y.parse().expect("MOUSE_Y")]);
     }
+    // A frame drawn first starts the overlays' entrance animations,
+    // which a second later have run.
+    game.draw();
     game.realtime += 1.0;
     game.frame(0.0);
     if wires {

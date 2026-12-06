@@ -10,7 +10,7 @@ use shapez_render::strings::{settings_menu as T, x_minutes};
 use shapez_render::text::Align;
 use shapez_sim::World;
 
-use crate::hud::{MODAL_BG, S, Ui, text_line};
+use crate::hud::{DARK_MODAL_BG, MODAL_BG, S, Ui, text_line};
 
 /// The buttons, left to right.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,6 +37,8 @@ struct Stats {
 #[derive(Debug, Clone, Default)]
 pub struct SettingsMenu {
     pub visible: bool,
+    /// The dark theme: `.ingameDialog`'s darker background.
+    pub dark: bool,
     /// When it was last shown (real time), for its fade-in.
     shown_at: f64,
     stats: Stats,
@@ -107,13 +109,12 @@ impl SettingsMenu {
         }
         let ui = Ui::new(canvas.camera.viewport);
         let r = |v: f32| ui.r(v);
-        // `.ingameDialog`: fades in over 0.12 s from a transparent
-        // background at half opacity, then blurs what's behind it.
-        let k = (((now - self.shown_at) / 0.12) as f32).clamp(0.0, 1.0);
-        let opacity = 0.5 + 0.5 * k;
+        // `.ingameDialog`'s entrance (it has no `.dialogInner`).
+        let (k, opacity, _) = crate::dialogs::entrance(now - self.shown_at);
         let full = Rect::new(0.0, 0.0, ui.w, ui.h);
         canvas.backdrop_blur(full, r(0.3));
-        canvas.fill(S, full, MODAL_BG.with_alpha(k * opacity));
+        let modal = if self.dark { DARK_MODAL_BG } else { MODAL_BG };
+        canvas.fill(S, full, modal.with_alpha(k * opacity));
         let rects = Self::button_rects(&ui);
         let icon = r(4.1);
         for (rect, (_, path)) in rects.iter().zip(BUTTONS) {
