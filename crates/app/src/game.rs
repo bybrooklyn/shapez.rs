@@ -9,7 +9,7 @@ use shapez_render::camera::Camera;
 use shapez_render::canvas::Canvas;
 use shapez_render::draw::DrawList;
 use shapez_render::format::format_big_number_full;
-use shapez_render::scene::Scene;
+use shapez_render::scene::{Scene, Theme, ViewSettings};
 use shapez_render::strings::dialogs as T;
 use shapez_save::{AppSettings, SaveStore};
 use shapez_sim::building::MetaBuilding;
@@ -171,7 +171,20 @@ impl Game {
             autosave_seconds: settings.autosave_seconds(),
             disable_cut_delete_warnings: settings.bool("disableCutDeleteWarnings"),
         };
-        self.hud.vignette = settings.bool("vignette");
+        let dark = settings.enum_id("theme") == "dark";
+        // vignette_overlay.scss hides it in the dark theme ("too many
+        // artifacts").
+        self.hud.vignette = settings.bool("vignette") && !dark;
+        self.hud.offer_hints = settings.bool("offerHints");
+        self.world.enable_tunnel_smartplace = settings.bool("enableTunnelSmartplace");
+        self.scene.settings = ViewSettings {
+            tile_grid: !settings.bool("disableTileGrid"),
+            chunk_borders: settings.bool("displayChunkBorders"),
+            low_quality_map_resources: settings.bool("lowQualityMapResources"),
+            map_resources_scale: settings.range("mapResourcesScale") as f32,
+            simplified_belts: settings.bool("simplifiedBelts"),
+            theme: if dark { Theme::DARK } else { Theme::LIGHT },
+        };
         let fps = settings.desired_fps();
         if self.world.tickrate.current_tick_rate != fps {
             self.world.tickrate.set_tick_rate(fps);
@@ -695,6 +708,7 @@ impl Game {
         let overview = self.map_overview();
         let mut canvas = Canvas::new(&mut self.list, &mut self.assets, self.camera, self.dpr);
         let canvas_time = self.paused_render.unwrap_or(self.realtime);
+        self.scene.mouse_tile = self.mouse.map(|m| self.camera.screen_to_tile(m[0], m[1]));
         self.scene.draw(&mut canvas, &self.world, canvas_time);
         // `partsOrder`: the mass selector draws before the placer.
         self.mass.draw(&mut canvas, &self.world, &self.camera);

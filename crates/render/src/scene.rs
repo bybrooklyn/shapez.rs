@@ -49,32 +49,95 @@ pub const CHUNK_OVERLAY_RES: u32 = 3;
 const HALF_TILE: f32 = TILE_SIZE / 2.0;
 const CHUNK_WORLD: f32 = TILE_SIZE * CHUNK_SIZE as f32;
 
-/// The light theme (`themes/light.json`).
-pub mod theme {
-    use crate::draw::Rgba;
-
-    pub const BACKGROUND: Rgba = Rgba::hex(0xeceef2);
-    pub const GRID_REGULAR: Rgba = Rgba::hex(0xe3e7ea);
-    pub const GRID_LINE_WIDTH: f32 = 0.5;
-    pub const RESOURCE_SHAPE: u32 = 0xe0e2e8;
-    pub const RESOURCE_RED: u32 = 0xf3bcb6;
-    pub const RESOURCE_GREEN: u32 = 0xcfefa0;
-    pub const RESOURCE_BLUE: u32 = 0xb2e0fa;
-    pub const OVERVIEW_FILLED: u32 = 0xc5ccd6;
-    pub const OVERVIEW_EMPTY: u32 = 0xa6afbb;
-    pub const OVERVIEW_BELT: u32 = 0x777777;
+/// The map's colors (`THEME.map`, from `themes/light.json` and
+/// `themes/dark.json`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Theme {
+    pub background: Rgba,
+    pub grid_regular: Rgba,
+    pub grid_line_width: f32,
+    pub chunk_borders: Rgba,
+    pub resource_shape: u32,
+    pub resource_red: u32,
+    pub resource_green: u32,
+    pub resource_blue: u32,
+    pub overview_empty: u32,
+    pub overview_filled: u32,
+    pub overview_belt: u32,
 }
 
-/// `getBackgroundColorAsResource()` for an item, if it has one.
-pub fn resource_background(item: &Item) -> Option<u32> {
-    match item {
-        Item::Shape(_) => Some(theme::RESOURCE_SHAPE),
-        Item::Color(Color::Red) => Some(theme::RESOURCE_RED),
-        Item::Color(Color::Green) => Some(theme::RESOURCE_GREEN),
-        Item::Color(Color::Blue) => Some(theme::RESOURCE_BLUE),
-        // Upstream indexes the theme with the color name and gets
-        // `undefined`, which leaves the fill style unchanged.
-        _ => None,
+impl Theme {
+    /// `themes/light.json`.
+    pub const LIGHT: Theme = Theme {
+        background: Rgba::hex(0xeceef2),
+        grid_regular: Rgba::hex(0xe3e7ea),
+        grid_line_width: 0.5,
+        chunk_borders: Rgba::from_rgba(0, 30, 50, 0.03),
+        resource_shape: 0xe0e2e8,
+        resource_red: 0xf3bcb6,
+        resource_green: 0xcfefa0,
+        resource_blue: 0xb2e0fa,
+        overview_empty: 0xa6afbb,
+        overview_filled: 0xc5ccd6,
+        overview_belt: 0x777777,
+    };
+
+    /// `themes/dark.json`.
+    pub const DARK: Theme = Theme {
+        background: Rgba::hex(0x3e3f47),
+        grid_regular: Rgba::from_rgba(255, 255, 255, 0.02),
+        grid_line_width: 0.5,
+        chunk_borders: Rgba::from_rgba(127, 190, 255, 0.04),
+        resource_shape: 0x5d5f6a,
+        resource_red: 0x854f56,
+        resource_green: 0x667964,
+        resource_blue: 0x5e7ca4,
+        overview_empty: 0x444856,
+        overview_filled: 0x646b7d,
+        overview_belt: 0x9096a3,
+    };
+
+    /// `getBackgroundColorAsResource()` for an item, if it has one.
+    pub fn resource_background(&self, item: &Item) -> Option<u32> {
+        match item {
+            Item::Shape(_) => Some(self.resource_shape),
+            Item::Color(Color::Red) => Some(self.resource_red),
+            Item::Color(Color::Green) => Some(self.resource_green),
+            Item::Color(Color::Blue) => Some(self.resource_blue),
+            // Upstream indexes the theme with the color name and gets
+            // `undefined`, which leaves the fill style unchanged.
+            _ => None,
+        }
+    }
+}
+
+/// The settings that change how the world is drawn (`app.settings`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ViewSettings {
+    /// Not `disableTileGrid`.
+    pub tile_grid: bool,
+    /// `displayChunkBorders`.
+    pub chunk_borders: bool,
+    /// `lowQualityMapResources`: only each patch's item.
+    pub low_quality_map_resources: bool,
+    /// `mapResourcesScale` (0..1): the patch items on the map overview.
+    pub map_resources_scale: f32,
+    /// `simplifiedBelts`: belt items only on the hovered belt.
+    pub simplified_belts: bool,
+    /// The map colors (`theme`).
+    pub theme: Theme,
+}
+
+impl Default for ViewSettings {
+    fn default() -> Self {
+        ViewSettings {
+            tile_grid: true,
+            chunk_borders: false,
+            low_quality_map_resources: false,
+            map_resources_scale: 0.5,
+            simplified_belts: false,
+            theme: Theme::LIGHT,
+        }
     }
 }
 
@@ -112,9 +175,9 @@ pub fn building_sprite(entity: &Entity) -> Option<String> {
 }
 
 /// `getSilhouetteColor(variant, rotationVariant)`.
-pub fn silhouette_color(meta: MetaBuilding, rotation_variant: u8) -> u32 {
+pub fn silhouette_color(theme: &Theme, meta: MetaBuilding, rotation_variant: u8) -> u32 {
     match meta {
-        MetaBuilding::Belt => theme::OVERVIEW_BELT,
+        MetaBuilding::Belt => theme.overview_belt,
         MetaBuilding::Balancer => 0x555759,
         MetaBuilding::Cutter => 0x7dcda2,
         MetaBuilding::Hub => 0xeb5555,
@@ -192,6 +255,10 @@ fn live(world: &World, id: shapez_sim::EntityId) -> &Entity {
 pub struct Scene {
     /// `GameCore.overlayAlpha`: how far the map overview has faded in.
     pub overlay_alpha: f32,
+    pub settings: ViewSettings,
+    /// The tile under the mouse (`app.mousePosition`), which the
+    /// simplified belts animate.
+    pub mouse_tile: Option<(i32, i32)>,
 }
 
 impl Default for Scene {
@@ -210,7 +277,11 @@ fn visible_chunk_range(camera: &Camera, cells: i32) -> (i32, i32, i32, i32) {
 
 impl Scene {
     pub fn new() -> Scene {
-        Scene { overlay_alpha: 0.0 }
+        Scene {
+            overlay_alpha: 0.0,
+            settings: ViewSettings::default(),
+            mouse_tile: None,
+        }
     }
 
     /// Before drawing a frame: fades the overview and creates the chunks the
@@ -255,11 +326,20 @@ impl Scene {
     /// (`time.realtimeNow()`), which drives the belt animation.
     pub fn draw(&self, canvas: &mut Canvas, world: &World, realtime: f64) {
         let view = WorldView::new(canvas, world);
+        let hovered_path = self
+            .mouse_tile
+            .filter(|_| self.settings.simplified_belts)
+            .and_then(|(x, y)| world.map.layer_content_xy(x, y, shapez_sim::Layer::Regular))
+            .and_then(|id| world.entities.get(id))
+            .and_then(|e| e.belt)
+            .and_then(|b| b.assigned_path);
         let mut frame = Frame {
             canvas,
             world,
             visible: view.visible,
             drawn: HashSet::new(),
+            settings: self.settings,
+            hovered_path,
         };
         if self.overlay_alpha < 0.99 {
             frame.draw_background(realtime);
@@ -292,6 +372,9 @@ struct Frame<'c, 'a, 'w> {
     visible: Rect,
     /// `drawnUids`: entities spanning several chunks are drawn once.
     drawn: HashSet<(u8, u64)>,
+    settings: ViewSettings,
+    /// With simplified belts, the path under the mouse.
+    hovered_path: Option<shapez_sim::PathId>,
 }
 
 impl Frame<'_, '_, '_> {
@@ -344,8 +427,12 @@ impl Frame<'_, '_, '_> {
 
     fn draw_background(&mut self, realtime: f64) {
         let v = self.visible;
-        self.canvas.fill(Space::World, v, theme::BACKGROUND);
-        self.draw_grid();
+        self.canvas
+            .fill(Space::World, v, self.settings.theme.background);
+        // (Every regular game has resources, so only the setting counts.)
+        if self.settings.tile_grid {
+            self.draw_grid();
+        }
         for (cx, cy) in self.chunks(1) {
             self.draw_map_resources(cx, cy);
             self.draw_belts(cx, cy, realtime);
@@ -359,13 +446,14 @@ impl Frame<'_, '_, '_> {
     fn draw_grid(&mut self) {
         let v = self.visible;
         let ppu = self.canvas.pixels_per_unit(Space::World);
-        let full = 2.0 * theme::GRID_LINE_WIDTH;
+        let theme = self.settings.theme;
+        let full = 2.0 * theme.grid_line_width;
         let (width, alpha) = if full * ppu >= 1.0 {
             (full, 1.0)
         } else {
             (1.0 / ppu, full * ppu)
         };
-        let color = theme::GRID_REGULAR.with_alpha(alpha);
+        let color = theme.grid_regular.with_alpha(alpha);
         let x0 = (v.x / TILE_SIZE).floor() as i32;
         let x1 = ((v.x + v.w) / TILE_SIZE).ceil() as i32;
         let y0 = (v.y / TILE_SIZE).floor() as i32;
@@ -383,11 +471,14 @@ impl Frame<'_, '_, '_> {
     }
 
     /// `MapResourcesSystem.drawChunk`: each resource tile's background at
-    /// half alpha, then its item at half alpha unless a building covers it.
+    /// half alpha (and the chunk border, when shown), then at half alpha
+    /// each item unless a building covers it, or in low quality each
+    /// patch's item.
     fn draw_map_resources(&mut self, cx: i32, cy: i32) {
         let Some(chunk) = self.world.map.chunk(cx, cy) else {
             return;
         };
+        let theme = self.settings.theme;
         let mut backgrounds = Vec::new();
         let mut items = Vec::new();
         for x in 0..CHUNK_SIZE {
@@ -403,7 +494,7 @@ impl Frame<'_, '_, '_> {
                     TILE_SIZE,
                     TILE_SIZE,
                 );
-                if let Some(color) = resource_background(&item) {
+                if let Some(color) = theme.resource_background(&item) {
                     backgrounds.push((rect, color));
                 }
                 if chunk
@@ -417,6 +508,39 @@ impl Frame<'_, '_, '_> {
         for (rect, color) in backgrounds {
             self.canvas
                 .fill(Space::World, rect, Rgba::hex(color).with_alpha(0.5));
+        }
+        if self.settings.chunk_borders {
+            // A one-pixel line on the chunk's 16 px background, scaled up:
+            // a tile wide, top and left.
+            let (x, y) = (
+                chunk.tile_x as f32 * TILE_SIZE,
+                chunk.tile_y as f32 * TILE_SIZE,
+            );
+            let color = theme.chunk_borders.with_alpha(0.5);
+            self.canvas
+                .fill(Space::World, Rect::new(x, y, CHUNK_WORLD, TILE_SIZE), color);
+            self.canvas.fill(
+                Space::World,
+                Rect::new(x, y + TILE_SIZE, TILE_SIZE, CHUNK_WORLD - TILE_SIZE),
+                color,
+            );
+        }
+        if self.settings.low_quality_map_resources {
+            let diameter = (40.0 / self.canvas.camera.zoom).min(80.0);
+            for patch in &chunk.patches {
+                let Some((px, py)) = patch.pos else {
+                    continue;
+                };
+                // Upstream draws at the patch tile's corner, not its center.
+                let x = cx as f32 * CHUNK_WORLD + px as f32 * TILE_SIZE;
+                let y = cy as f32 * CHUNK_WORLD + py as f32 * TILE_SIZE;
+                let item = resource_item(&patch.item);
+                let r = diameter / 2.0;
+                if Rect::new(x - r, y - r, diameter, diameter).intersects(&self.visible) {
+                    self.canvas.item(Space::World, &item, x, y, diameter, 0.5);
+                }
+            }
+            return;
         }
         for (rect, item) in items {
             if !rect.intersects(&self.visible) {
@@ -437,12 +561,20 @@ impl Frame<'_, '_, '_> {
         let index = ((realtime * speed * BELT_ANIM_COUNT as f64 * 126.0 / 42.0)
             * ITEM_SPACING_ON_BELTS)
             .floor() as i64;
-        let frame = index.rem_euclid(BELT_ANIM_COUNT as i64);
+        let animated = index.rem_euclid(BELT_ANIM_COUNT as i64);
         let ids = chunk.contained_regular.clone();
         for id in ids {
             let entity = live(self.world, id);
             let Some(belt) = entity.belt else {
                 continue;
+            };
+            // Simplified belts only move under the mouse.
+            let frame = if self.settings.simplified_belts
+                && (self.hovered_path.is_none() || belt.assigned_path != self.hovered_path)
+            {
+                0
+            } else {
+                animated
             };
             let dir = match belt.direction {
                 Direction::Left => "left",
@@ -462,8 +594,14 @@ impl Frame<'_, '_, '_> {
     fn draw_belt_items(&mut self) {
         let world = self.world;
         let mut draws = Vec::new();
-        for path in world.belts.paths() {
+        let mut draws_faded = Vec::new();
+        for &path_id in world.belts.path_ids() {
+            let path = world.belts.get(path_id);
             if path.items.is_empty() {
+                continue;
+            }
+            if self.settings.simplified_belts && self.hovered_path != Some(path_id) {
+                self.draw_potato_path(path, &mut draws_faded);
                 continue;
             }
             let mut current_pos = path.spacing_to_first_item;
@@ -496,6 +634,35 @@ impl Frame<'_, '_, '_> {
             self.canvas
                 .item(Space::World, &item, x, y, DEFAULT_ITEM_DIAMETER, 1.0);
         }
+        for (item, x, y) in draws_faded {
+            self.canvas
+                .item(Space::World, &item, x, y, DEFAULT_ITEM_DIAMETER, 0.5);
+        }
+    }
+
+    /// `BeltPath.draw` in potato mode: the first item, faded, on the
+    /// middle belt of a path longer than one belt.
+    fn draw_potato_path(&self, path: &shapez_sim::BeltPath, out: &mut Vec<(Item, f32, f32)>) {
+        if path.entity_path.len() <= 1 {
+            return;
+        }
+        let Some(&(_, item)) = path.items.first() else {
+            return;
+        };
+        let n = path.entity_path.len();
+        let median = ((n as f64 / 2.0 - 1.0).round() as usize).min(n - 1);
+        let entity = live(self.world, path.entity_path[median]);
+        let belt = entity.belt.expect("belt path entity is a belt");
+        let progress = if n.is_multiple_of(2) {
+            belt.effective_length_tiles()
+        } else {
+            0.5
+        };
+        let local = belt.transform_belt_to_local_space(progress);
+        let pos = entity.static_map.local_pos_to_world(local);
+        let x = pos.x as f32 * TILE_SIZE + HALF_TILE;
+        let y = pos.y as f32 * TILE_SIZE + HALF_TILE;
+        out.push((item, x, y));
     }
 
     // ---- 3. Foreground ------------------------------------------------
@@ -503,7 +670,10 @@ impl Frame<'_, '_, '_> {
     fn draw_foreground(&mut self) {
         let chunks = self.chunks(1);
         for &(cx, cy) in &chunks {
-            self.draw_ejected_items(cx, cy);
+            // Simplified belts skip the ejector's floating items.
+            if !self.settings.simplified_belts {
+                self.draw_ejected_items(cx, cy);
+            }
             self.draw_miners(cx, cy);
         }
         for &(cx, cy) in &chunks {
@@ -589,7 +759,7 @@ impl Frame<'_, '_, '_> {
                 TILE_SIZE - 2.0 * padding,
                 TILE_SIZE - 2.0 * padding,
             );
-            if let Some(color) = resource_background(&item) {
+            if let Some(color) = self.settings.theme.resource_background(&item) {
                 self.canvas.fill(Space::World, rect, Rgba::hex(color));
             }
             self.canvas.item(
@@ -883,14 +1053,20 @@ impl Frame<'_, '_, '_> {
     /// per shape patch.
     fn draw_overlay(&mut self, alpha: f32) {
         let world = self.world;
+        let settings = self.settings;
         let dims = CHUNK_WORLD * CHUNK_AGGREGATE_SIZE as f32;
         let zoom = self.canvas.camera.zoom;
         for (ax, ay) in self.chunks(CHUNK_AGGREGATE_SIZE) {
-            let key = format!("agg/{ax}/{ay}/{:x}", aggregate_hash(world, ax, ay));
+            let key = format!(
+                "agg/{ax}/{ay}/{:x}/{}{}",
+                aggregate_hash(world, ax, ay),
+                settings.chunk_borders as u8,
+                (settings.theme == Theme::DARK) as u8
+            );
             let region = self
                 .canvas
                 .assets
-                .cached(&key, || aggregate_overlay(world, ax, ay));
+                .cached(&key, || aggregate_overlay(world, ax, ay, &settings));
             let rect = Rect::new(ax as f32 * dims, ay as f32 * dims, dims, dims);
             self.canvas.list.sprite_crisp(
                 Space::World,
@@ -899,9 +1075,9 @@ impl Frame<'_, '_, '_> {
                 Rgba::WHITE.with_alpha(alpha),
             );
 
-            if zoom > 0.1 {
-                // mapResourcesScale defaults to 0.5.
-                let diameter = (70.0 / zoom.powf(0.35)) * (0.2 + 2.0 * 0.5);
+            let scale = settings.map_resources_scale;
+            if scale > 0.05 && zoom > 0.1 {
+                let diameter = (70.0 / zoom.powf(0.35)) * (0.2 + 2.0 * scale);
                 for dx in 0..CHUNK_AGGREGATE_SIZE {
                     for dy in 0..CHUNK_AGGREGATE_SIZE {
                         let Some(chunk) = world.map.chunk(
@@ -965,7 +1141,8 @@ fn aggregate_hash(world: &World, ax: i32, ay: i32) -> u64 {
 }
 
 /// `generateOverlayBuffer` for an aggregate: 4x4 chunks at 3 px per tile.
-fn aggregate_overlay(world: &World, ax: i32, ay: i32) -> Image {
+fn aggregate_overlay(world: &World, ax: i32, ay: i32, settings: &ViewSettings) -> Image {
+    let theme = &settings.theme;
     let res = CHUNK_OVERLAY_RES;
     let chunk_px = CHUNK_SIZE as u32 * res;
     let size = chunk_px * CHUNK_AGGREGATE_SIZE as u32;
@@ -991,11 +1168,27 @@ fn aggregate_overlay(world: &World, ax: i32, ay: i32) -> Image {
             };
             let (xoffs, yoffs) = (dx as u32 * chunk_px, dy as u32 * chunk_px);
             let base = if chunk.contained_entities.is_empty() {
-                theme::OVERVIEW_EMPTY
+                theme.overview_empty
             } else {
-                theme::OVERVIEW_FILLED
+                theme.overview_filled
             };
             fill(&mut image, xoffs, yoffs, chunk_px, chunk_px, base);
+            if settings.chunk_borders {
+                let [r, g, b, a] = theme.chunk_borders.0;
+                let mut blend = |x: u32, y: u32| {
+                    let i = ((y * size + x) * 4) as usize;
+                    for (c, v) in [r, g, b].into_iter().enumerate() {
+                        let dst = image.data[i + c] as f32 / 255.0;
+                        image.data[i + c] = ((v * a + dst * (1.0 - a)) * 255.0).round() as u8;
+                    }
+                };
+                for x in 0..chunk_px {
+                    blend(xoffs + x, yoffs);
+                }
+                for y in 1..chunk_px {
+                    blend(xoffs, yoffs + y);
+                }
+            }
             for x in 0..CHUNK_SIZE {
                 for y in 0..CHUNK_SIZE {
                     let (tx, ty) = (chunk.tile_x + x, chunk.tile_y + y);
@@ -1003,11 +1196,11 @@ fn aggregate_overlay(world: &World, ax: i32, ay: i32) -> Image {
                     let lower = chunk
                         .lower_layer_at(tx, ty)
                         .map(resource_item)
-                        .and_then(|i| resource_background(&i));
+                        .and_then(|i| theme.resource_background(&i));
                     if let Some(id) = chunk.layer_content(tx, ty, shapez_sim::Layer::Regular) {
                         let entity = world.entities.get(id).expect("live entity");
                         let data = building_data(entity.static_map.code);
-                        let color = silhouette_color(data.meta, data.rotation_variant);
+                        let color = silhouette_color(theme, data.meta, data.rotation_variant);
                         match overlay_matrix(entity) {
                             Some(matrix) => {
                                 if let Some(bg) = lower {

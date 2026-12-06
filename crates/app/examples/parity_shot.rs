@@ -1,7 +1,8 @@
 //! Screenshots for comparing shapez.rs with upstream, frame for frame.
 //!
 //! - `parity_shot save SCENE SAVES_DIR` writes a savegame in upstream's
-//!   format (scenes: `fresh`, `factory`).
+//!   format (scenes: `fresh`, `factory`), and with `$PARITY_SETTINGS` set
+//!   (`id=value,...`) the app settings beside it.
 //! - `parity_shot shot SAVES_DIR OUT.png [WIDTH HEIGHT]` opens the newest
 //!   savegame there and renders one frame of it, HUD included, offscreen.
 //!
@@ -35,13 +36,17 @@ fn main() {
 fn save(scene: &str, dir: PathBuf) {
     std::fs::create_dir_all(&dir).expect("saves dir");
     let assets = Assets::load_default().expect("assets");
-    let mut game = Game::open_latest(dir, assets, [1280.0, 720.0], 1.0, 1234).expect("open");
+    let mut game =
+        Game::open_latest(dir.clone(), assets, [1280.0, 720.0], 1.0, 1234).expect("open");
     match scene {
         "fresh" => {}
         "factory" => build_demo_factory(&mut game.world),
         other => panic!("unknown scene {other}"),
     }
     game.save().expect("save");
+    if let Some(settings) = env_settings() {
+        std::fs::write(dir.join("app_settings.bin"), settings.to_bytes()).expect("settings");
+    }
 }
 
 fn shot(dir: PathBuf, out: PathBuf, w: u32, h: u32) {
@@ -53,14 +58,37 @@ fn shot(dir: PathBuf, out: PathBuf, w: u32, h: u32) {
         ATLAS_SIZE,
         ATLAS_MIPS,
     );
-    let mut game =
-        Game::open_latest(dir, assets, [w as f32, h as f32], 1.0, 1234).expect("open savegame");
+    let mut game = Game::open_latest(dir.clone(), assets, [w as f32, h as f32], 1.0, 1234)
+        .expect("open savegame");
+    if let Ok(file) = std::fs::read(dir.join("app_settings.bin")) {
+        game.apply_settings(&shapez_save::AppSettings::from_bytes(&file).expect("settings"));
+    }
     game.frame(0.0);
     let camera = game.camera;
     game.draw();
     renderer.upload(&gpu, &game.assets.atlas.take_uploads());
     let image = render_offscreen(&gpu, &mut renderer, w, h, [0.0; 4], &camera, &game.list);
     std::fs::write(out, image.to_png()).expect("write png");
+}
+
+/// `$PARITY_SETTINGS`: `id=value,id=value` over the default settings,
+/// written as `app_settings.bin` beside the savegame so both games start
+/// with them.
+fn env_settings() -> Option<shapez_save::AppSettings> {
+    use shapez_save::SettingValue;
+    let spec = std::env::var("PARITY_SETTINGS").ok()?;
+    let mut settings = shapez_save::AppSettings::default();
+    for pair in spec.split(',').filter(|p| !p.is_empty()) {
+        let (id, value) = pair.split_once('=').expect("id=value");
+        let value = match settings.get(id) {
+            Some(SettingValue::Bool(_)) => SettingValue::Bool(value == "true"),
+            Some(SettingValue::Range(_)) => SettingValue::Range(value.parse().expect("number")),
+            Some(SettingValue::Enum(_)) => SettingValue::Enum(value.to_string()),
+            None => panic!("unknown setting {id}"),
+        };
+        assert!(settings.set(id, value), "bad value for {id}");
+    }
+    Some(settings)
 }
 
 /// A miner on the first goal's shape and a belt into the hub.

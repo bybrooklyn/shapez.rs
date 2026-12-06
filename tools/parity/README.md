@@ -39,6 +39,11 @@ UPSTREAM=/path/to/shapez-ce PLAYWRIGHT=/path/to/playwright/index.mjs \
   xvfb-run -a -s "-screen 0 1600x900x24" tools/parity/run.sh OUTDIR [SCENE...]
 ```
 
+With `PARITY_SETTINGS=id=value,...` (for example
+`theme=dark,disableTileGrid=true`), `parity_shot save` also writes those app
+settings as `app_settings.bin` beside the savegame, so both games start with
+them.
+
 `PLAYWRIGHT` can be left out when `playwright` is installed where Node finds
 it. Playwright only drives upstream's own Electron; no browser download is
 needed. Python needs numpy and Pillow.

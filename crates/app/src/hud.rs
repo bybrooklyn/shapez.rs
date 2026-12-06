@@ -243,6 +243,8 @@ pub struct UnlockScreen {
     pub level: u64,
     pub reward: Reward,
     pub shown_at: f64,
+    /// How long the button stays locked: 1.5 s, or none with hints off.
+    pub delay: f64,
 }
 
 /// What the game has to do after a HUD click.
@@ -300,6 +302,9 @@ pub struct Hud {
     compass_opacity: std::cell::Cell<f32>,
     /// The `vignette` setting.
     pub vignette: bool,
+    /// The `offerHints` setting: the tutorial, the 1.5 s lock on the
+    /// level-complete button, the shop and statistics hidden before level 3.
+    pub offer_hints: bool,
 }
 
 /// Viewport-derived sizes for one frame.
@@ -688,6 +693,7 @@ impl Hud {
             tutorial: None,
             compass_opacity: std::cell::Cell::new(0.0),
             vignette: true,
+            offer_hints: true,
         }
     }
 
@@ -725,10 +731,9 @@ impl Hud {
         self.shop_open = false;
     }
 
-    /// Shop button visibility: `!offerHints || level >= 3` (hints are on by
-    /// default).
-    fn shop_button_visible(world: &World) -> bool {
-        world.hub_goals.level >= 3
+    /// Shop and statistics button visibility: `!offerHints || level >= 3`.
+    fn shop_button_visible(&self, world: &World) -> bool {
+        !self.offer_hints || world.hub_goals.level >= 3
     }
 
     /// Per-frame bookkeeping: the level-complete screen, the shop badge's
@@ -753,6 +758,11 @@ impl Hud {
                     level: completed,
                     reward: REGULAR_MODE_LEVELS[index].reward,
                     shown_at: now,
+                    delay: if self.offer_hints {
+                        UNLOCK_BUTTON_DELAY
+                    } else {
+                        0.0
+                    },
                 });
                 self.shop_open = false;
             }
@@ -760,7 +770,7 @@ impl Hud {
         self.last_level = level;
 
         // The shop button's badge (only while the button shows).
-        if Self::shop_button_visible(world) {
+        if self.shop_button_visible(world) {
             let amount = world.hub_goals.available_upgrade_count();
             if amount > self.last_badge {
                 self.notify(
@@ -776,7 +786,8 @@ impl Hud {
             .retain(|n| n.shown_at + NOTIFICATION_SECONDS > now);
 
         // The interactive tutorial's TrackedState: a new hint restarts it.
-        let hint = shapez_sim::tutorial::current_hint(world);
+        // (With hints off the game has no interactive tutorial.)
+        let hint = shapez_sim::tutorial::current_hint(world).filter(|_| self.offer_hints);
         if self.tutorial.map(|t| t.0) != hint {
             self.tutorial = hint.map(|h| (h, now));
         }
@@ -899,7 +910,7 @@ impl Hud {
         let gap = ui.r(0.6);
         let x0 = ui.w - ui.r(1.0) - (4.0 * size + 3.0 * gap);
         let y = ui.r(1.0);
-        let shop = Self::shop_button_visible(world);
+        let shop = self.shop_button_visible(world);
         std::array::from_fn(|i| {
             (
                 Rect::new(x0 + i as f32 * (size + gap), y, size, size),
@@ -1140,7 +1151,7 @@ impl Hud {
     }
 
     fn unlock_button_ready(screen: &UnlockScreen, now: f64) -> bool {
-        now - screen.shown_at >= UNLOCK_BUTTON_DELAY
+        now - screen.shown_at >= screen.delay
     }
 
     // ---- input -----------------------------------------------------------
@@ -2339,7 +2350,7 @@ impl Hud {
         );
         if !ready {
             // The ::after wipe: covers from `left` (0 -> 100%) to the right.
-            let t = ((now - screen.shown_at) / UNLOCK_BUTTON_DELAY) as f32;
+            let t = ((now - screen.shown_at) / screen.delay) as f32;
             let b = layout.button;
             let x = b.x + b.w * t.clamp(0.0, 1.0);
             canvas.fill(
@@ -2430,6 +2441,20 @@ mod tests {
         assert!(first.iter().any(|&(t, b)| t.starts_with('a') && !b));
         assert_eq!(lines[2][0].text, "c");
         assert_eq!(lines[2][0].x, 0.0);
+    }
+
+    #[test]
+    fn hints_off_shows_the_shop_from_the_start() {
+        // hud.js: shop and statistics are hidden before level 3 only while
+        // offerHints is on.
+        let mut world = World::new_game(1, 60.0, Default::default());
+        let mut hud = Hud::new(&world);
+        assert!(!hud.shop_button_visible(&world));
+        hud.offer_hints = false;
+        assert!(hud.shop_button_visible(&world));
+        hud.offer_hints = true;
+        world.hub_goals.level = 3;
+        assert!(hud.shop_button_visible(&world));
     }
 
     #[test]
