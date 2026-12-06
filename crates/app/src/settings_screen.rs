@@ -100,6 +100,77 @@ const SCROLL_TRACK: Rgba = Rgba::from_rgba(0, 0, 0, 0.05);
 const SCROLL_THUMB: Rgba = Rgba::hex(0xcdd0d4);
 const SCROLL_THUMB_HOVER: Rgba = Rgba::hex(0xd8dce0);
 
+/// The dark theme's colors (`DarkThemeOverride` in `settings.scss`,
+/// `textual_game_state.scss` and `common.scss`).
+struct Palette {
+    page: Rgba,
+    title: Rgba,
+    container: Rgba,
+    text: Rgba,
+    card: Rgba,
+    button: Rgba,
+    button_text: Rgba,
+    enum_bg: Rgba,
+    enum_hover: Rgba,
+    enum_text: Rgba,
+    enum_icon: &'static str,
+    switch_off: Rgba,
+    switch_off_hover: Rgba,
+    switch_on: Rgba,
+    switch_on_hover: Rgba,
+    track: Rgba,
+    thumb: Rgba,
+    thumb_hover: Rgba,
+}
+
+const LIGHT: Palette = Palette {
+    page: PAGE_BG,
+    title: TITLE_COLOR,
+    container: Rgba::WHITE,
+    text: BODY_TEXT,
+    card: CARD_BG,
+    button: CARD_BG,
+    button_text: BUTTON_TEXT,
+    enum_bg: Rgba::WHITE,
+    enum_hover: ENUM_HOVER,
+    enum_text: BODY_TEXT,
+    enum_icon: "icons/enum_selector.png",
+    switch_off: CONTROL_BG,
+    switch_off_hover: CONTROL_BG_HOVER,
+    switch_on: THEME,
+    switch_on_hover: THEME_HOVER,
+    track: CONTROL_BG,
+    thumb: THEME,
+    thumb_hover: THEME_HOVER,
+};
+
+/// `$darkModeControlsBackground` (the game background 5% darker).
+const DARK_CONTROLS: Rgba = Rgba::from_rgba(72, 76, 88, 1.0);
+
+const DARK: Palette = Palette {
+    page: Rgba::hex(0x535866),
+    title: Rgba::hex(0xe2e0db),
+    container: DARK_CONTROLS,
+    text: Rgba::hex(0xeeeeee),
+    // The game background 10% darker; the controls 5% darker.
+    card: Rgba::from_rgba(60, 64, 74, 1.0),
+    button: Rgba::from_rgba(61, 64, 74, 1.0),
+    button_text: Rgba::hex(0xcccccc),
+    enum_bg: DARK_CONTROLS,
+    enum_hover: Rgba::from_rgba(67, 71, 82, 1.0),
+    enum_text: Rgba::hex(0xdddddd),
+    enum_icon: "icons/enum_selector_white.png",
+    // `.value.checkbox`: the hover only applies outside the dark theme.
+    switch_off: Rgba::hex(0x74767b),
+    switch_off_hover: Rgba::hex(0x74767b),
+    switch_on: BLUE,
+    switch_on_hover: BLUE,
+    track: DARK_CONTROLS,
+    // The thumb's `#eee` shadow outranks `:hover`.
+    thumb: Rgba::hex(0xeeeeee),
+    thumb_hover: Rgba::hex(0xeeeeee),
+};
+
 /// What the screen asks of the app.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SettingsAction {
@@ -227,7 +298,7 @@ pub struct SettingsScreen {
 impl SettingsScreen {
     pub fn new(settings: AppSettings, dir: PathBuf) -> SettingsScreen {
         let commit = option_env!("SHAPEZ_COMMIT").unwrap_or("unknown");
-        SettingsScreen {
+        let mut screen = SettingsScreen {
             settings,
             dir,
             dialogs: Dialogs::default(),
@@ -248,7 +319,14 @@ impl SettingsScreen {
                 commit
             ),
             built_ms: option_env!("SHAPEZ_BUILD_TIME").and_then(|s| s.parse().ok()),
-        }
+        };
+        screen.dialogs.dark = screen.is_dark();
+        screen
+    }
+
+    /// The theme setting picks the palette at once (`applyGameTheme`).
+    fn is_dark(&self) -> bool {
+        self.settings.enum_id("theme") == "dark"
     }
 
     fn ids(&self) -> &'static [&'static str] {
@@ -698,6 +776,7 @@ impl SettingsScreen {
         if !self.settings.set(id, value) {
             return None;
         }
+        self.dialogs.dark = self.is_dark();
         if let Err(e) = self.settings.save(&self.dir) {
             eprintln!("shapez: saving the settings failed: {e}");
         }
@@ -712,7 +791,9 @@ impl SettingsScreen {
         let l = self.layout(canvas, &ui);
         let dpr = canvas.dpr;
         let px = |v: f32| (v * dpr).round().max(1.0) as u32;
-        canvas.fill(S, Rect::new(0.0, 0.0, ui.w, ui.h), PAGE_BG);
+        let dark = self.is_dark();
+        let p = if dark { &DARK } else { &LIGHT };
+        canvas.fill(S, Rect::new(0.0, 0.0, ui.w, ui.h), p.page);
         let mouse = self.mouse.filter(|_| !self.dialogs.is_open());
         let pressed = |t: Target, rect: Rect| {
             matches!(self.pressed, Some(Some(p)) if p == t)
@@ -726,12 +807,16 @@ impl SettingsScreen {
             .ui_image("icons/state_back_button.png", px(icon), px(icon))
         {
             let (cx, cy) = l.back.center();
+            let start = canvas.list.len();
             canvas.sprite(
                 S,
                 &img,
                 Rect::new(cx - icon / 2.0, cy - icon / 2.0, icon, icon),
                 Rgba::WHITE,
             );
+            if dark {
+                canvas.list.invert_from(start);
+            }
         }
         text_line(
             canvas,
@@ -741,12 +826,12 @@ impl SettingsScreen {
             r(2.4),
             r(2.5),
             false,
-            TITLE_COLOR,
+            p.title,
             Align::Left,
         );
 
         // `.container .content`.
-        canvas.rounded_rect(S, l.container, r(0.6), Rgba::WHITE);
+        canvas.rounded_rect(S, l.container, r(0.6), p.container);
 
         // The sidebar.
         let mut buttons: Vec<(Target, Rect, &str)> = l
@@ -768,7 +853,7 @@ impl SettingsScreen {
             let (bg, fg) = if active {
                 (BLUE, Rgba::WHITE)
             } else {
-                (CARD_BG, BUTTON_TEXT)
+                (p.button, p.button_text)
             };
             let a = if active {
                 1.0
@@ -821,7 +906,7 @@ impl SettingsScreen {
             if rect.y > l.list.y + l.list.h || rect.y + rect.h < l.list.y {
                 continue;
             }
-            canvas.rounded_rect(S, rect, r(0.6), CARD_BG);
+            canvas.rounded_rect(S, rect, r(0.6), p.card);
             let (title, desc) = T::label(id);
             text_line(
                 canvas,
@@ -831,7 +916,7 @@ impl SettingsScreen {
                 r(2.1),
                 r(1.6),
                 false,
-                BODY_TEXT,
+                p.text,
                 Align::Left,
             );
             for (k, line) in wrap(canvas, desc, r(1.0), false, card.row.w)
@@ -859,7 +944,7 @@ impl SettingsScreen {
             };
             match self.settings_value(id) {
                 SettingValue::Enum(v) => {
-                    let bg = mix(Rgba::WHITE, ENUM_HOVER, self.hover_amount(t, now));
+                    let bg = mix(p.enum_bg, p.enum_hover, self.hover_amount(t, now));
                     let k = scaled.w / value.w;
                     canvas.rounded_rect(S, scaled, r(0.6) * k, bg);
                     let content_w = value.w - r(0.4) - r(1.5);
@@ -872,17 +957,13 @@ impl SettingsScreen {
                         r(1.7) * k,
                         r(1.3) * k,
                         false,
-                        BODY_TEXT,
+                        p.enum_text,
                         Align::Center,
                     );
                     let s = r(1.5) * k;
                     let ax = scaled.x + scaled.w - (r(0.5) + r(1.5)) * k;
                     let ay = scaled.y + (scaled.h - s) / 2.0 + r(0.1) * k;
-                    if let Some(img) =
-                        canvas
-                            .assets
-                            .ui_image("icons/enum_selector.png", px(s), px(s))
-                    {
+                    if let Some(img) = canvas.assets.ui_image(p.enum_icon, px(s), px(s)) {
                         canvas.sprite(S, &img, Rect::new(ax, ay, s, s), Rgba::WHITE);
                     }
                 }
@@ -894,8 +975,8 @@ impl SettingsScreen {
                         });
                     let c = checked_t.get(now);
                     let h = hover_t.get(now);
-                    let off = mix(CONTROL_BG, CONTROL_BG_HOVER, h);
-                    let on = mix(THEME, THEME_HOVER, h);
+                    let off = mix(p.switch_off, p.switch_off_hover, h);
+                    let on = mix(p.switch_on, p.switch_on_hover, h);
                     let k = scaled.w / value.w;
                     canvas.rounded_rect(S, scaled, scaled.h / 2.0, mix(off, on, c));
                     let knob = Rect::new(
@@ -919,17 +1000,17 @@ impl SettingsScreen {
                         r(1.7),
                         r(1.3),
                         false,
-                        BODY_TEXT,
+                        p.text,
                         Align::Left,
                     );
                     let input = shift(card.input);
                     let track = Rect::new(input.x, input.y + (input.h - 16.0) / 2.0, input.w, 16.0);
-                    canvas.rounded_rect(S, track, 8.0, CONTROL_BG);
+                    canvas.rounded_rect(S, track, 8.0, p.track);
                     let hover = mouse.is_some_and(|m| input.contains(m[0], m[1]))
                         || self.dragging.is_some_and(|(d, _)| d == id);
                     let thumb =
                         Rect::new(input.x + v as f32 * (input.w - 16.0), track.y, 16.0, 16.0);
-                    canvas.rounded_rect(S, thumb, 8.0, if hover { THEME_HOVER } else { THEME });
+                    canvas.rounded_rect(S, thumb, 8.0, if hover { p.thumb_hover } else { p.thumb });
                 }
             }
         }
@@ -1042,4 +1123,23 @@ fn mix(a: Rgba, b: Rgba, k: f32) -> Rgba {
         out.0[i] = a.0[i] + (b.0[i] - a.0[i]) * k;
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_theme_switches_the_palette_at_once() {
+        let dir = std::env::temp_dir().join(format!("shapez-rs-theme-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut screen = SettingsScreen::new(AppSettings::default(), dir.clone());
+        assert!(!screen.is_dark() && !screen.dialogs.dark);
+        screen.set("theme", SettingValue::Enum("dark".into()), 0.0);
+        assert!(screen.is_dark() && screen.dialogs.dark);
+        // Saved at once, so the next screen starts dark too.
+        let again = SettingsScreen::new(AppSettings::load(&dir), dir.clone());
+        assert!(again.dialogs.dark);
+        std::fs::remove_dir_all(&dir).ok();
+    }
 }
