@@ -28,12 +28,25 @@ pub(crate) const S: Space = Space::Screen;
 /// get emboldened: the canvas `font` doesn't inherit that property.)
 pub(crate) const DOM_BOLD: bool = false;
 
+/// The `uiScale` setting's factor, as `f32` bits (1.0 by default).
+static UI_SCALE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x3f80_0000);
+
+/// Sets the `uiScale` setting's factor (`getInterfaceScaleValue()`).
+pub fn set_ui_scale(scale: f32) {
+    UI_SCALE.store(scale.to_bits(), std::sync::atomic::Ordering::Relaxed);
+}
+
+fn ui_scale() -> f32 {
+    f32::from_bits(UI_SCALE.load(std::sync::atomic::Ordering::Relaxed))
+}
+
 /// The CSS root font size for a window of `viewport` CSS pixels
-/// (`Application.onResize`): `min(w, h) / 1000 * 1.9`, clamped to 0.1..10,
-/// times 10, rounded to two decimals.
+/// (`Application.checkResize`): the platform scale `min(w, h) / 1000 * 1.9`,
+/// clamped to 0.1..10, times the `uiScale` setting, times 10, rounded to two
+/// decimals.
 pub fn rem_for(viewport: [f32; 2]) -> f32 {
-    let base = (viewport[0].min(viewport[1]) / 1000.0 * 1.9).clamp(0.1, 10.0) * 10.0;
-    (base * 100.0).round() / 100.0
+    let base = (viewport[0].min(viewport[1]) / 1000.0 * 1.9).clamp(0.1, 10.0);
+    (base * ui_scale() * 10.0 * 100.0).round() / 100.0
 }
 
 /// `getBlueprintShapeKey()` in the regular game mode.
@@ -285,6 +298,8 @@ pub struct Hud {
     /// `currentCompassOpacity` of the hub waypoint's compass, eased each
     /// drawn frame.
     compass_opacity: std::cell::Cell<f32>,
+    /// The `vignette` setting.
+    pub vignette: bool,
 }
 
 /// Viewport-derived sizes for one frame.
@@ -672,6 +687,7 @@ impl Hud {
             pressed: None,
             tutorial: None,
             compass_opacity: std::cell::Cell::new(0.0),
+            vignette: true,
         }
     }
 
@@ -1356,7 +1372,9 @@ impl Hud {
         if self.toolbar_visible(map_overview) {
             self.draw_toolbar(canvas, &ui, world, current, &under, now);
         }
-        Self::draw_vignette(canvas, &ui);
+        if self.vignette {
+            Self::draw_vignette(canvas, &ui);
+        }
         self.draw_pinned(canvas, &ui, world, extras);
         self.draw_menu(canvas, &ui, world, &under, now);
         Self::draw_keybindings(canvas, &ui, world, placing, under_mouse, map_overview);

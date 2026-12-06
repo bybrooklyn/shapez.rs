@@ -11,13 +11,13 @@ use shapez_render::draw::DrawList;
 use shapez_render::format::format_big_number_full;
 use shapez_render::scene::Scene;
 use shapez_render::strings::dialogs as T;
-use shapez_save::SaveStore;
+use shapez_save::{AppSettings, SaveStore};
 use shapez_sim::building::MetaBuilding;
 use shapez_sim::geometry::Vec2;
 use shapez_sim::save::SaveExtras;
 use shapez_sim::{Improvements, Rotation, World};
 
-use crate::controls::{CameraControls, MoveKeys};
+use crate::controls::{CameraControls, ControlPrefs, MoveKeys};
 use crate::dialogs::{Answer, Dialogs, Purpose};
 use crate::hud::{self, Hud, HudAction, Placing};
 use crate::input::{Key, MouseButton, bindings};
@@ -31,6 +31,24 @@ pub const TICK_RATE: f64 = 60.0;
 
 /// `autosaveInterval` "two_minutes" (the default), in seconds.
 pub const AUTOSAVE_SECONDS: f64 = 120.0;
+
+/// What the app settings change in a running game.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GamePrefs {
+    /// `autosaveInterval` in seconds; `None` is "disabled".
+    pub autosave_seconds: Option<f64>,
+    /// `disableCutDeleteWarnings`.
+    pub disable_cut_delete_warnings: bool,
+}
+
+impl Default for GamePrefs {
+    fn default() -> Self {
+        GamePrefs {
+            autosave_seconds: Some(AUTOSAVE_SECONDS),
+            disable_cut_delete_warnings: false,
+        }
+    }
+}
 
 /// Another screen the game wants.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -83,6 +101,7 @@ pub struct Game {
     /// Real time since the game started, in seconds (`time.realtimeNow()`).
     pub realtime: f64,
     last_save: f64,
+    pub prefs: GamePrefs,
 }
 
 impl Game {
@@ -129,6 +148,33 @@ impl Game {
             pressed: HashSet::new(),
             realtime,
             last_save: realtime,
+            prefs: GamePrefs::default(),
+        }
+    }
+
+    /// Applies the app settings to this game: the placer's and the camera's
+    /// options, the autosave interval, the vignette, the cut and delete
+    /// warnings and the tick rate (`dynamicTickrate.setTickRate(desiredFps)`).
+    pub fn apply_settings(&mut self, settings: &AppSettings) {
+        let s = &mut self.placer.settings;
+        s.always_multiplace = settings.bool("alwaysMultiplace");
+        s.rotation_by_building = settings.bool("rotationByBuilding");
+        s.clear_cursor_on_delete_while_placing = settings.bool("clearCursorOnDeleteWhilePlacing");
+        s.pick_miner_on_patch = settings.bool("pickMinerOnPatch");
+        self.controls.prefs = ControlPrefs {
+            scroll_wheel_sensitivity: settings.scroll_wheel_sensitivity() as f32,
+            movement_speed: settings.movement_speed() as f32,
+            zoom_to_cursor: settings.bool("zoomToCursor"),
+            mouse_pan: settings.bool("enableMousePan"),
+        };
+        self.prefs = GamePrefs {
+            autosave_seconds: settings.autosave_seconds(),
+            disable_cut_delete_warnings: settings.bool("disableCutDeleteWarnings"),
+        };
+        self.hud.vignette = settings.bool("vignette");
+        let fps = settings.desired_fps();
+        if self.world.tickrate.current_tick_rate != fps {
+            self.world.tickrate.set_tick_rate(fps);
         }
     }
 
@@ -318,11 +364,15 @@ impl Game {
                 }
             }
             k if k == bindings::CONFIRM_MASS_DELETE => {
-                let action = self.mass.confirm_delete(&mut self.world, false);
+                let action = self
+                    .mass
+                    .confirm_delete(&mut self.world, self.prefs.disable_cut_delete_warnings);
                 self.mass_action(action);
             }
             k if k == bindings::MASS_SELECT_CUT => {
-                let action = self.mass.confirm_cut(&mut self.world, false);
+                let action = self
+                    .mass
+                    .confirm_cut(&mut self.world, self.prefs.disable_cut_delete_warnings);
                 self.mass_action(action);
             }
             k if k == bindings::MASS_SELECT_COPY => {
@@ -627,7 +677,8 @@ impl Game {
         self.statistics.update(&self.world, &self.extras);
 
         if self.savegame.is_some()
-            && self.realtime - self.last_save >= AUTOSAVE_SECONDS
+            && let Some(interval) = self.prefs.autosave_seconds
+            && self.realtime - self.last_save >= interval
             && let Err(e) = self.save()
         {
             eprintln!("autosave failed: {e}");

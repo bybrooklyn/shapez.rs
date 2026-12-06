@@ -1,6 +1,6 @@
 // Screenshots a savegame in upstream shapez CE's desktop build.
 //
-//   [SETUP=js] [MOUSE_X=x MOUSE_Y=y] node upstream_shot.mjs CONFIG_DIR OUT.png [SETTLE_MS] [CSS_SELECTOR]
+//   [SETUP=js | MAIN_MENU=1 [CLICKS=sel|sel]] [MOUSE_X=x MOUSE_Y=y] node upstream_shot.mjs CONFIG_DIR OUT.png [SETTLE_MS] [CSS_SELECTOR]
 //
 // With a selector, also prints the layout of every element it matches (and
 // their descendants): boxes, text and the computed styles that matter for
@@ -35,6 +35,14 @@ await win.waitForSelector(".resumeGame", { timeout: 60000 });
 await win.waitForTimeout(1000);
 // $MAIN_MENU: stay on the main menu (no game is loaded).
 const mainMenu = !!process.env.MAIN_MENU;
+// $CLICKS: on the main menu, CSS selectors to click in turn ("|" between
+// them), each followed by half a second for the state to fade.
+if (mainMenu && process.env.CLICKS) {
+    for (const selector of process.env.CLICKS.split("|")) {
+        await win.click(selector);
+        await win.waitForTimeout(500);
+    }
+}
 if (!mainMenu) {
 await win.click(".resumeGame");
 // Freeze on the first frame the game root exists, before it ticks.

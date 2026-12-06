@@ -190,3 +190,18 @@ fn upstream_decompression_reads_our_files() {
     assert!(out.status.success(), "DecompressionStream refused our file");
     assert_eq!(out.stdout, shapez_save::gzip::decompress(&file).unwrap());
 }
+
+#[test]
+fn reads_app_settings_written_by_upstream() {
+    // `app_settings.bin` from shapez CE's desktop build, defaults after its
+    // first start (the language detected as English).
+    let bytes = fixture("app_settings_ce.bin");
+    let s = shapez_save::AppSettings::from_bytes(&bytes).unwrap();
+    assert_eq!(s.enum_id("language"), "en");
+    assert_eq!(s.enum_id("uiScale"), "regular");
+    assert!(s.bool("fullscreen"));
+    assert_eq!(s.range("mapResourcesScale"), 0.5);
+    // Written back, it's the same settings in the same order.
+    let again = shapez_save::file::unpack(&s.to_bytes()).unwrap();
+    assert_eq!(again, shapez_save::file::unpack(&bytes).unwrap());
+}

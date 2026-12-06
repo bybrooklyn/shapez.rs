@@ -36,6 +36,10 @@ pub enum Purpose {
     MassCut,
     /// The main menu's delete of a savegame (`delete` deletes).
     DeleteSavegame,
+    /// The settings screen's option chooser for an enum setting.
+    SettingOption,
+    /// `showRestartRequiredDialog` after the language changed.
+    RestartRequired,
 }
 
 /// `info` or `warning` (`showInfo`, `showWarning`). The type only adds a
@@ -111,6 +115,13 @@ pub struct Dialog {
     pub buttons: Vec<Button>,
     /// When it was shown (real time): its fade-in and timed buttons.
     pub shown_at: f64,
+    /// `DialogOptionChooser`: the options' texts (two to a row) and which
+    /// is active.
+    pub options: Vec<String>,
+    pub active: Option<usize>,
+    /// `closeButton`: a cross in the title row; it and Escape close the
+    /// dialog without an answer.
+    pub close_button: bool,
 }
 
 /// Where a dialog's parts are on screen.
@@ -121,6 +132,8 @@ struct Layout {
     content_top: f32,
     lines: Vec<Vec<crate::hud::RichFragment>>,
     buttons: Vec<Rect>,
+    options: Vec<Rect>,
+    close: Option<Rect>,
 }
 
 /// What a click or key on a dialog came to.
@@ -128,6 +141,8 @@ struct Layout {
 pub struct Answer {
     pub purpose: Purpose,
     pub button: &'static str,
+    /// The option picked (`optionSelected`), for an option chooser.
+    pub option: Option<usize>,
 }
 
 /// The dialog stack. Only the top one shows its box; every open dialog
@@ -161,6 +176,32 @@ impl Dialogs {
             content: content.to_string(),
             buttons: buttons.iter().map(|b| Button::parse(b)).collect(),
             shown_at: now,
+            options: Vec::new(),
+            active: None,
+            close_button: false,
+        });
+        self.pressed = None;
+    }
+
+    /// `showOptionChooser(title, { active, options })`.
+    pub fn show_option_chooser(
+        &mut self,
+        purpose: Purpose,
+        title: &str,
+        options: Vec<String>,
+        active: Option<usize>,
+        now: f64,
+    ) {
+        self.stack.push(Dialog {
+            purpose,
+            kind: Kind::Info,
+            title: title.to_string(),
+            content: String::new(),
+            buttons: Vec::new(),
+            shown_at: now,
+            options,
+            active,
+            close_button: true,
         });
         self.pressed = None;
     }
@@ -189,7 +230,52 @@ impl Dialogs {
         Some(Answer {
             purpose: dialog.purpose,
             button: dialog.buttons[index].id,
+            option: None,
         })
+    }
+
+    /// What a press on the top dialog is over: a button, an option (after
+    /// the buttons) or the close button (after both).
+    fn target_index(dialog: &Dialog, layout: &Layout, pos: [f32; 2], now: f64) -> Option<usize> {
+        let n = dialog.buttons.len();
+        if let Some(i) = layout.buttons.iter().enumerate().position(|(i, b)| {
+            b.contains(pos[0], pos[1]) && !Self::locked(dialog, i, now)
+        }) {
+            return Some(i);
+        }
+        // The active option has no click handler.
+        if let Some(i) = layout
+            .options
+            .iter()
+            .enumerate()
+            .position(|(i, o)| o.contains(pos[0], pos[1]) && dialog.active != Some(i))
+        {
+            return Some(n + i);
+        }
+        layout
+            .close
+            .filter(|c| c.contains(pos[0], pos[1]))
+            .map(|_| n + layout.options.len())
+    }
+
+    /// Acts on a target from `target_index`.
+    fn press(&mut self, index: usize) -> Option<Answer> {
+        let dialog = self.stack.last()?;
+        let n = dialog.buttons.len();
+        if index < n {
+            return self.answer(index);
+        }
+        let dialog = self.stack.pop()?;
+        self.pressed = None;
+        if index < n + dialog.options.len() {
+            return Some(Answer {
+                purpose: dialog.purpose,
+                button: "optionSelected",
+                option: Some(index - n),
+            });
+        }
+        // The close button: closes with no answer.
+        None
     }
 
     /// `handleKeydown`: Enter and Escape press the buttons bound to them.
@@ -197,6 +283,12 @@ impl Dialogs {
     /// is on top); `None` when nothing came of it.
     pub fn key_down(&mut self, key: Key) -> Option<Answer> {
         let dialog = self.stack.last()?;
+        // `backButton` on a dialog with a close button closes it.
+        if key == Key::Escape && dialog.close_button {
+            self.stack.pop();
+            self.pressed = None;
+            return None;
+        }
         let index = dialog.buttons.iter().position(|b| match key {
             Key::Enter => b.enter,
             Key::Escape => b.escape,
@@ -210,7 +302,15 @@ impl Dialogs {
         let pad = r(1.2);
         let content_w = r(35.0);
         let lines = layout_rich_text(canvas, &dialog.content, r(1.3), content_w);
-        let content_h = lines.len() as f32 * r(1.7);
+        // `.optionParent`: two columns 0.5rem apart, each option `padding:
+        // 1rem` around a line of `PlainText`.
+        let rows = dialog.options.len().div_ceil(2);
+        let option_h = r(2.0) + r(1.7);
+        let content_h = if dialog.options.is_empty() {
+            lines.len() as f32 * r(1.7)
+        } else {
+            rows as f32 * option_h + rows.saturating_sub(1) as f32 * r(0.5)
+        };
         let buttons_h = if dialog.buttons.is_empty() {
             0.0
         } else {
@@ -239,21 +339,41 @@ impl Dialogs {
             x -= r(0.8);
         }
         buttons.reverse();
+        let col_w = (content_w - r(0.5) - r(0.5)) / 2.0;
+        let options = (0..dialog.options.len())
+            .map(|i| {
+                Rect::new(
+                    inner.x + pad + (i % 2) as f32 * (col_w + r(0.5)),
+                    content_top + (i / 2) as f32 * (option_h + r(0.5)),
+                    col_w,
+                    option_h,
+                )
+            })
+            .collect();
+        // `.closeButton`: 2rem, centered in the title row.
+        let close = dialog.close_button.then(|| {
+            Rect::new(
+                inner.x + inner.w - pad - r(2.0),
+                title_top + (r(2.1) - r(2.0)) / 2.0,
+                r(2.0),
+                r(2.0),
+            )
+        });
         Layout {
             inner,
             title_top,
             content_top,
             lines,
             buttons,
+            options,
+            close,
         }
     }
 
     fn button_at(canvas: &Canvas, dialog: &Dialog, pos: [f32; 2], now: f64) -> Option<usize> {
         let ui = Ui::new(canvas.camera.viewport);
         let layout = Self::layout(canvas, &ui, dialog);
-        layout.buttons.iter().enumerate().position(|(i, b)| {
-            b.contains(pos[0], pos[1]) && !Self::locked(dialog, i, now)
-        })
+        Self::target_index(dialog, &layout, pos, now)
     }
 
     /// A `timeout` button ignores the mouse for its first second
@@ -278,7 +398,7 @@ impl Dialogs {
         let pressed = self.pressed.take()??;
         let dialog = self.stack.last()?;
         if Self::button_at(canvas, dialog, pos, now) == Some(pressed) {
-            self.answer(pressed)
+            self.press(pressed)
         } else {
             None
         }
@@ -368,6 +488,49 @@ impl Dialogs {
                 );
             }
         }
+        for (i, (label, rect)) in dialog.options.iter().zip(&layout.options).enumerate() {
+            let hover = mouse.is_some_and(|m| rect.contains(m[0], m[1]));
+            let active = dialog.active == Some(i);
+            let (bg, fg) = if active {
+                (BLUE, Rgba::WHITE)
+            } else if hover {
+                (Rgba::hex(0xe7e7e7), BODY_TEXT)
+            } else {
+                (Rgba::hex(0xeeeeee), BODY_TEXT)
+            };
+            canvas.rounded_rect(S, *rect, r(0.6), bg.with_alpha(opacity));
+            text_line(
+                canvas,
+                label,
+                rect.x + r(1.0),
+                rect.y + r(1.0),
+                r(1.7),
+                r(1.3),
+                false,
+                fg.with_alpha(opacity),
+                Align::Left,
+            );
+        }
+        if let Some(close) = layout.close {
+            // `icons/close.png` at 80%, 0.7 opacity (0.4 on hover).
+            let hover = mouse.is_some_and(|m| close.contains(m[0], m[1]));
+            let a = if hover { 0.4 } else { 0.7 };
+            let size = close.w * 0.8;
+            let px = (size * canvas.dpr).round() as u32;
+            if let Some(icon) = canvas.assets.ui_image("icons/close.png", px, px) {
+                canvas.sprite(
+                    S,
+                    &icon,
+                    Rect::new(
+                        close.x + (close.w - size) / 2.0,
+                        close.y + (close.h - size) / 2.0,
+                        size,
+                        size,
+                    ),
+                    Rgba::WHITE.with_alpha(a * opacity),
+                );
+            }
+        }
         for (i, (b, rect)) in dialog.buttons.iter().zip(&layout.buttons).enumerate() {
             let hover = mouse.is_some_and(|m| rect.contains(m[0], m[1]));
             let locked = Self::locked(dialog, i, now);
@@ -429,6 +592,20 @@ impl Dialogs {
         Self::layout(canvas, &ui, dialog).buttons.get(index).copied()
     }
 
+    /// The box of the top dialog's `index`th option.
+    pub fn option_rect(&self, canvas: &Canvas, index: usize) -> Option<Rect> {
+        let dialog = self.stack.last()?;
+        let ui = Ui::new(canvas.camera.viewport);
+        Self::layout(canvas, &ui, dialog).options.get(index).copied()
+    }
+
+    /// The top dialog's close button.
+    pub fn close_rect(&self, canvas: &Canvas) -> Option<Rect> {
+        let dialog = self.stack.last()?;
+        let ui = Ui::new(canvas.camera.viewport);
+        Self::layout(canvas, &ui, dialog).close
+    }
+
     /// The top dialog's box.
     pub fn inner_rect(&self, canvas: &Canvas) -> Option<Rect> {
         let dialog = self.stack.last()?;
@@ -458,7 +635,7 @@ mod tests {
         assert!(d.is_open());
         assert_eq!(
             d.key_down(Key::Enter),
-            Some(Answer { purpose: Purpose::MassDelete, button: "ok" })
+            Some(Answer { purpose: Purpose::MassDelete, button: "ok", option: None })
         );
         assert!(!d.is_open());
         d.show_info(Purpose::Info, "t", "x", 0.0);

@@ -9,9 +9,26 @@ const VELOCITY_STRENGTH: f32 = 0.4;
 const VELOCITY_MAX: f32 = 20.0;
 const TICKS_BEFORE_ERASING_VELOCITY: u32 = 10;
 
-/// `scrollWheelSensitivities` "regular" and `movementSpeeds` "regular".
-const SCROLL_WHEEL_SENSITIVITY: f32 = 1.0;
-const MOVEMENT_SPEED: f32 = 1.0;
+/// The settings the camera reads (`scrollWheelSensitivity`,
+/// `movementSpeed`, `zoomToCursor`, `enableMousePan`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ControlPrefs {
+    pub scroll_wheel_sensitivity: f32,
+    pub movement_speed: f32,
+    pub zoom_to_cursor: bool,
+    pub mouse_pan: bool,
+}
+
+impl Default for ControlPrefs {
+    fn default() -> Self {
+        ControlPrefs {
+            scroll_wheel_sensitivity: 1.0,
+            movement_speed: 1.0,
+            zoom_to_cursor: true,
+            mouse_pan: true,
+        }
+    }
+}
 
 /// Which movement keys are held.
 #[derive(Debug, Clone, Copy, Default)]
@@ -37,6 +54,7 @@ pub struct CameraControls {
     pub desired_center: Option<[f32; 2]>,
     /// `desiredZoom`.
     pub desired_zoom: Option<f32>,
+    pub prefs: ControlPrefs,
 }
 
 fn clamp_zoom(z: f32) -> f32 {
@@ -82,17 +100,23 @@ impl CameraControls {
         }
     }
 
-    /// `onMouseWheel`: zooms towards the cursor (`zoomToCursor` is on by
-    /// default). `zoom_in` is `deltaY < 0`.
+    /// `onMouseWheel`: zooms, towards the cursor with `zoomToCursor`.
+    /// `zoom_in` is `deltaY < 0`.
     pub fn wheel(&mut self, camera: &mut Camera, zoom_in: bool, mouse: Option<[f32; 2]>) {
         let prev = camera.zoom;
-        let scale = 1.0 + 0.15 * SCROLL_WHEEL_SENSITIVITY;
+        let scale = 1.0 + 0.15 * self.prefs.scroll_wheel_sensitivity;
         camera.zoom = clamp_zoom(if zoom_in {
             camera.zoom * scale
         } else {
             camera.zoom / scale
         });
         self.desired_zoom = None;
+        // Without `zoomToCursor`, around the middle of the screen.
+        let mouse = if self.prefs.zoom_to_cursor {
+            mouse
+        } else {
+            Some([camera.viewport[0] / 2.0, camera.viewport[1] / 2.0])
+        };
         if let Some(m) = mouse {
             let (wx, wy) = camera.screen_to_world(m[0], m[1]);
             let actual = camera.zoom / prev - 1.0;
@@ -181,6 +205,9 @@ impl CameraControls {
 
     fn update_mouse_panning(&mut self, camera: &mut Camera, dt: f32, mouse: Option<[f32; 2]>) {
         let Some(m) = mouse else { return };
+        if !self.prefs.mouse_pan {
+            return;
+        }
         if self.desired_center.is_some() || self.desired_zoom.is_some() || self.currently_moving {
             return;
         }
@@ -202,7 +229,7 @@ impl CameraControls {
         if m[1] > h - area {
             pan[1] += 1.0;
         }
-        let f = 0.5 * dt / camera.zoom * MOVEMENT_SPEED;
+        let f = 0.5 * dt / camera.zoom * self.prefs.movement_speed;
         camera.center[0] += pan[0] * f;
         camera.center[1] += pan[1] * f;
     }
@@ -257,7 +284,7 @@ impl CameraControls {
         if keys.right {
             fx += 1.0;
         }
-        let speed = MOVEMENT_SPEED * if keys.faster { 4.0 } else { 1.0 };
+        let speed = self.prefs.movement_speed * if keys.faster { 4.0 } else { 1.0 };
         camera.center[0] += amount * fx * speed;
         camera.center[1] += amount * fy * speed;
     }

@@ -257,13 +257,17 @@ continue. What upstream has that this build lacks is listed in `PARITY.md`.
 
 ### Next
 
-1. **Missing HUD parts** — statistics, settings, the main menu and savegame
-   list, the variants panel, mass selection and blueprints, marker editing,
-   the tutorial's canvas overlays. Each gets a parity scene as it lands.
-2. **Sound and music** — upstream's sounds (`sound_proxy.js` events).
-3. **Wires** (wire networks) — needed for the quad painter's wire-gated
+1. **Missing HUD parts** — the variants panel, blueprints, marker editing,
+   the tutorial's canvas overlays; the keybindings, mods and about screens;
+   the settings that are stored but not applied (docs/PARITY.md). Each gets a
+   parity scene as it lands.
+2. **GPOS kerning** — Barlow keeps its kerning in GPOS, which fontdue
+   ignores, so our UI text runs about 1% wide (the settings sidebar is
+   2.7 px wider than upstream's).
+3. **Sound and music** — upstream's sounds (`sound_proxy.js` events).
+4. **Wires** (wire networks) — needed for the quad painter's wire-gated
    inputs, filters, readers, displays and levers.
-4. **Belt hot-path optimization** — measured against the reference port
+5. **Belt hot-path optimization** — measured against the reference port
    (SPEC §12), keeping `differential_world` green.
 
 ### Known open questions / to investigate

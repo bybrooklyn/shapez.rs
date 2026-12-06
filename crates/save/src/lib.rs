@@ -5,13 +5,16 @@
 //!   (`savegames.bin`), with upstream's version checks.
 //! - [`store`]: a savegame folder laid out like shapez CE's, with atomic
 //!   writes.
+//! - [`settings`]: the application settings (`app_settings.bin`).
 //!
 //! The dump inside a savegame (`World::to_dump` / `World::from_dump`) and
 //! its msgpack encoding live in `shapez_sim::save`.
 
 pub mod file;
 pub mod gzip;
+pub mod settings;
 pub mod store;
 
 pub use file::{FileError, SavegameData, SavegameList, SavegameMetadata};
+pub use settings::{AppSettings, SettingValue};
 pub use store::{SaveStore, StoreError, default_saves_dir, upstream_saves_dir};

@@ -1,5 +1,5 @@
-//! The app's states (`core/state_manager.js`): the main menu and the game,
-//! and the fade between them. Upstream fades the page out over 0.2 s, swaps
+//! The app's states (`core/state_manager.js`): the main menu, the settings
+//! and the game, and the fade between them. Upstream fades the page out over 0.2 s, swaps
 //! the state and fades the new one in over 0.2 s (`body` opacity over the
 //! `#dee1ea` page background, `ease-out`).
 
@@ -9,12 +9,14 @@ use shapez_render::assets::Assets;
 use shapez_render::camera::Camera;
 use shapez_render::canvas::Canvas;
 use shapez_render::draw::{DrawList, Rect, Rgba};
+use shapez_save::AppSettings;
 use shapez_save::store::SaveStore;
 
 use crate::game::{Game, Savegame, StateRequest, TICK_RATE};
-use crate::hud::S;
+use crate::hud::{S, set_ui_scale};
 use crate::input::{Key, MouseButton};
 use crate::main_menu::{MainMenu, MenuAction};
+use crate::settings_screen::{SettingsAction, SettingsScreen};
 
 /// `$mainBgColor`, what shows while a state fades.
 const PAGE_BG: Rgba = Rgba::hex(0xdee1ea);
@@ -24,6 +26,7 @@ const FADE_SECONDS: f64 = 0.2;
 /// The state the app is in.
 pub enum Screen {
     Menu(Box<MainMenu>),
+    Settings(Box<SettingsScreen>),
     Game(Box<Game>),
     /// Only while one state is swapped for the next.
     Empty,
@@ -36,6 +39,8 @@ pub enum ShellRequest {
     Exit,
     /// Open a link in the browser.
     OpenUrl(&'static str),
+    /// The `fullscreen` setting: go fullscreen or back to a window.
+    Fullscreen(bool),
 }
 
 /// A state change on its way.
@@ -43,6 +48,19 @@ enum Change {
     NewGame,
     Resume(String),
     Menu,
+    /// `goToSettings` from the menu or the game.
+    Settings,
+    /// The settings screen's back button.
+    Back,
+}
+
+/// Where the settings screen goes back to, with what the state it left
+/// handed over.
+enum ReturnTo {
+    Menu(SaveStore),
+    /// The game, reloaded from its savegame (`backToStateId: InGameState`
+    /// with `loadSavegame`).
+    Game(SaveStore, String),
 }
 
 pub struct Shell {
@@ -65,6 +83,10 @@ pub struct Shell {
     entered_at: f64,
     pub requests: Vec<ShellRequest>,
     seed: i64,
+    /// The app settings (`app_settings.bin` in the savegames folder).
+    pub settings: AppSettings,
+    /// Where the settings screen returns to, while it shows.
+    return_to: Option<ReturnTo>,
 }
 
 impl Shell {
@@ -86,6 +108,8 @@ impl Shell {
     pub fn game(dir: PathBuf, game: Game, seed: i64) -> Shell {
         let (viewport, dpr) = (game.camera.viewport, game.dpr);
         let mut shell = Shell::bare(dir, None, viewport, dpr, seed);
+        let mut game = game;
+        game.apply_settings(&shell.settings);
         shell.screen = Screen::Game(Box::new(game));
         shell
     }
@@ -97,6 +121,10 @@ impl Shell {
         dpr: f32,
         seed: i64,
     ) -> Shell {
+        // `ApplicationSettings.initialize`: the stored settings, applied.
+        let settings = AppSettings::load(&dir);
+        set_ui_scale(settings.ui_scale() as f32);
+        let requests = vec![ShellRequest::Fullscreen(settings.bool("fullscreen"))];
         Shell {
             screen: Screen::Empty,
             dir,
@@ -110,22 +138,24 @@ impl Shell {
             realtime: 0.0,
             leaving: None,
             entered_at: 0.0,
-            requests: Vec::new(),
+            requests,
             seed,
+            settings,
+            return_to: None,
         }
     }
 
     pub fn camera(&self) -> Camera {
         match &self.screen {
             Screen::Game(g) => g.camera,
-            Screen::Menu(_) | Screen::Empty => self.camera,
+            Screen::Menu(_) | Screen::Settings(_) | Screen::Empty => self.camera,
         }
     }
 
     pub fn assets_mut(&mut self) -> &mut Assets {
         match &mut self.screen {
             Screen::Game(g) => &mut g.assets,
-            Screen::Menu(_) | Screen::Empty => {
+            Screen::Menu(_) | Screen::Settings(_) | Screen::Empty => {
                 self.assets.as_mut().expect("the menu holds the assets")
             }
         }
@@ -142,8 +172,29 @@ impl Shell {
             Some(MenuAction::Resume(id)) => self.leave(Change::Resume(id)),
             Some(MenuAction::Exit) => self.requests.push(ShellRequest::Exit),
             Some(MenuAction::OpenUrl(url)) => self.requests.push(ShellRequest::OpenUrl(url)),
-            // The settings screen isn't ported yet.
-            Some(MenuAction::Settings) | None => {}
+            Some(MenuAction::Settings) => self.leave(Change::Settings),
+            None => {}
+        }
+    }
+
+    fn act_settings(&mut self, action: Option<SettingsAction>) {
+        match action {
+            Some(SettingsAction::Back) => self.leave(Change::Back),
+            Some(SettingsAction::OpenUrl(url)) => self.requests.push(ShellRequest::OpenUrl(url)),
+            Some(SettingsAction::Changed(id)) => {
+                if let Screen::Settings(s) = &self.screen {
+                    self.settings = s.settings.clone();
+                }
+                // `changeCb`s: what takes effect while the screen shows.
+                match id {
+                    "uiScale" => set_ui_scale(self.settings.ui_scale() as f32),
+                    "fullscreen" => self
+                        .requests
+                        .push(ShellRequest::Fullscreen(self.settings.bool("fullscreen"))),
+                    _ => {}
+                }
+            }
+            None => {}
         }
     }
 
@@ -167,29 +218,81 @@ impl Shell {
                 });
                 self.enter_game(game)
             }
-            (Screen::Menu(mut menu), Change::Resume(id)) => {
-                match menu.store.load(&id, TICK_RATE) {
-                    Ok((world, extras)) => {
-                        let assets = self.assets.take().expect("the menu holds the assets");
-                        let game = Game::new(
-                            world,
-                            extras,
-                            assets,
-                            viewport,
-                            self.dpr,
-                            Some(Savegame {
-                                store: menu.store,
-                                internal_id: Some(id),
-                            }),
-                        );
-                        self.enter_game(game)
+            (Screen::Menu(menu), Change::Resume(id)) => match self.load_game(menu.store, id) {
+                Ok(screen) => screen,
+                Err((store, e)) => {
+                    // `resumeGame`'s catch: back on the menu with a dialog.
+                    let mut menu = self.new_menu(store);
+                    menu.show_load_failure(&e, self.realtime);
+                    Screen::Menu(Box::new(menu))
+                }
+            },
+            (Screen::Menu(menu), Change::Settings) => {
+                self.return_to = Some(ReturnTo::Menu(menu.store));
+                self.new_settings()
+            }
+            (Screen::Game(mut game), Change::Settings) => {
+                // `saveThenGoToState("SettingsState")`.
+                let saved = game.save();
+                let (assets, savegame) = game.into_parts();
+                self.assets = Some(assets);
+                match (saved, savegame) {
+                    (
+                        Ok(()),
+                        Some(Savegame {
+                            store,
+                            internal_id: Some(id),
+                        }),
+                    ) => {
+                        self.return_to = Some(ReturnTo::Game(store, id));
+                        self.new_settings()
                     }
-                    Err(e) => {
-                        // `resumeGame`'s catch: back on the menu with a
-                        // dialog.
-                        menu.show_load_failure(&e.to_string(), self.realtime);
-                        Screen::Menu(menu)
+                    (saved, savegame) => {
+                        if let Err(e) = saved {
+                            eprintln!("saving failed: {e}");
+                        }
+                        // Without a savegame to come back to, the settings
+                        // go back to the menu.
+                        match savegame.map(|sg| sg.store) {
+                            Some(store) => {
+                                self.return_to = Some(ReturnTo::Menu(store));
+                                self.new_settings()
+                            }
+                            None => match SaveStore::open(self.dir.clone()) {
+                                Ok(store) => {
+                                    self.return_to = Some(ReturnTo::Menu(store));
+                                    self.new_settings()
+                                }
+                                Err(e) => {
+                                    eprintln!("shapez: can't open the savegames: {e}");
+                                    self.requests.push(ShellRequest::Exit);
+                                    Screen::Empty
+                                }
+                            },
+                        }
                     }
+                }
+            }
+            (Screen::Settings(settings), Change::Back) => {
+                self.settings = settings.settings.clone();
+                match self.return_to.take() {
+                    Some(ReturnTo::Game(store, id)) => match self.load_game(store, id) {
+                        Ok(screen) => screen,
+                        Err((store, e)) => {
+                            let mut menu = self.new_menu(store);
+                            menu.show_load_failure(&e, self.realtime);
+                            Screen::Menu(Box::new(menu))
+                        }
+                    },
+                    Some(ReturnTo::Menu(store)) => Screen::Menu(Box::new(self.new_menu(store))),
+                    None => match SaveStore::open(self.dir.clone()) {
+                        Ok(store) => Screen::Menu(Box::new(self.new_menu(store))),
+                        Err(e) => {
+                            eprintln!("shapez: can't open the savegames: {e}");
+                            self.requests.push(ShellRequest::Exit);
+                            Screen::Empty
+                        }
+                    },
                 }
             }
             (Screen::Game(mut game), Change::Menu) => {
@@ -210,24 +313,67 @@ impl Shell {
                         }
                     },
                 };
-                let mut menu = MainMenu::new(store, self.realtime);
-                if let Some(m) = self.mouse {
-                    let canvas = Canvas::new(
-                        &mut self.scratch,
-                        self.assets.as_mut().expect("just put back"),
-                        self.camera,
-                        self.dpr,
-                    );
-                    menu.mouse_move(&canvas, m, self.realtime);
-                }
-                Screen::Menu(Box::new(menu))
+                Screen::Menu(Box::new(self.new_menu(store)))
             }
             (screen, _) => screen,
         };
         self.entered_at = self.realtime;
     }
 
+    /// The main menu over `store`, with the pointer where it is.
+    fn new_menu(&mut self, store: SaveStore) -> MainMenu {
+        let mut menu = MainMenu::new(store, self.realtime);
+        if let Some(m) = self.mouse {
+            let canvas = Canvas::new(
+                &mut self.scratch,
+                self.assets.as_mut().expect("the menu holds the assets"),
+                self.camera,
+                self.dpr,
+            );
+            menu.mouse_move(&canvas, m, self.realtime);
+        }
+        menu
+    }
+
+    fn new_settings(&mut self) -> Screen {
+        let mut screen = SettingsScreen::new(self.settings.clone(), self.dir.clone());
+        if let Some(m) = self.mouse {
+            let canvas = Canvas::new(
+                &mut self.scratch,
+                self.assets.as_mut().expect("the settings hold the assets"),
+                self.camera,
+                self.dpr,
+            );
+            screen.mouse_move(&canvas, m, self.realtime);
+        }
+        Screen::Settings(Box::new(screen))
+    }
+
+    /// Loads savegame `id` and starts it, or hands the store back with the
+    /// error.
+    fn load_game(&mut self, store: SaveStore, id: String) -> Result<Screen, (SaveStore, String)> {
+        match store.load(&id, TICK_RATE) {
+            Ok((world, extras)) => {
+                let assets = self.assets.take().expect("the menu holds the assets");
+                let game = Game::new(
+                    world,
+                    extras,
+                    assets,
+                    self.camera.viewport,
+                    self.dpr,
+                    Some(Savegame {
+                        store,
+                        internal_id: Some(id),
+                    }),
+                );
+                Ok(self.enter_game(game))
+            }
+            Err(e) => Err((store, e.to_string())),
+        }
+    }
+
     fn enter_game(&mut self, mut game: Game) -> Screen {
+        game.apply_settings(&self.settings);
         game.focused = self.focused;
         if let Some(m) = self.mouse {
             game.mouse_move(m);
@@ -256,7 +402,7 @@ impl Shell {
     pub fn save(&mut self) -> Result<(), String> {
         match &mut self.screen {
             Screen::Game(g) => g.save(),
-            Screen::Menu(_) | Screen::Empty => Ok(()),
+            Screen::Menu(_) | Screen::Settings(_) | Screen::Empty => Ok(()),
         }
     }
 
@@ -268,6 +414,12 @@ impl Shell {
                 if !fading {
                     let action = m.key_down(key, self.realtime);
                     self.act(action);
+                }
+            }
+            Screen::Settings(st) => {
+                if !fading {
+                    let action = st.key_down(key, self.realtime);
+                    self.act_settings(action);
                 }
             }
             Screen::Empty => {}
@@ -295,6 +447,11 @@ impl Shell {
                 let canvas = Canvas::new(&mut self.scratch, assets, self.camera, self.dpr);
                 m.mouse_move(&canvas, pos, self.realtime);
             }
+            Screen::Settings(st) => {
+                let assets = self.assets.as_mut().expect("the settings hold the assets");
+                let canvas = Canvas::new(&mut self.scratch, assets, self.camera, self.dpr);
+                st.mouse_move(&canvas, pos, self.realtime);
+            }
             Screen::Empty => {}
         }
     }
@@ -304,6 +461,7 @@ impl Shell {
         match &mut self.screen {
             Screen::Game(g) => g.mouse_left(),
             Screen::Menu(m) => m.mouse_left(self.realtime),
+            Screen::Settings(st) => st.mouse_left(self.realtime),
             Screen::Empty => {}
         }
     }
@@ -317,6 +475,13 @@ impl Shell {
                     let assets = self.assets.as_mut().expect("the menu holds the assets");
                     let canvas = Canvas::new(&mut self.scratch, assets, self.camera, self.dpr);
                     m.mouse_down(&canvas, pos, self.realtime);
+                }
+            }
+            Screen::Settings(st) => {
+                if !fading && button == MouseButton::Left {
+                    let assets = self.assets.as_mut().expect("the settings hold the assets");
+                    let canvas = Canvas::new(&mut self.scratch, assets, self.camera, self.dpr);
+                    st.mouse_down(&canvas, pos, self.realtime);
                 }
             }
             Screen::Empty => {}
@@ -335,6 +500,14 @@ impl Shell {
                     self.act(action);
                 }
             }
+            Screen::Settings(st) => {
+                if !fading && button == MouseButton::Left {
+                    let assets = self.assets.as_mut().expect("the settings hold the assets");
+                    let canvas = Canvas::new(&mut self.scratch, assets, self.camera, self.dpr);
+                    let action = st.mouse_up(&canvas, pos, self.realtime);
+                    self.act_settings(action);
+                }
+            }
             Screen::Empty => {}
         }
     }
@@ -350,6 +523,13 @@ impl Shell {
                     m.wheel(&canvas, pos, delta_y);
                 }
             }
+            Screen::Settings(st) => {
+                if let Some(pos) = self.mouse {
+                    let assets = self.assets.as_mut().expect("the settings hold the assets");
+                    let canvas = Canvas::new(&mut self.scratch, assets, self.camera, self.dpr);
+                    st.wheel(&canvas, pos, delta_y);
+                }
+            }
             Screen::Empty => {}
         }
     }
@@ -361,8 +541,7 @@ impl Shell {
             if let Some(request) = g.request.take() {
                 match request {
                     StateRequest::Menu => self.leave(Change::Menu),
-                    // The settings screen isn't ported yet.
-                    StateRequest::Settings => {}
+                    StateRequest::Settings => self.leave(Change::Settings),
                 }
             }
         }
@@ -390,6 +569,13 @@ impl Shell {
                 m.draw(&mut canvas, self.realtime, shapez_save::store::now_ms());
                 &mut self.list
             }
+            Screen::Settings(st) => {
+                let assets = self.assets.as_mut().expect("the settings hold the assets");
+                assets.begin_frame();
+                let mut canvas = Canvas::new(&mut self.list, assets, self.camera, self.dpr);
+                st.draw(&mut canvas, self.realtime, shapez_save::store::now_ms());
+                &mut self.list
+            }
             Screen::Empty => &mut self.list,
         };
         if fade > 0.0 {
@@ -404,7 +590,7 @@ impl Shell {
     pub fn list(&self) -> &DrawList {
         match &self.screen {
             Screen::Game(g) => &g.list,
-            Screen::Menu(_) | Screen::Empty => &self.list,
+            Screen::Menu(_) | Screen::Settings(_) | Screen::Empty => &self.list,
         }
     }
 
@@ -437,10 +623,34 @@ impl Shell {
         m.dialogs.button_rect(&canvas, index)
     }
 
-    /// The state the app is in, for tests and tools: `"menu"` or `"game"`.
+    /// The box of a part of the settings screen (see
+    /// [`SettingsScreen::rect_of`]).
+    pub fn settings_rect(&mut self, name: &str) -> Option<Rect> {
+        let Screen::Settings(st) = &self.screen else {
+            return None;
+        };
+        let assets = self.assets.as_mut()?;
+        let canvas = Canvas::new(&mut self.scratch, assets, self.camera, self.dpr);
+        st.rect_of(&canvas, name)
+    }
+
+    /// The box of the settings screen's open option chooser's option
+    /// `index`.
+    pub fn settings_option(&mut self, index: usize) -> Option<Rect> {
+        let Screen::Settings(st) = &self.screen else {
+            return None;
+        };
+        let assets = self.assets.as_mut()?;
+        let canvas = Canvas::new(&mut self.scratch, assets, self.camera, self.dpr);
+        st.dialogs.option_rect(&canvas, index)
+    }
+
+    /// The state the app is in, for tests and tools: `"menu"`,
+    /// `"settings"` or `"game"`.
     pub fn state_name(&self) -> &'static str {
         match self.screen {
             Screen::Menu(_) => "menu",
+            Screen::Settings(_) => "settings",
             Screen::Game(_) => "game",
             Screen::Empty => "none",
         }
@@ -527,11 +737,77 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    fn press_at(shell: &mut Shell, r: Rect) {
+        let (x, y) = r.center();
+        shell.mouse_move([x, y]);
+        shell.mouse_down([x, y], MouseButton::Left);
+        shell.mouse_up([x, y], MouseButton::Left);
+    }
+
+    #[test]
+    fn settings_change_save_and_reach_the_game() {
+        let dir = temp_saves("settings");
+        let assets = Assets::load_default().unwrap();
+        let mut shell = Shell::menu(dir.clone(), assets, [1280.0, 720.0], 1.0, 7).unwrap();
+        assert!(shell.settings.bool("vignette"));
+        run(&mut shell, 300.0);
+        click(&mut shell, "settings");
+        run(&mut shell, 450.0);
+        assert_eq!(shell.state_name(), "settings");
+        // User interface: the vignette's switch (the fourth card).
+        let r = shell.settings_rect("category:1").unwrap();
+        press_at(&mut shell, r);
+        let r = shell.settings_rect("value:3").unwrap();
+        press_at(&mut shell, r);
+        assert!(!shell.settings.bool("vignette"));
+        // Advanced: the autosave interval's chooser, "Disabled" (the
+        // sixth option).
+        let r = shell.settings_rect("category:3").unwrap();
+        press_at(&mut shell, r);
+        let r = shell.settings_rect("value:0").unwrap();
+        press_at(&mut shell, r);
+        let r = shell.settings_option(5).unwrap();
+        press_at(&mut shell, r);
+        assert_eq!(shell.settings.enum_id("autosaveInterval"), "disabled");
+        // Saved at once, in upstream's format.
+        let stored = AppSettings::load(&dir);
+        assert!(!stored.bool("vignette"));
+        assert_eq!(stored.autosave_seconds(), None);
+        // Escape goes back to the menu; a new game picks the settings up.
+        shell.key_down(Key::Escape);
+        run(&mut shell, 450.0);
+        assert_eq!(shell.state_name(), "menu");
+        click(&mut shell, "main");
+        run(&mut shell, 450.0);
+        let Screen::Game(g) = &mut shell.screen else {
+            panic!("not in the game")
+        };
+        assert!(!g.hud.vignette);
+        assert_eq!(g.prefs.autosave_seconds, None);
+        // The pause menu's settings button saves the game and comes back
+        // to it.
+        g.request = Some(StateRequest::Settings);
+        run(&mut shell, 450.0);
+        assert_eq!(shell.state_name(), "settings");
+        let r = shell.settings_rect("back").unwrap();
+        press_at(&mut shell, r);
+        run(&mut shell, 450.0);
+        assert_eq!(shell.state_name(), "game");
+        let Screen::Game(g) = &shell.screen else {
+            unreachable!()
+        };
+        assert!(g.savegame.as_ref().unwrap().internal_id.is_some());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn delete_asks_first_and_escape_exits() {
         let dir = temp_saves("delete");
         let assets = Assets::load_default().unwrap();
         let mut shell = Shell::menu(dir.clone(), assets, [1280.0, 720.0], 1.0, 7).unwrap();
+        // The start applies the `fullscreen` setting (on by default).
+        assert_eq!(shell.requests, vec![ShellRequest::Fullscreen(true)]);
+        shell.requests.clear();
         run(&mut shell, 300.0);
         click(&mut shell, "main");
         run(&mut shell, 250.0);

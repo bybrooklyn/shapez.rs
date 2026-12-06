@@ -11,5 +11,6 @@ pub mod main_menu;
 pub mod mass_select;
 pub mod placer;
 pub mod settings_menu;
+pub mod settings_screen;
 pub mod shell;
 pub mod statistics;

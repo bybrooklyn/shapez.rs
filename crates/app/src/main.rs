@@ -437,6 +437,9 @@ impl ApplicationHandler for App {
                     event_loop.exit();
                 }
                 ShellRequest::OpenUrl(url) => open_url(url),
+                ShellRequest::Fullscreen(on) => r
+                    .window
+                    .set_fullscreen(on.then_some(winit::window::Fullscreen::Borderless(None))),
             }
         }
     }

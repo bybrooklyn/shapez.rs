@@ -265,3 +265,176 @@ pub mod statistics {
 
 /// `T.global.time.xMinutes`.
 pub const X_MINUTES: &str = "<x> minutes";
+
+/// `T.settings`.
+pub mod settings {
+    pub const TITLE: &str = "Settings";
+    pub const BUILD_DATE: &str = "Built <at-date>";
+    pub const TICKRATE_HZ: &str = "<amount> Hz";
+    pub const RANGE_SLIDER_PERCENTAGE: &str = "<amount> %";
+    pub const VERSION_DEV: &str = "Development";
+    pub const VERSION_PROD: &str = "Production";
+    pub const KEYBINDINGS: &str = "Keybindings";
+    pub const MODS: &str = "Mods";
+    pub const ABOUT: &str = "About this Game";
+    pub const PRIVACY: &str = "Privacy Policy";
+    pub const RESTART_REQUIRED_TITLE: &str = "Restart required";
+    pub const RESTART_REQUIRED_TEXT: &str = "You need to restart the game to apply the settings.";
+
+    /// `T.settings.categories[id]`.
+    pub fn category(id: &str) -> &'static str {
+        match id {
+            "general" => "General",
+            "userInterface" => "User Interface",
+            "advanced" => "Advanced",
+            "performance" => "Performance",
+            _ => "",
+        }
+    }
+
+    /// `T.settings.labels[id]`: title and description.
+    pub fn label(id: &str) -> (&'static str, &'static str) {
+        match id {
+            "language" => (
+                "Language",
+                "Change the language. All translations are user-contributed and might be incomplete!",
+            ),
+            "soundVolume" => ("Sound Volume", "Set the volume for sound effects"),
+            "musicVolume" => ("Music Volume", "Set the volume for music"),
+            "fullscreen" => (
+                "Fullscreen",
+                "It is recommended to play the game in fullscreen to get the best experience. Only available in the full version.",
+            ),
+            "enableColorBlindHelper" => (
+                "Color Blind Mode",
+                "Enables various tools which allow you to play the game if you are color blind.",
+            ),
+            "uiScale" => (
+                "Interface scale",
+                "Changes the size of the user interface. The interface will still scale based on your device's resolution, but this setting controls the amount of scaling.",
+            ),
+            "offerHints" => (
+                "Hints & Tutorials",
+                "Whether to offer hints and tutorials while playing. Also hides certain UI elements up to a given level to make it easier to get into the game.",
+            ),
+            "theme" => ("Game theme", "Choose the game theme (light / dark)."),
+            "vignette" => (
+                "Vignette",
+                "Enables the vignette, which darkens the screen corners and makes text easier to read.",
+            ),
+            "compactBuildingInfo" => (
+                "Compact Building Infos",
+                "Shortens info boxes for buildings by only showing their ratios. Otherwise a description and image is shown.",
+            ),
+            "refreshRate" => (
+                "Tick Rate",
+                "This determines how many game ticks happen per second. In general, a higher tick rate means better precision but also worse performance. On lower tickrates, the throughput may not be exact. Anything above 60 Hz is expected to be laggy!",
+            ),
+            "lowQualityMapResources" => (
+                "Low Quality Map Resources",
+                "Simplifies the rendering of resources on the map when zoomed in to improve performance. It even looks cleaner, so be sure to try it out!",
+            ),
+            "disableTileGrid" => (
+                "Disable Grid",
+                "Disabling the tile grid can help with the performance. This also makes the game look cleaner!",
+            ),
+            "lowQualityTextures" => (
+                "Low quality textures (Ugly)",
+                "Uses low quality textures to save performance. This will make the game look very ugly!",
+            ),
+            "simplifiedBelts" => (
+                "Simplified Belts (Ugly)",
+                "Does not render belt items except when hovering the belt to save performance. I do not recommend to play with this setting if you do not absolutely need the performance.",
+            ),
+            "autosaveInterval" => (
+                "Autosave Interval",
+                "Controls how often the game saves automatically. You can also disable it entirely here.",
+            ),
+            "scrollWheelSensitivity" => (
+                "Zoom sensitivity",
+                "Changes how sensitive the zoom is (Either mouse wheel or trackpad).",
+            ),
+            "movementSpeed" => (
+                "Movement speed",
+                "Changes how fast the view moves when using the keyboard or moving the mouse to the screen borders.",
+            ),
+            "enableMousePan" => (
+                "Screen Edge Panning",
+                "Allows panning the map by moving the cursor to the edges of the screen. The scroll speed depends on the Movement Speed setting.",
+            ),
+            "shapeTooltipAlwaysOn" => (
+                "Shape Tooltip - Show Always",
+                "Whether to always show the shape tooltip when hovering buildings, instead of having to hold 'ALT'.",
+            ),
+            "alwaysMultiplace" => (
+                "Multiplace",
+                "If enabled, all buildings will stay selected after placement until you cancel it. This is equivalent to constantly holding SHIFT.",
+            ),
+            "zoomToCursor" => (
+                "Zoom towards Cursor",
+                "If activated the zoom will happen in the direction of your mouse position, otherwise in the middle of the screen.",
+            ),
+            "clearCursorOnDeleteWhilePlacing" => (
+                "Clear Cursor on Right Click",
+                "Enabled by default, clears the cursor whenever you right click while you have a building selected for placement. If disabled, you can delete buildings by right-clicking while placing a building.",
+            ),
+            "enableTunnelSmartplace" => (
+                "Smart Tunnels",
+                "When enabled, placing tunnels will automatically remove unnecessary belts. This also enables you to drag tunnels and excess tunnels will get removed.",
+            ),
+            "disableCutDeleteWarnings" => (
+                "Disable Cut/Delete Warnings",
+                "Disables the warning dialogues brought up when cutting/deleting more than 100 entities.",
+            ),
+            "rotationByBuilding" => (
+                "Rotation by building type",
+                "Each building type remembers the rotation you last set it to individually. This may be more comfortable if you frequently switch between placing different building types.",
+            ),
+            "displayChunkBorders" => (
+                "Display Chunk Borders",
+                "The game is divided into chunks of 16x16 tiles, if this setting is enabled the borders of each chunk are displayed.",
+            ),
+            "pickMinerOnPatch" => (
+                "Select extractor on resource patch",
+                "Enabled by default, selects the extractor if you use the pipette when hovering a resource patch.",
+            ),
+            "mapResourcesScale" => (
+                "Map Resources Size",
+                "Controls the size of the shapes on the map overview (when zooming out).",
+            ),
+            _ => ("", ""),
+        }
+    }
+
+    /// An enum setting's option text (`textGetter`), for the settings
+    /// whose texts are translated.
+    pub fn option(id: &str, value: &str) -> Option<&'static str> {
+        Some(match (id, value) {
+            ("uiScale", "super_small") => "Super small",
+            ("uiScale", "small") => "Small",
+            ("uiScale", "regular") => "Regular",
+            ("uiScale", "large") => "Large",
+            ("uiScale", "huge") => "Huge",
+            ("autosaveInterval", "one_minute") => "1 Minute",
+            ("autosaveInterval", "two_minutes") => "2 Minutes",
+            ("autosaveInterval", "five_minutes") => "5 Minutes",
+            ("autosaveInterval", "ten_minutes") => "10 Minutes",
+            ("autosaveInterval", "twenty_minutes") => "20 Minutes",
+            ("autosaveInterval", "disabled") => "Disabled",
+            ("scrollWheelSensitivity", "super_slow") => "Super slow",
+            ("scrollWheelSensitivity", "slow") => "Slow",
+            ("scrollWheelSensitivity", "regular") => "Regular",
+            ("scrollWheelSensitivity", "fast") => "Fast",
+            ("scrollWheelSensitivity", "super_fast") => "Super fast",
+            ("movementSpeed", "super_slow") => "Super slow",
+            ("movementSpeed", "slow") => "Slow",
+            ("movementSpeed", "regular") => "Regular",
+            ("movementSpeed", "fast") => "Fast",
+            ("movementSpeed", "super_fast") => "Super Fast",
+            ("movementSpeed", "extremely_fast") => "Extremely Fast",
+            ("theme", "dark") => "Dark",
+            ("theme", "light") => "Light",
+            _ => return None,
+        })
+    }
+}
