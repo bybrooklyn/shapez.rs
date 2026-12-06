@@ -18,6 +18,7 @@ use crate::dialogs::{Dialogs, Purpose};
 use crate::hud::{S, Ui, text_line, wrap};
 use crate::input::Key;
 use crate::main_menu::time_ago;
+use crate::textual::Page;
 
 /// `THIRDPARTY_URLS.privacyPolicy`.
 pub const PRIVACY_URL: &str = "https://tobspr.io/privacy.html";
@@ -75,9 +76,6 @@ pub const CATEGORIES: [(&str, &[&str]); 4] = [
         ],
     ),
 ];
-
-/// The screens shapez.rs doesn't have yet say so in a dialog.
-const NOT_PORTED_TEXT: &str = "This screen isn't in shapez.rs yet.";
 
 // ---- colors (settings.scss, common.scss, variables.scss) -----------------
 
@@ -180,6 +178,8 @@ pub enum SettingsAction {
     OpenUrl(&'static str),
     /// A setting changed (and was saved): the app applies it.
     Changed(&'static str),
+    /// `moveToStateAddGoBack` to a textual state: keybindings, mods, about.
+    Open(crate::textual::Page),
 }
 
 /// Something on the screen that takes the pointer.
@@ -706,16 +706,9 @@ impl SettingsScreen {
                 self.hovered = None;
                 None
             }
-            Target::Keybindings | Target::Mods | Target::About => {
-                let title = match target {
-                    Target::Keybindings => T::KEYBINDINGS,
-                    Target::Mods => T::MODS,
-                    _ => T::ABOUT,
-                };
-                self.dialogs
-                    .show_info(Purpose::Info, title, NOT_PORTED_TEXT, now);
-                None
-            }
+            Target::Keybindings => Some(SettingsAction::Open(Page::Keybindings)),
+            Target::Mods => Some(SettingsAction::Open(Page::Mods)),
+            Target::About => Some(SettingsAction::Open(Page::About)),
             Target::Privacy => Some(SettingsAction::OpenUrl(PRIVACY_URL)),
             Target::Value(i) => {
                 let id = self.ids()[i];

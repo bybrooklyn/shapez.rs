@@ -468,7 +468,7 @@ fn draw_variants(
     let text = t("ingame.buildingPlacement.cycleBuildingVariants").to_uppercase();
     let (before, after) = text.split_once("<KEY>").unwrap_or((&text, ""));
     let small = ui.r(1.0);
-    let key = bindings::CYCLE_BUILDING_VARIANTS;
+    let key = bindings::cycle_building_variants();
     let w_before = canvas.measure(S, before, small, DOM_BOLD);
     let w_after = canvas.measure(S, after, small, DOM_BOLD);
     let w_kbd = kbd_width(canvas, ui, key);

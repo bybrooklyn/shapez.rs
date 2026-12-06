@@ -628,10 +628,10 @@ fn keybinding_rows(
     let planner_active = !map_overview && placing.belt_planner;
     let stays = building.is_some_and(|b| b.stays_in_placement_mode());
     let wasd = [
-        Key(bindings::MAP_MOVE_UP),
-        Key(bindings::MAP_MOVE_LEFT),
-        Key(bindings::MAP_MOVE_DOWN),
-        Key(bindings::MAP_MOVE_RIGHT),
+        Key(bindings::map_move_up()),
+        Key(bindings::map_move_left()),
+        Key(bindings::map_move_down()),
+        Key(bindings::map_move_right()),
     ];
     let mut rows = Vec::new();
     let mut add = |cond: bool, items: Vec<KbItem>, label| {
@@ -650,60 +650,60 @@ fn keybinding_rows(
         vec![RightMouse],
         t::DELETE,
     );
-    add(!map_overview, vec![Key(bindings::PIPETTE)], t::PIPETTE);
+    add(!map_overview, vec![Key(bindings::pipette())], t::PIPETTE);
     let selected = placing.anything_selected;
     add(
         !any_placement && !selected,
-        vec![Key(bindings::MASS_SELECT_START), Plus, LeftMouse],
+        vec![Key(bindings::mass_select_start()), Plus, LeftMouse],
         t::SELECT_BUILDINGS,
     );
     add(any_placement, vec![LeftMouse], t::PLACE_BUILDING);
     add(
         any_placement && !planner_active,
-        vec![Key(bindings::ROTATE_WHILE_PLACING)],
+        vec![Key(bindings::rotate_while_placing())],
         t::ROTATE_BUILDING,
     );
     add(
         planner_active,
-        vec![Key(bindings::SWITCH_DIRECTION_LOCK_SIDE)],
+        vec![Key(bindings::switch_direction_lock_side())],
         t::PLANNER_SWITCH_SIDE,
     );
     add(
         planner_available && !planner_active,
-        vec![Key(bindings::LOCK_BELT_DIRECTION)],
+        vec![Key(bindings::lock_belt_direction())],
         t::LOCK_BELT_DIRECTION,
     );
     add(
         selected,
-        vec![Key(bindings::CONFIRM_MASS_DELETE)],
+        vec![Key(bindings::confirm_mass_delete())],
         t::DELETE,
     );
-    add(selected, vec![Key(bindings::BACK)], t::CLEAR_SELECTION);
+    add(selected, vec![Key(bindings::back())], t::CLEAR_SELECTION);
     add(
         selected,
-        vec![Key(bindings::MASS_SELECT_CUT)],
+        vec![Key(bindings::mass_select_cut())],
         t::CUT_SELECTION,
     );
     add(
         selected,
-        vec![Key(bindings::MASS_SELECT_COPY)],
+        vec![Key(bindings::mass_select_copy())],
         t::COPY_SELECTION,
     );
     add(
         selected,
-        vec![Key(bindings::MASS_SELECT_CLEAR)],
+        vec![Key(bindings::mass_select_clear())],
         t::CLEAR_BELTS,
     );
     add(
         world
             .hub_goals
             .is_reward_unlocked(Reward::WiresPainterAndLevers),
-        vec![Key(bindings::SWITCH_LAYERS)],
+        vec![Key(bindings::switch_layers())],
         t::SWITCH_LAYERS,
     );
     add(
         !placing.always_multiplace && any_placement && !stays,
-        vec![Key(bindings::PLACE_MULTIPLE)],
+        vec![Key(bindings::place_multiple())],
         t::PLACE_MULTIPLE,
     );
     rows

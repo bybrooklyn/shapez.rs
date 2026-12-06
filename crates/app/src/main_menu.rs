@@ -144,6 +144,8 @@ pub enum MenuAction {
     Exit,
     /// `openExternalLink`.
     OpenUrl(&'static str),
+    /// `onModsClicked`: the mods state, which goes back to the menu.
+    Mods,
 }
 
 /// Something on the menu that can be hovered or clicked.
@@ -687,11 +689,11 @@ impl MainMenu {
             Target::HelpTranslate => Some(MenuAction::OpenUrl(URL_TRANSLATE)),
             Target::Tobspr => Some(MenuAction::OpenUrl(URL_TOBSPR)),
             // Not ported yet (see docs/PARITY.md): the language chooser,
-            // importing, downloading and renaming savegames, the mods and
-            // changelog screens.
+            // importing, downloading and renaming savegames and the
+            // changelog.
+            Target::Mods => Some(MenuAction::Mods),
             Target::Language
             | Target::Import
-            | Target::Mods
             | Target::Rename(_)
             | Target::Download(_)
             | Target::Changelog => None,

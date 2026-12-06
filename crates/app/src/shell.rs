@@ -17,6 +17,7 @@ use crate::hud::{S, set_ui_scale};
 use crate::input::{Key, MouseButton};
 use crate::main_menu::{MainMenu, MenuAction};
 use crate::settings_screen::{SettingsAction, SettingsScreen};
+use crate::textual::{Page, TextualAction, TextualScreen};
 
 /// `$mainBgColor`, what shows while a state fades.
 const PAGE_BG: Rgba = Rgba::hex(0xdee1ea);
@@ -27,6 +28,8 @@ const FADE_SECONDS: f64 = 0.2;
 pub enum Screen {
     Menu(Box<MainMenu>),
     Settings(Box<SettingsScreen>),
+    /// The keybindings, mods or about state.
+    Textual(Box<TextualScreen>),
     Game(Box<Game>),
     /// Only while one state is swapped for the next.
     Empty,
@@ -38,7 +41,7 @@ pub enum ShellRequest {
     /// Close the window.
     Exit,
     /// Open a link in the browser.
-    OpenUrl(&'static str),
+    OpenUrl(String),
     /// The `fullscreen` setting: go fullscreen or back to a window.
     Fullscreen(bool),
 }
@@ -52,6 +55,18 @@ enum Change {
     Settings,
     /// The settings screen's back button.
     Back,
+    /// A textual state, from the settings or (the mods) from the menu.
+    Open(Page),
+    /// A textual state's back button.
+    TextualBack,
+}
+
+/// Where a textual state goes back to.
+enum TextualBack {
+    /// `moveToStateAddGoBack` from the settings.
+    Settings,
+    /// The mods from the main menu (`backToStateId: MainMenuState`).
+    Menu(SaveStore),
 }
 
 /// Where the settings screen goes back to, with what the state it left
@@ -87,6 +102,8 @@ pub struct Shell {
     pub settings: AppSettings,
     /// Where the settings screen returns to, while it shows.
     return_to: Option<ReturnTo>,
+    /// Where the textual state returns to, while it shows.
+    textual_back: Option<TextualBack>,
 }
 
 impl Shell {
@@ -125,6 +142,7 @@ impl Shell {
     ) -> Shell {
         // `ApplicationSettings.initialize`: the stored settings, applied.
         let settings = AppSettings::load(&dir);
+        crate::input::keymap::set_overrides(&settings.keybinding_overrides);
         set_ui_scale(settings.ui_scale() as f32);
         let requests = vec![ShellRequest::Fullscreen(settings.bool("fullscreen"))];
         Shell {
@@ -144,20 +162,23 @@ impl Shell {
             seed,
             settings,
             return_to: None,
+            textual_back: None,
         }
     }
 
     pub fn camera(&self) -> Camera {
         match &self.screen {
             Screen::Game(g) => g.camera,
-            Screen::Menu(_) | Screen::Settings(_) | Screen::Empty => self.camera,
+            Screen::Menu(_) | Screen::Settings(_) | Screen::Textual(_) | Screen::Empty => {
+                self.camera
+            }
         }
     }
 
     pub fn assets_mut(&mut self) -> &mut Assets {
         match &mut self.screen {
             Screen::Game(g) => &mut g.assets,
-            Screen::Menu(_) | Screen::Settings(_) | Screen::Empty => {
+            Screen::Menu(_) | Screen::Settings(_) | Screen::Textual(_) | Screen::Empty => {
                 self.assets.as_mut().expect("the menu holds the assets")
             }
         }
@@ -173,8 +194,11 @@ impl Shell {
             Some(MenuAction::NewGame) => self.leave(Change::NewGame),
             Some(MenuAction::Resume(id)) => self.leave(Change::Resume(id)),
             Some(MenuAction::Exit) => self.requests.push(ShellRequest::Exit),
-            Some(MenuAction::OpenUrl(url)) => self.requests.push(ShellRequest::OpenUrl(url)),
+            Some(MenuAction::OpenUrl(url)) => {
+                self.requests.push(ShellRequest::OpenUrl(url.to_string()))
+            }
             Some(MenuAction::Settings) => self.leave(Change::Settings),
+            Some(MenuAction::Mods) => self.leave(Change::Open(Page::Mods)),
             None => {}
         }
     }
@@ -182,7 +206,10 @@ impl Shell {
     fn act_settings(&mut self, action: Option<SettingsAction>) {
         match action {
             Some(SettingsAction::Back) => self.leave(Change::Back),
-            Some(SettingsAction::OpenUrl(url)) => self.requests.push(ShellRequest::OpenUrl(url)),
+            Some(SettingsAction::OpenUrl(url)) => {
+                self.requests.push(ShellRequest::OpenUrl(url.to_string()))
+            }
+            Some(SettingsAction::Open(page)) => self.leave(Change::Open(page)),
             Some(SettingsAction::Changed(id)) => {
                 if let Screen::Settings(s) = &self.screen {
                     self.settings = s.settings.clone();
@@ -194,6 +221,19 @@ impl Shell {
                         .requests
                         .push(ShellRequest::Fullscreen(self.settings.bool("fullscreen"))),
                     _ => {}
+                }
+            }
+            None => {}
+        }
+    }
+
+    fn act_textual(&mut self, action: Option<TextualAction>) {
+        match action {
+            Some(TextualAction::Back) => self.leave(Change::TextualBack),
+            Some(TextualAction::OpenUrl(url)) => self.requests.push(ShellRequest::OpenUrl(url)),
+            Some(TextualAction::KeybindingsChanged) => {
+                if let Screen::Textual(t) = &self.screen {
+                    self.settings = t.settings.clone();
                 }
             }
             None => {}
@@ -297,6 +337,22 @@ impl Shell {
                     },
                 }
             }
+            (Screen::Menu(menu), Change::Open(page)) => {
+                self.textual_back = Some(TextualBack::Menu(menu.store));
+                self.new_textual(page)
+            }
+            (Screen::Settings(settings), Change::Open(page)) => {
+                self.settings = settings.settings.clone();
+                self.textual_back = Some(TextualBack::Settings);
+                self.new_textual(page)
+            }
+            (Screen::Textual(textual), Change::TextualBack) => {
+                self.settings = textual.settings.clone();
+                match self.textual_back.take() {
+                    Some(TextualBack::Menu(store)) => Screen::Menu(Box::new(self.new_menu(store))),
+                    Some(TextualBack::Settings) | None => self.new_settings(),
+                }
+            }
             (Screen::Game(mut game), Change::Menu) => {
                 if let Err(e) = game.save() {
                     eprintln!("saving failed: {e}");
@@ -352,6 +408,22 @@ impl Shell {
         Screen::Settings(Box::new(screen))
     }
 
+    fn new_textual(&mut self, page: Page) -> Screen {
+        let mut screen = TextualScreen::new(page, self.settings.clone(), self.dir.clone());
+        if let Some(m) = self.mouse {
+            let canvas = Canvas::new(
+                &mut self.scratch,
+                self.assets
+                    .as_mut()
+                    .expect("the textual states hold the assets"),
+                self.camera,
+                self.dpr,
+            );
+            screen.mouse_move(&canvas, m, self.realtime);
+        }
+        Screen::Textual(Box::new(screen))
+    }
+
     /// Loads savegame `id` and starts it, or hands the store back with the
     /// error.
     fn load_game(&mut self, store: SaveStore, id: String) -> Result<Screen, (SaveStore, String)> {
@@ -405,7 +477,7 @@ impl Shell {
     pub fn save(&mut self) -> Result<(), String> {
         match &mut self.screen {
             Screen::Game(g) => g.save(),
-            Screen::Menu(_) | Screen::Settings(_) | Screen::Empty => Ok(()),
+            Screen::Menu(_) | Screen::Settings(_) | Screen::Textual(_) | Screen::Empty => Ok(()),
         }
     }
 
@@ -423,6 +495,12 @@ impl Shell {
                 if !fading {
                     let action = st.key_down(key, self.realtime);
                     self.act_settings(action);
+                }
+            }
+            Screen::Textual(tx) => {
+                if !fading {
+                    let action = tx.key_down(key, self.realtime);
+                    self.act_textual(action);
                 }
             }
             Screen::Empty => {}
@@ -455,6 +533,14 @@ impl Shell {
                 let canvas = Canvas::new(&mut self.scratch, assets, self.camera, self.dpr);
                 st.mouse_move(&canvas, pos, self.realtime);
             }
+            Screen::Textual(tx) => {
+                let assets = self
+                    .assets
+                    .as_mut()
+                    .expect("the textual states hold the assets");
+                let canvas = Canvas::new(&mut self.scratch, assets, self.camera, self.dpr);
+                tx.mouse_move(&canvas, pos, self.realtime);
+            }
             Screen::Empty => {}
         }
     }
@@ -465,6 +551,7 @@ impl Shell {
             Screen::Game(g) => g.mouse_left(),
             Screen::Menu(m) => m.mouse_left(self.realtime),
             Screen::Settings(st) => st.mouse_left(self.realtime),
+            Screen::Textual(tx) => tx.mouse_left(self.realtime),
             Screen::Empty => {}
         }
     }
@@ -485,6 +572,18 @@ impl Shell {
                     let assets = self.assets.as_mut().expect("the settings hold the assets");
                     let canvas = Canvas::new(&mut self.scratch, assets, self.camera, self.dpr);
                     st.mouse_down(&canvas, pos, self.realtime);
+                }
+            }
+            Screen::Textual(tx) => {
+                // The change keybinding dialog takes every mouse button.
+                if !fading {
+                    let assets = self
+                        .assets
+                        .as_mut()
+                        .expect("the textual states hold the assets");
+                    let canvas = Canvas::new(&mut self.scratch, assets, self.camera, self.dpr);
+                    let action = tx.mouse_down(&canvas, pos, button, self.realtime);
+                    self.act_textual(action);
                 }
             }
             Screen::Empty => {}
@@ -511,6 +610,17 @@ impl Shell {
                     self.act_settings(action);
                 }
             }
+            Screen::Textual(tx) => {
+                if !fading && button == MouseButton::Left {
+                    let assets = self
+                        .assets
+                        .as_mut()
+                        .expect("the textual states hold the assets");
+                    let canvas = Canvas::new(&mut self.scratch, assets, self.camera, self.dpr);
+                    let action = tx.mouse_up(&canvas, pos, self.realtime);
+                    self.act_textual(action);
+                }
+            }
             Screen::Empty => {}
         }
     }
@@ -531,6 +641,16 @@ impl Shell {
                     let assets = self.assets.as_mut().expect("the settings hold the assets");
                     let canvas = Canvas::new(&mut self.scratch, assets, self.camera, self.dpr);
                     st.wheel(&canvas, pos, delta_y);
+                }
+            }
+            Screen::Textual(tx) => {
+                if let Some(pos) = self.mouse {
+                    let assets = self
+                        .assets
+                        .as_mut()
+                        .expect("the textual states hold the assets");
+                    let canvas = Canvas::new(&mut self.scratch, assets, self.camera, self.dpr);
+                    tx.wheel(&canvas, pos, delta_y);
                 }
             }
             Screen::Empty => {}
@@ -579,6 +699,16 @@ impl Shell {
                 st.draw(&mut canvas, self.realtime, shapez_save::store::now_ms());
                 &mut self.list
             }
+            Screen::Textual(tx) => {
+                let assets = self
+                    .assets
+                    .as_mut()
+                    .expect("the textual states hold the assets");
+                assets.begin_frame();
+                let mut canvas = Canvas::new(&mut self.list, assets, self.camera, self.dpr);
+                tx.draw(&mut canvas, self.realtime);
+                &mut self.list
+            }
             Screen::Empty => &mut self.list,
         };
         if fade > 0.0 {
@@ -593,7 +723,9 @@ impl Shell {
     pub fn list(&self) -> &DrawList {
         match &self.screen {
             Screen::Game(g) => &g.list,
-            Screen::Menu(_) | Screen::Settings(_) | Screen::Empty => &self.list,
+            Screen::Menu(_) | Screen::Settings(_) | Screen::Textual(_) | Screen::Empty => {
+                &self.list
+            }
         }
     }
 
@@ -637,6 +769,28 @@ impl Shell {
         st.rect_of(&canvas, name)
     }
 
+    /// The box of a part of a textual state (see [`TextualScreen::rect`]).
+    pub fn textual_rect(&mut self, name: &str) -> Option<Rect> {
+        let Screen::Textual(tx) = &self.screen else {
+            return None;
+        };
+        let assets = self.assets.as_mut()?;
+        let canvas = Canvas::new(&mut self.scratch, assets, self.camera, self.dpr);
+        tx.rect(&canvas, name)
+    }
+
+    /// Scrolls a textual state's box to `y`, for tools.
+    pub fn textual_scroll(&mut self, y: f32) {
+        let Screen::Textual(tx) = &mut self.screen else {
+            return;
+        };
+        let Some(assets) = self.assets.as_mut() else {
+            return;
+        };
+        let canvas = Canvas::new(&mut self.scratch, assets, self.camera, self.dpr);
+        tx.set_scroll(&canvas, y);
+    }
+
     /// The box of the settings screen's open option chooser's option
     /// `index`.
     pub fn settings_option(&mut self, index: usize) -> Option<Rect> {
@@ -651,9 +805,14 @@ impl Shell {
     /// The state the app is in, for tests and tools: `"menu"`,
     /// `"settings"` or `"game"`.
     pub fn state_name(&self) -> &'static str {
-        match self.screen {
+        match &self.screen {
             Screen::Menu(_) => "menu",
             Screen::Settings(_) => "settings",
+            Screen::Textual(t) => match t.page {
+                Page::Keybindings => "keybindings",
+                Page::Mods => "mods",
+                Page::About => "about",
+            },
             Screen::Game(_) => "game",
             Screen::Empty => "none",
         }
@@ -800,6 +959,73 @@ mod tests {
             unreachable!()
         };
         assert!(g.savegame.as_ref().unwrap().internal_id.is_some());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn keybindings_change_save_and_go_back_to_the_settings() {
+        let dir = temp_saves("keybindings");
+        let assets = Assets::load_default().unwrap();
+        let mut shell = Shell::menu(dir.clone(), assets, [1280.0, 720.0], 1.0, 7).unwrap();
+        run(&mut shell, 300.0);
+        click(&mut shell, "settings");
+        run(&mut shell, 450.0);
+        let r = shell.settings_rect("keybindings").unwrap();
+        press_at(&mut shell, r);
+        run(&mut shell, 450.0);
+        assert_eq!(shell.state_name(), "keybindings");
+        // The back keybinding is built in: its edit button takes no click.
+        let r = shell.textual_rect("edit:back").unwrap();
+        press_at(&mut shell, r);
+        let Screen::Textual(t) = &shell.screen else {
+            unreachable!()
+        };
+        assert!(!t.dialogs.is_open());
+        // Edit, then a key (H) binds it and saves at once.
+        shell.textual_scroll(300.0);
+        let r = shell.textual_rect("edit:exportScreenshot").unwrap();
+        press_at(&mut shell, r);
+        shell.key_down(Key::Enter);
+        let Screen::Textual(t) = &shell.screen else {
+            unreachable!()
+        };
+        assert!(t.dialogs.is_open(), "Enter is ignored");
+        shell.key_down(Key::from_code(72));
+        let want = vec![("exportScreenshot".to_string(), 72.0)];
+        assert_eq!(shell.settings.keybinding_overrides, want);
+        assert_eq!(AppSettings::load(&dir).keybinding_overrides, want);
+        // A mouse button binds too (the right one is 3); Escape cancels.
+        let r = shell.textual_rect("edit:exportScreenshot").unwrap();
+        press_at(&mut shell, r);
+        shell.key_down(Key::Escape);
+        assert_eq!(shell.settings.keybinding_overrides, want);
+        press_at(&mut shell, r);
+        let (x, y) = r.center();
+        shell.mouse_down([x, y], MouseButton::Right);
+        assert_eq!(
+            shell.settings.keybinding_overrides,
+            vec![("exportScreenshot".to_string(), 3.0)]
+        );
+        // Its reset button clears it.
+        let r = shell.textual_rect("resetOne:exportScreenshot").unwrap();
+        press_at(&mut shell, r);
+        assert!(shell.settings.keybinding_overrides.is_empty());
+        assert!(AppSettings::load(&dir).keybinding_overrides.is_empty());
+        // Back goes to the settings, which still go back to the menu.
+        shell.key_down(Key::Escape);
+        run(&mut shell, 450.0);
+        assert_eq!(shell.state_name(), "settings");
+        shell.key_down(Key::Escape);
+        run(&mut shell, 450.0);
+        assert_eq!(shell.state_name(), "menu");
+        // The menu's mods button opens the mods, which go back to it.
+        click(&mut shell, "mods");
+        run(&mut shell, 450.0);
+        assert_eq!(shell.state_name(), "mods");
+        let r = shell.textual_rect("back").unwrap();
+        press_at(&mut shell, r);
+        run(&mut shell, 450.0);
+        assert_eq!(shell.state_name(), "menu");
         let _ = std::fs::remove_dir_all(dir);
     }
 

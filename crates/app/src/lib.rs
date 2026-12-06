@@ -17,3 +17,4 @@ pub mod settings_screen;
 pub mod shape_tooltip;
 pub mod shell;
 pub mod statistics;
+pub mod textual;

@@ -7,11 +7,14 @@
 //! Opens the main menu, clicks its settings button, picks category
 //! `CATEGORY` (0 general .. 3 advanced), then clicks or hovers the named
 //! parts (`value:<i>`, `option:<i>`, `category:<i>`, ...) and prints the
-//! boxes of the cards as JSON.
+//! boxes of the cards as JSON. `click keybindings` (or `mods`, `about`)
+//! opens a textual state, whose parts are `back`, `reset`, `edit:<id>`
+//! and `resetOne:<id>`; `key <keyCode>` presses a key and `scroll <y>`
+//! scrolls its box.
 
 use std::path::PathBuf;
 
-use shapez_app::input::MouseButton;
+use shapez_app::input::{Key, MouseButton};
 use shapez_app::shell::{Screen, Shell};
 use shapez_render::assets::{ATLAS_MIPS, ATLAS_SIZE, Assets};
 use shapez_render::gpu::{Gpu, SpriteRenderer, render_offscreen};
@@ -28,7 +31,8 @@ fn run(shell: &mut Shell, ms: f64) {
 fn rect(shell: &mut Shell, name: &str) -> [f32; 2] {
     let r = match name.split_once(':') {
         Some(("option", i)) => shell.settings_option(i.parse().unwrap()),
-        _ => shell.settings_rect(name),
+        _ if shell.state_name() == "settings" => shell.settings_rect(name),
+        _ => shell.textual_rect(name),
     }
     .unwrap_or_else(|| panic!("no {name}"));
     let (x, y) = r.center();
@@ -63,6 +67,20 @@ fn main() {
     shell.mouse_move([w - 2.0, h - 2.0]);
     let mut i = 6;
     while i + 1 < args.len() {
+        match args[i].as_str() {
+            "key" => {
+                shell.key_down(Key::from_code(args[i + 1].parse().expect("a key code")));
+                run(&mut shell, 600.0);
+                i += 2;
+                continue;
+            }
+            "scroll" => {
+                shell.textual_scroll(args[i + 1].parse().expect("a y"));
+                i += 2;
+                continue;
+            }
+            _ => {}
+        }
         let p = rect(&mut shell, &args[i + 1]);
         match args[i].as_str() {
             "move" => shell.mouse_move(p),

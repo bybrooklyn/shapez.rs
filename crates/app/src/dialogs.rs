@@ -40,6 +40,11 @@ pub enum Purpose {
     SettingOption,
     /// `showRestartRequiredDialog` after the language changed.
     RestartRequired,
+    /// The keybindings page's "change keybinding" dialog, which takes the
+    /// next key or mouse button.
+    EditKeybinding,
+    /// The keybindings page's "reset all" (`reset` resets).
+    ResetKeybindings,
 }
 
 /// `info` or `warning` (`showInfo`, `showWarning`). The type only adds a
@@ -223,6 +228,25 @@ impl Dialogs {
         now: f64,
     ) {
         self.show(purpose, Kind::Warning, title, text, buttons, now);
+    }
+
+    /// `internalShowDialog` of a `Dialog` made in place, with its own
+    /// buttons (an info dialog).
+    pub fn show_custom(
+        &mut self,
+        purpose: Purpose,
+        title: &str,
+        text: &str,
+        buttons: &[&'static str],
+        now: f64,
+    ) {
+        self.show(purpose, Kind::Info, title, text, buttons, now);
+    }
+
+    /// `closeDialog`: closes the top dialog with no answer.
+    pub fn close_top(&mut self) {
+        self.stack.pop();
+        self.pressed = None;
     }
 
     /// `internalButtonHandler`: closes the top dialog with `button`.

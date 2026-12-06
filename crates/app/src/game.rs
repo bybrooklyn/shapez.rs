@@ -355,16 +355,16 @@ impl Game {
             return;
         }
         if self.settings_menu.visible {
-            if !repeat && key == bindings::BACK {
+            if !repeat && key == bindings::back() {
                 self.settings_menu.close();
             }
             return;
         }
         if self.statistics.visible {
             if !repeat
-                && (key == bindings::BACK
-                    || key == bindings::MENU_CLOSE
-                    || key == bindings::MENU_OPEN_STATS)
+                && (key == bindings::back()
+                    || key == bindings::menu_close()
+                    || key == bindings::menu_open_stats())
             {
                 self.statistics.close();
             }
@@ -376,9 +376,9 @@ impl Game {
         }
         if self.hud.shop_open {
             if !repeat
-                && (key == bindings::BACK
-                    || key == bindings::MENU_CLOSE
-                    || key == bindings::MENU_OPEN_SHOP)
+                && (key == bindings::back()
+                    || key == bindings::menu_close()
+                    || key == bindings::menu_open_shop())
             {
                 self.hud.close_shop();
             }
@@ -389,48 +389,48 @@ impl Game {
         }
         let overview = self.map_overview();
         match key {
-            k if k == bindings::MENU_OPEN_SHOP => self.hud.open_shop(),
-            k if k == bindings::MENU_OPEN_STATS => {
+            k if k == bindings::menu_open_shop() => self.hud.open_shop(),
+            k if k == bindings::menu_open_stats() => {
                 self.statistics
                     .show(&self.world, &self.extras, self.realtime);
             }
-            k if k == bindings::BACK => {
+            k if k == bindings::back() => {
                 // The mass selector's handler was added to the top; the
                 // settings menu's comes after the placers'.
                 if !self.mass.back() && !self.placer.abort_placement(&self.world) {
                     self.settings_menu.show(&self.world, self.realtime);
                 }
             }
-            k if k == bindings::CONFIRM_MASS_DELETE => {
+            k if k == bindings::confirm_mass_delete() => {
                 let action = self
                     .mass
                     .confirm_delete(&mut self.world, self.prefs.disable_cut_delete_warnings);
                 self.mass_action(action);
             }
-            k if k == bindings::MASS_SELECT_CUT => {
+            k if k == bindings::mass_select_cut() => {
                 let action = self
                     .mass
                     .confirm_cut(&mut self.world, self.prefs.disable_cut_delete_warnings);
                 self.mass_action(action);
             }
-            k if k == bindings::MASS_SELECT_COPY => {
+            k if k == bindings::mass_select_copy() => {
                 let action = self.mass.start_copy(&self.world);
                 self.mass_action(action);
             }
-            k if k == bindings::MASS_SELECT_CLEAR => self.mass.clear_belts(&mut self.world),
-            k if k == bindings::PIPETTE => {
+            k if k == bindings::mass_select_clear() => self.mass.clear_belts(&mut self.world),
+            k if k == bindings::pipette() => {
                 self.placer
                     .pipette(&mut self.world, &self.camera, self.mouse);
             }
-            k if k == bindings::ROTATE_WHILE_PLACING => {
+            k if k == bindings::rotate_while_placing() => {
                 // Bound twice upstream: rotate, and switch the lock side.
                 self.placer.try_rotate(mods);
                 self.placer.switch_direction_lock_side();
             }
-            k if k == bindings::CYCLE_BUILDING_VARIANTS => {
+            k if k == bindings::cycle_building_variants() => {
                 self.placer.cycle_variants(&self.world, mods);
             }
-            k if k == bindings::CYCLE_BUILDINGS => {
+            k if k == bindings::cycle_buildings() => {
                 let action = self.hud.cycle_buildings(
                     &self.world,
                     self.placer.current(),
@@ -439,9 +439,9 @@ impl Game {
                 );
                 self.apply(action);
             }
-            k if k == bindings::CENTER_MAP => self.controls.center_on_map(),
-            k if k == bindings::MAP_ZOOM_IN => self.controls.zoom_key(&self.camera, true),
-            k if k == bindings::MAP_ZOOM_OUT => self.controls.zoom_key(&self.camera, false),
+            k if k == bindings::center_map() => self.controls.center_on_map(),
+            k if k == bindings::map_zoom_in() => self.controls.zoom_key(&self.camera, true),
+            k if k == bindings::map_zoom_out() => self.controls.zoom_key(&self.camera, false),
             Key::ArrowUp => self.placer.try_set_rotate(Rotation::R0),
             Key::ArrowRight => self.placer.try_set_rotate(Rotation::R90),
             Key::ArrowDown => self.placer.try_set_rotate(Rotation::R180),
@@ -688,11 +688,11 @@ impl Game {
         let overlay = self.blocking_overlay();
         let held = |k| !overlay && self.pressed.contains(&k);
         let keys = MoveKeys {
-            up: held(bindings::MAP_MOVE_UP),
-            down: held(bindings::MAP_MOVE_DOWN),
-            left: held(bindings::MAP_MOVE_LEFT),
-            right: held(bindings::MAP_MOVE_RIGHT),
-            faster: held(bindings::MAP_MOVE_FASTER),
+            up: held(bindings::map_move_up()),
+            down: held(bindings::map_move_down()),
+            left: held(bindings::map_move_left()),
+            right: held(bindings::map_move_right()),
+            faster: held(bindings::map_move_faster()),
         };
         let edge_pan = self.focused && !overlay;
         self.controls
@@ -752,7 +752,7 @@ impl Game {
         }
         // `shapeTooltip`: not while placing or selecting.
         let tooltip = (self.prefs.shape_tooltip_always_on
-            || self.pressed.contains(&bindings::SHOW_SHAPE_TOOLTIP))
+            || self.pressed.contains(&bindings::show_shape_tooltip()))
             && self.placer.current().is_none()
             && !self.mass.is_dragging()
             && self.mass.selected.is_empty();
