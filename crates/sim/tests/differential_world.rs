@@ -2,7 +2,8 @@
 //!
 //! Fixtures come from `tools/oracle/gen_belt_fixture.mjs`,
 //! `tools/oracle/gen_machine_fixture.mjs`, `tools/oracle/gen_hub_fixture.mjs`
-//! and `tools/oracle/gen_blueprint_fixture.mjs`,
+//! `tools/oracle/gen_blueprint_fixture.mjs` and
+//! `tools/oracle/gen_wires_fixture.mjs`,
 //! which run upstream's own game loop
 //! (`GameTime`, `DynamicTickrate`, `GameSystemManager` with every system in
 //! upstream's order), map, entity manager, placement logic, belt paths and
@@ -83,8 +84,137 @@ fn count_rows(map: &CountMap) -> Value {
     Value::Array(map.entries.iter().map(|(k, v)| json!([k, v])).collect())
 }
 
+/// `snapshotWires`: the wires layer, networks named by canonical index (the
+/// listed networks, then any other still linked, in the order a scan of the
+/// entities by uid meets it).
+fn snapshot_wires(world: &World, out: &mut BTreeMap<String, Value>) {
+    let ws = &world.wires;
+    let mut order: Vec<usize> = if ws.needs_recompute {
+        Vec::new()
+    } else {
+        (0..ws.networks.len()).collect()
+    };
+    fn name(order: &mut Vec<usize>, net: Option<usize>) -> Value {
+        match net {
+            None => Value::Null,
+            Some(n) => {
+                let k = order.iter().position(|&m| m == n).unwrap_or_else(|| {
+                    order.push(n);
+                    order.len() - 1
+                });
+                json!(k)
+            }
+        }
+    }
+    for e in world.entities.iter() {
+        if let Some(w) = &e.wire {
+            name(&mut order, w.linked_network);
+        }
+        if let Some(t) = &e.wire_tunnel {
+            for &n in &t.linked_networks {
+                name(&mut order, Some(n));
+            }
+        }
+        if let Some(p) = &e.wired_pins {
+            for slot in &p.slots {
+                name(&mut order, slot.linked_network);
+            }
+        }
+    }
+    out.insert(
+        "wsys".into(),
+        json!([
+            if ws.needs_recompute { 1 } else { 0 },
+            rect_row(ws.stale_area.area),
+            ws.active_network_count()
+        ]),
+    );
+    let slot_rows = |v: &[(EntityId, usize)]| -> Vec<Value> {
+        v.iter().map(|(id, k)| json!([id.0, k])).collect()
+    };
+    let uids = |v: &[EntityId]| -> Vec<u64> { v.iter().map(|e| e.0).collect() };
+    for (k, &n) in order.clone().iter().enumerate() {
+        let net = ws.network(n);
+        out.insert(
+            format!("wn:{k}"),
+            json!([
+                slot_rows(&net.providers),
+                slot_rows(&net.receivers),
+                slot_rows(&net.all_slots),
+                uids(&net.wires),
+                uids(&net.tunnels),
+                opt_item(&net.current_value),
+                if net.value_conflict { 1 } else { 0 }
+            ]),
+        );
+    }
+    let pending = |v: &[shapez_sim::wires::PendingFilterItem]| -> Vec<Value> {
+        v.iter()
+            .map(|p| json!([item_key(&p.item), p.progress]))
+            .collect()
+    };
+    for e in world.entities.iter() {
+        let uid = e.uid.0;
+        if let Some(p) = &e.wired_pins {
+            let row: Vec<Value> = p
+                .slots
+                .iter()
+                .map(|s| name(&mut order, s.linked_network))
+                .collect();
+            out.insert(format!("wl:{uid}"), Value::Array(row));
+        }
+        if let Some(w) = &e.wire {
+            out.insert(
+                format!("wi:{uid}"),
+                json!([
+                    w.wire_type.name(),
+                    w.variant.name(),
+                    name(&mut order, w.linked_network)
+                ]),
+            );
+        }
+        if let Some(t) = &e.wire_tunnel {
+            let row: Vec<Value> = t
+                .linked_networks
+                .iter()
+                .map(|&n| name(&mut order, Some(n)))
+                .collect();
+            out.insert(format!("wt:{uid}"), Value::Array(row));
+        }
+        if let Some(sig) = &e.constant_signal {
+            out.insert(format!("cs:{uid}"), opt_item(sig));
+        }
+        if let Some(t) = e.lever {
+            out.insert(format!("lv:{uid}"), json!(if t { 1 } else { 0 }));
+        }
+        if let Some(g) = e.logic_gate {
+            out.insert(format!("lg:{uid}"), json!(g.name()));
+        }
+        if let Some(r) = &e.belt_reader {
+            out.insert(
+                format!("br:{uid}"),
+                json!([
+                    opt_item(&r.last_item),
+                    r.last_item_times,
+                    r.last_throughput,
+                    r.last_throughput_computation
+                ]),
+            );
+        }
+        if let Some(f) = &e.filter {
+            out.insert(
+                format!("fi:{uid}"),
+                json!([
+                    pending(&f.pending_items_to_leave_through),
+                    pending(&f.pending_items_to_reject)
+                ]),
+            );
+        }
+    }
+}
+
 /// The Rust counterpart of upstream `snapshotWorld`.
-fn snapshot(world: &World, goals: bool) -> BTreeMap<String, Value> {
+fn snapshot(world: &World, goals: bool, wires: bool) -> BTreeMap<String, Value> {
     let mut out = BTreeMap::new();
     if goals {
         let hg = &world.hub_goals;
@@ -170,12 +300,17 @@ fn snapshot(world: &World, goals: bool) -> BTreeMap<String, Value> {
     }
     for e in world.entities.iter() {
         entity_rows(world, e, &path_ids, &mut out);
-        if goals && let Some(pins) = &e.wired_pins {
+        if (goals || wires)
+            && let Some(pins) = &e.wired_pins
+        {
             out.insert(
                 format!("wp:{}", e.uid.0),
-                Value::Array(pins.iter().map(opt_item).collect()),
+                Value::Array(pins.slots.iter().map(|s| opt_item(&s.value)).collect()),
             );
         }
+    }
+    if wires {
+        snapshot_wires(world, &mut out);
     }
     out
 }
@@ -410,7 +545,13 @@ const SYSTEMS_PORTED: &[&str] = &[
     "miner",
     "storage",
     "itemProcessor",
+    "filter",
     "itemEjector",
+    "constantSignal",
+    "lever",
+    "wire",
+    "logicGate",
+    "beltReader",
 ];
 
 fn run_scenario(scenario: &Value, stats: &mut Stats) -> Result<(), String> {
@@ -423,6 +564,7 @@ fn run_scenario(scenario: &Value, stats: &mut Stats) -> Result<(), String> {
         painting: imp["painting"].as_f64().unwrap(),
     };
     let goals = params["goals"].as_bool().unwrap_or(false);
+    let wires = params["wires"].as_bool().unwrap_or(false);
     let mut world = (if goals { World::new_game } else { World::new })(
         params["seed"].as_i64().unwrap(),
         params["tickRate"].as_f64().unwrap(),
@@ -445,7 +587,8 @@ fn run_scenario(scenario: &Value, stats: &mut Stats) -> Result<(), String> {
 
     let mut expected = BTreeMap::new();
     apply_delta(&mut expected, &scenario["init"]);
-    compare(&snapshot(&world, goals), &expected).map_err(|e| format!("initial state: {e}"))?;
+    compare(&snapshot(&world, goals, wires), &expected)
+        .map_err(|e| format!("initial state: {e}"))?;
 
     for (oi, op) in scenario["ops"].as_array().unwrap().iter().enumerate() {
         let x = op["x"].as_i64().unwrap_or(0) as i32;
@@ -470,7 +613,34 @@ fn run_scenario(scenario: &Value, stats: &mut Stats) -> Result<(), String> {
                 );
                 opt_num(uid.map(|u| u.0))
             }
-            "remove" => json!(world.delete_building_at(TileVec::new(x, y))),
+            "remove" => {
+                let layer = match op["layer"].as_str().unwrap_or("regular") {
+                    "regular" => Layer::Regular,
+                    "wires" => Layer::Wires,
+                    other => panic!("unknown layer {other}"),
+                };
+                json!(world.delete_building_at_layer(TileVec::new(x, y), layer))
+            }
+            "signal" => match world.map.layer_content_xy(x, y, Layer::Wires) {
+                Some(id) => match world.entities.get_mut(id).unwrap().constant_signal.as_mut() {
+                    Some(sig) => {
+                        *sig = op["item"].as_str().map(parse_item);
+                        json!(true)
+                    }
+                    None => json!(false),
+                },
+                None => json!(false),
+            },
+            "lever" => match world.map.layer_content_xy(x, y, Layer::Regular) {
+                Some(id) => match world.entities.get_mut(id).unwrap().lever.as_mut() {
+                    Some(t) => {
+                        *t = !*t;
+                        json!(true)
+                    }
+                    None => json!(false),
+                },
+                None => json!(false),
+            },
             "clear" => match world.map.layer_content_xy(x, y, Layer::Regular) {
                 Some(id) => {
                     world.clear_building_contents(id);
@@ -629,7 +799,7 @@ fn run_scenario(scenario: &Value, stats: &mut Stats) -> Result<(), String> {
             return Err(ctx(format!("result {actual_result} != upstream {result}")));
         }
         apply_delta(&mut expected, &op["d"]);
-        let actual = snapshot(&world, goals);
+        let actual = snapshot(&world, goals, wires);
         compare(&actual, &expected).map_err(ctx)?;
         stats.ops += 1;
         stats.rows_compared += expected.len();
@@ -908,4 +1078,30 @@ fn goal_tables_match_upstream() {
         }
     }
     assert!(goals_checked > 1500);
+}
+
+#[test]
+fn wires_match_upstream() {
+    let stats = run_fixture("wires_oracle.json");
+    assert!(
+        stats.ops > 5000,
+        "wires fixture unexpectedly small: {stats:?}"
+    );
+    for (kind, min) in [
+        ("wn", 1500),
+        ("wi", 2000),
+        ("wl", 2000),
+        ("wt", 300),
+        ("wp", 1000),
+        ("cs", 300),
+        ("lv", 100),
+        ("br", 500),
+        ("fi", 100),
+        ("lg", 300),
+    ] {
+        assert!(
+            changes(&stats, kind) >= min,
+            "too little {kind} activity in the wires fixture: {stats:?}"
+        );
+    }
 }

@@ -27,6 +27,7 @@ pub mod shape;
 pub mod time;
 pub mod tutorial;
 pub mod underground;
+pub mod wires;
 pub mod world;
 pub mod worldgen;
 

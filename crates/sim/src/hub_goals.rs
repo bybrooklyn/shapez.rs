@@ -50,7 +50,10 @@ pub fn building_speed(t: ProcessorType) -> f64 {
         ProcessorType::PainterQuad => 1.0 / 2.0,
         ProcessorType::Mixer => 1.0 / 5.0,
         ProcessorType::Stacker => 1.0 / 8.0,
-        ProcessorType::Balancer | ProcessorType::Trash | ProcessorType::Hub => {
+        ProcessorType::Balancer
+        | ProcessorType::Trash
+        | ProcessorType::Hub
+        | ProcessorType::Reader => {
             panic!("{} has no building speed", t.name())
         }
     }
@@ -77,6 +80,7 @@ impl Improvements {
         match t {
             ProcessorType::Trash | ProcessorType::Hub => 1e30,
             ProcessorType::Balancer => BELT_SPEED_ITEMS_PER_SECOND * self.belt * 2.0,
+            ProcessorType::Reader => BELT_SPEED_ITEMS_PER_SECOND * self.belt,
             ProcessorType::Mixer
             | ProcessorType::Painter
             | ProcessorType::PainterDouble

@@ -189,8 +189,8 @@ impl World {
             // A wired pins component is not guaranteed, but if it's there,
             // set its values.
             if let Some(pins) = entity.wired_pins.as_mut() {
-                pins[0] = storage.stored_item;
-                pins[1] = Some(Item::Boolean(storage.is_full()));
+                pins.slots[0].value = storage.stored_item;
+                pins.slots[1].value = Some(Item::Boolean(storage.is_full()));
             }
         }
     }

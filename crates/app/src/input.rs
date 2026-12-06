@@ -111,7 +111,7 @@ pub mod bindings {
 
 /// `KEYMAPPINGS` (`key_action_mapper.js`) and the player's overrides.
 pub mod keymap {
-    use std::sync::RwLock;
+    use std::cell::RefCell;
 
     use super::Key;
 
@@ -225,7 +225,11 @@ pub mod keymap {
         "placementModifiers",
     ];
 
-    static OVERRIDES: RwLock<Vec<(String, u16)>> = RwLock::new(Vec::new());
+    // Per thread: the app reads keys on its main thread only, and tests run
+    // one shell per thread.
+    thread_local! {
+        static OVERRIDES: RefCell<Vec<(String, u16)>> = const { RefCell::new(Vec::new()) };
+    }
 
     pub fn find(id: &str) -> Option<&'static Mapping> {
         KEYMAPPINGS.iter().find(|m| m.id == id)
@@ -233,27 +237,23 @@ pub mod keymap {
 
     /// `keybindingOverrides` as `app_settings.bin` keeps them.
     pub fn set_overrides(overrides: &[(String, f64)]) {
-        *OVERRIDES.write().unwrap() = overrides
+        let list = overrides
             .iter()
             .filter(|(_, code)| *code >= 1.0 && *code < 65536.0)
             .map(|(id, code)| (id.clone(), *code as u16))
             .collect();
+        OVERRIDES.with(|o| *o.borrow_mut() = list);
     }
 
     /// The overriding key code, if any (`getKeybindingOverrides()[id]`).
     pub fn override_of(id: &str) -> Option<u16> {
-        OVERRIDES
-            .read()
-            .unwrap()
-            .iter()
-            .find(|(k, _)| k == id)
-            .map(|(_, c)| *c)
+        OVERRIDES.with(|o| o.borrow().iter().find(|(k, _)| k == id).map(|(_, c)| *c))
     }
 
     /// The key code in use for `id` (`Keybinding.keyCode` once
     /// `KeyActionMapper` applied the overrides).
     pub fn code(id: &str) -> u16 {
-        resolve(&OVERRIDES.read().unwrap(), id)
+        OVERRIDES.with(|o| resolve(&o.borrow(), id))
     }
 
     fn resolve(overrides: &[(String, u16)], id: &str) -> u16 {

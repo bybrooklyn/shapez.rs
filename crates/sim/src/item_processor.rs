@@ -1,8 +1,8 @@
 //! Item processors: upstream `components/item_processor.js` and
 //! `systems/item_processor.js`, for the processor types whose buildings are
 //! ported (balancer, cutter, quad cutter, the three rotators, stacker,
-//! trash, mixer, the painters and the hub). The reader and goal acceptor
-//! handlers arrive with their buildings.
+//! trash, mixer, the painters, the hub and the belt reader). The goal
+//! acceptor belongs to the puzzle mode.
 //!
 //! How a processor works, per upstream: items are taken into numbered input
 //! slots (one item per acceptor slot). Once enough have arrived
@@ -38,6 +38,7 @@ pub enum ProcessorType {
     PainterQuad,
     Trash,
     Hub,
+    Reader,
 }
 
 impl ProcessorType {
@@ -56,6 +57,7 @@ impl ProcessorType {
             ProcessorType::PainterQuad => "painterQuad",
             ProcessorType::Trash => "trash",
             ProcessorType::Hub => "hub",
+            ProcessorType::Reader => "reader",
         }
     }
 }
@@ -171,21 +173,45 @@ impl ItemProcessor {
     /// `ItemProcessorSystem.checkRequirements(entity, item, slotIndex)`.
     ///
     /// The quad painter accepts a color in slot `n` only while wire input
-    /// `n - 1` carries a truthy value. Wires are not ported, so no input is
-    /// ever on, exactly as upstream with no wires connected.
-    pub fn check_requirements(&self, _item: &Item, slot_index: usize) -> bool {
+    /// `n - 1` carries a truthy value (`wire_inputs`, from
+    /// [`crate::wires::WireSystem::truthy_inputs`]).
+    pub fn check_requirements(
+        &self,
+        _item: &Item,
+        slot_index: usize,
+        wire_inputs: [bool; 4],
+    ) -> bool {
         match self.processing_requirement {
-            Some(ProcessingRequirement::PainterQuad) => slot_index == 0,
+            Some(ProcessingRequirement::PainterQuad) => {
+                slot_index == 0 || wire_inputs[slot_index - 1]
+            }
             None => true,
         }
     }
 
     /// `ItemProcessorSystem.canProcess(entity)`.
-    pub fn can_process(&self) -> bool {
+    pub fn can_process(&self, wire_inputs: [bool; 4]) -> bool {
         match self.processing_requirement {
             None => self.input_count >= self.inputs_per_charge,
-            // Needs at least one enabled wire input; with no wires none is.
-            Some(ProcessingRequirement::PainterQuad) => false,
+            Some(ProcessingRequirement::PainterQuad) => {
+                // The shape first; then at least one enabled quadrant, and
+                // every enabled quadrant without a color must be empty.
+                let Some(Item::Shape(shape)) = self.input(0) else {
+                    return false;
+                };
+                if !wire_inputs.contains(&true) {
+                    return false;
+                }
+                for (i, &enabled) in wire_inputs.iter().enumerate() {
+                    if enabled
+                        && self.input(1 + i).is_none()
+                        && shape.layers().iter().any(|layer| layer[i].is_some())
+                    {
+                        return false;
+                    }
+                }
+                true
+            }
         }
     }
 
@@ -299,6 +325,14 @@ impl ItemProcessor {
                 }
             }
             ProcessorType::Trash => {}
+            ProcessorType::Reader => {
+                // Passes the item through; the update tracks it.
+                let item = self.input(0).expect("reader input");
+                out.push(OutItem {
+                    do_not_track: true,
+                    ..OutItem::plain(item)
+                });
+            }
             ProcessorType::Hub => {
                 for i in 0..self.input_count {
                     let Some(item) = self.input(i) else { continue };
@@ -318,6 +352,7 @@ impl World {
     pub(crate) fn item_processor_update(&mut self) {
         let delta_seconds = self.tickrate.delta_seconds;
         let seed = self.map.seed;
+        let now = self.time.now();
         let ids: Vec<EntityId> = self
             .entities
             .iter()
@@ -341,12 +376,21 @@ impl World {
                 }
             }
 
-            if processor.ongoing_charges.len() < MAX_QUEUED_CHARGES && processor.can_process() {
+            let wire_inputs = self.wires.truthy_inputs(entity.wired_pins.as_ref());
+            if processor.ongoing_charges.len() < MAX_QUEUED_CHARGES
+                && processor.can_process(wire_inputs)
+            {
                 // startNewCharge
                 let ejector_slots = entity.item_ejector.as_ref().map_or(0, |e| e.slots.len());
                 let mut delivered = Vec::new();
                 let mut cleared = Vec::new();
                 let items = processor.process(ejector_slots, &mut delivered, &mut cleared);
+                if processor.processor_type == ProcessorType::Reader {
+                    // process_READER: track the item.
+                    let reader = entity.belt_reader.as_mut().expect("reader component");
+                    reader.last_item_times.push(now);
+                    reader.last_item = Some(items[0].item);
+                }
                 if let Some(ejector) = entity.item_ejector.as_mut() {
                     for i in cleared {
                         ejector.slots[i].last_item = None;

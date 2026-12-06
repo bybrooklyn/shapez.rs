@@ -126,9 +126,8 @@ fn compute_accepting_entity_and_slot(
     };
 
     // computePassOverFunctionWithoutBelts: ItemProcessor, UndergroundBelt,
-    // Storage, Filter (in that order; filters are not ported yet). The
-    // components can't change without this binding being recomputed, so
-    // the dispatch happens at call time.
+    // Storage, Filter (in that order). The components can't change without
+    // this binding being recomputed, so the dispatch happens at call time.
     if World::has_pass_over(target) {
         return BoundAcceptor::Building {
             target: target_id,

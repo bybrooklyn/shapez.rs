@@ -19,6 +19,9 @@ use crate::item::ItemType;
 use crate::item_processor::{ItemProcessor, ProcessingRequirement, ProcessorType};
 use crate::levels::Reward;
 use crate::map::{BaseMap, Layer};
+use crate::wires::{
+    BeltReader, Filter, LogicGateType, PinType, Wire, WireTunnel, WireType, WireVariant, WiredPins,
+};
 
 /// `StaticMapEntity.code`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -51,6 +54,22 @@ pub enum Variant {
     Splitter,
     /// Balancer.
     SplitterInverse,
+    /// Wire.
+    Second,
+    /// Logic gate.
+    Not,
+    /// Logic gate.
+    Xor,
+    /// Logic gate.
+    Or,
+    /// Virtual processor.
+    Rotator,
+    /// Virtual processor.
+    Unstacker,
+    /// Virtual processor.
+    Stacker,
+    /// Virtual processor.
+    Painter,
 }
 
 impl Variant {
@@ -68,6 +87,14 @@ impl Variant {
             Variant::MergerInverse => "merger-inverse",
             Variant::Splitter => "splitter",
             Variant::SplitterInverse => "splitter-inverse",
+            Variant::Second => "second",
+            Variant::Not => "not",
+            Variant::Xor => "xor",
+            Variant::Or => "or",
+            Variant::Rotator => "rotator",
+            Variant::Unstacker => "unstacker",
+            Variant::Stacker => "stacker",
+            Variant::Painter => "painter",
         }
     }
 
@@ -85,6 +112,14 @@ impl Variant {
             "merger-inverse" => Variant::MergerInverse,
             "splitter" => Variant::Splitter,
             "splitter-inverse" => Variant::SplitterInverse,
+            "second" => Variant::Second,
+            "not" => Variant::Not,
+            "xor" => Variant::Xor,
+            "or" => Variant::Or,
+            "rotator" => Variant::Rotator,
+            "unstacker" => Variant::Unstacker,
+            "stacker" => Variant::Stacker,
+            "painter" => Variant::Painter,
             _ => return None,
         })
     }
@@ -105,6 +140,18 @@ pub enum MetaBuilding {
     Balancer,
     Trash,
     Hub,
+    Wire,
+    ConstantSignal,
+    LogicGate,
+    Lever,
+    Filter,
+    WireTunnel,
+    Display,
+    VirtualProcessor,
+    Reader,
+    Transistor,
+    Analyzer,
+    Comparator,
 }
 
 /// `gBuildingVariants[code]`.
@@ -147,6 +194,33 @@ const REGISTRY: &[(u32, MetaBuilding, Variant, u8)] = &[
     (24, MetaBuilding::UndergroundBelt, Variant::Tier2, 0),
     (25, MetaBuilding::UndergroundBelt, Variant::Tier2, 1),
     (26, MetaBuilding::Hub, Variant::Default, 0),
+    (27, MetaBuilding::Wire, Variant::Default, 0),
+    (28, MetaBuilding::Wire, Variant::Default, 1),
+    (29, MetaBuilding::Wire, Variant::Default, 2),
+    (30, MetaBuilding::Wire, Variant::Default, 3),
+    (52, MetaBuilding::Wire, Variant::Second, 0),
+    (53, MetaBuilding::Wire, Variant::Second, 1),
+    (54, MetaBuilding::Wire, Variant::Second, 2),
+    (55, MetaBuilding::Wire, Variant::Second, 3),
+    (31, MetaBuilding::ConstantSignal, Variant::Default, 0),
+    (32, MetaBuilding::LogicGate, Variant::Default, 0),
+    (34, MetaBuilding::LogicGate, Variant::Not, 0),
+    (35, MetaBuilding::LogicGate, Variant::Xor, 0),
+    (36, MetaBuilding::LogicGate, Variant::Or, 0),
+    (33, MetaBuilding::Lever, Variant::Default, 0),
+    (37, MetaBuilding::Filter, Variant::Default, 0),
+    (39, MetaBuilding::WireTunnel, Variant::Default, 0),
+    (40, MetaBuilding::Display, Variant::Default, 0),
+    (42, MetaBuilding::VirtualProcessor, Variant::Default, 0),
+    (44, MetaBuilding::VirtualProcessor, Variant::Rotator, 0),
+    (45, MetaBuilding::VirtualProcessor, Variant::Unstacker, 0),
+    (50, MetaBuilding::VirtualProcessor, Variant::Stacker, 0),
+    (51, MetaBuilding::VirtualProcessor, Variant::Painter, 0),
+    (49, MetaBuilding::Reader, Variant::Default, 0),
+    (38, MetaBuilding::Transistor, Variant::Default, 0),
+    (60, MetaBuilding::Transistor, Variant::Mirrored, 0),
+    (43, MetaBuilding::Analyzer, Variant::Default, 0),
+    (46, MetaBuilding::Comparator, Variant::Default, 0),
 ];
 
 /// `getBuildingDataFromCode(code)`, or `None` for a code no building has.
@@ -220,6 +294,18 @@ impl MetaBuilding {
             MetaBuilding::Balancer => "balancer",
             MetaBuilding::Trash => "trash",
             MetaBuilding::Hub => "hub",
+            MetaBuilding::Wire => "wire",
+            MetaBuilding::ConstantSignal => "constant_signal",
+            MetaBuilding::LogicGate => "logic_gate",
+            MetaBuilding::Lever => "lever",
+            MetaBuilding::Filter => "filter",
+            MetaBuilding::WireTunnel => "wire_tunnel",
+            MetaBuilding::Display => "display",
+            MetaBuilding::VirtualProcessor => "virtual_processor",
+            MetaBuilding::Reader => "reader",
+            MetaBuilding::Transistor => "transistor",
+            MetaBuilding::Analyzer => "analyzer",
+            MetaBuilding::Comparator => "comparator",
         }
     }
 
@@ -238,6 +324,18 @@ impl MetaBuilding {
             "balancer" => MetaBuilding::Balancer,
             "trash" => MetaBuilding::Trash,
             "hub" => MetaBuilding::Hub,
+            "wire" => MetaBuilding::Wire,
+            "constant_signal" => MetaBuilding::ConstantSignal,
+            "logic_gate" => MetaBuilding::LogicGate,
+            "lever" => MetaBuilding::Lever,
+            "filter" => MetaBuilding::Filter,
+            "wire_tunnel" => MetaBuilding::WireTunnel,
+            "display" => MetaBuilding::Display,
+            "virtual_processor" => MetaBuilding::VirtualProcessor,
+            "reader" => MetaBuilding::Reader,
+            "transistor" => MetaBuilding::Transistor,
+            "analyzer" => MetaBuilding::Analyzer,
+            "comparator" => MetaBuilding::Comparator,
             _ => return None,
         })
     }
@@ -246,6 +344,7 @@ impl MetaBuilding {
     pub fn dimensions(self, variant: Variant) -> TileVec {
         match (self, variant) {
             (MetaBuilding::Hub, _) => TileVec::new(4, 4),
+            (MetaBuilding::Filter, _) => TileVec::new(2, 1),
             (MetaBuilding::Balancer, Variant::Default) => TileVec::new(2, 1),
             (MetaBuilding::Storage, _) | (MetaBuilding::Painter, Variant::Double) => {
                 TileVec::new(2, 2)
@@ -262,18 +361,39 @@ impl MetaBuilding {
             | (MetaBuilding::Rotator, _)
             | (MetaBuilding::Balancer, _)
             | (MetaBuilding::Trash, _)
-            | (MetaBuilding::UndergroundBelt, _) => TileVec::new(1, 1),
+            | (MetaBuilding::UndergroundBelt, _)
+            | (MetaBuilding::Wire, _)
+            | (MetaBuilding::ConstantSignal, _)
+            | (MetaBuilding::LogicGate, _)
+            | (MetaBuilding::Lever, _)
+            | (MetaBuilding::WireTunnel, _)
+            | (MetaBuilding::Display, _)
+            | (MetaBuilding::VirtualProcessor, _)
+            | (MetaBuilding::Reader, _)
+            | (MetaBuilding::Transistor, _)
+            | (MetaBuilding::Analyzer, _)
+            | (MetaBuilding::Comparator, _) => TileVec::new(1, 1),
         }
     }
 
     /// `getLayer()`.
     pub fn layer(self) -> Layer {
-        Layer::Regular
+        match self {
+            MetaBuilding::Wire
+            | MetaBuilding::WireTunnel
+            | MetaBuilding::ConstantSignal
+            | MetaBuilding::LogicGate
+            | MetaBuilding::VirtualProcessor
+            | MetaBuilding::Transistor
+            | MetaBuilding::Analyzer
+            | MetaBuilding::Comparator => Layer::Wires,
+            _ => Layer::Regular,
+        }
     }
 
     /// `getIsReplaceable(variant, rotationVariant)`.
     pub fn is_replaceable(self, _variant: Variant, _rotation_variant: u8) -> bool {
-        matches!(self, MetaBuilding::Belt)
+        matches!(self, MetaBuilding::Belt | MetaBuilding::Wire)
     }
 
     /// `getIsRemovable(root)`.
@@ -283,7 +403,10 @@ impl MetaBuilding {
 
     /// `getIsRotateable()`.
     pub fn is_rotateable(self) -> bool {
-        !matches!(self, MetaBuilding::Trash | MetaBuilding::Hub)
+        !matches!(
+            self,
+            MetaBuilding::Trash | MetaBuilding::Hub | MetaBuilding::WireTunnel
+        )
     }
 
     /// `getIsUnlocked(root)` in the regular game mode.
@@ -297,6 +420,17 @@ impl MetaBuilding {
             MetaBuilding::Balancer => Reward::Balancer,
             MetaBuilding::UndergroundBelt => Reward::Tunnel,
             MetaBuilding::Storage => Reward::Storage,
+            MetaBuilding::Wire | MetaBuilding::WireTunnel | MetaBuilding::Lever => {
+                Reward::WiresPainterAndLevers
+            }
+            MetaBuilding::ConstantSignal => Reward::ConstantSignal,
+            MetaBuilding::LogicGate | MetaBuilding::Transistor => Reward::LogicGates,
+            MetaBuilding::VirtualProcessor | MetaBuilding::Analyzer | MetaBuilding::Comparator => {
+                Reward::VirtualProcessing
+            }
+            MetaBuilding::Filter => Reward::Filter,
+            MetaBuilding::Reader => Reward::BeltReader,
+            MetaBuilding::Display => Reward::Display,
             MetaBuilding::Belt | MetaBuilding::Miner | MetaBuilding::Hub => return true,
         };
         goals.is_reward_unlocked(reward)
@@ -348,6 +482,15 @@ impl MetaBuilding {
                     v.push(Variant::Quad);
                 }
             }
+            MetaBuilding::Wire => v.push(Variant::Second),
+            MetaBuilding::LogicGate => v.extend([Variant::Or, Variant::Not, Variant::Xor]),
+            MetaBuilding::VirtualProcessor => v.extend([
+                Variant::Rotator,
+                Variant::Stacker,
+                Variant::Painter,
+                Variant::Unstacker,
+            ]),
+            MetaBuilding::Transistor => v.push(Variant::Mirrored),
             _ => {}
         }
         v
@@ -355,17 +498,20 @@ impl MetaBuilding {
 
     /// `getHasDirectionLockAvailable(variant)`: drag-placing draws a line.
     pub fn has_direction_lock(self) -> bool {
-        self == MetaBuilding::Belt
+        matches!(self, MetaBuilding::Belt | MetaBuilding::Wire)
     }
 
     /// `getRotateAutomaticallyWhilePlacing(variant)`.
     pub fn rotates_automatically_while_placing(self) -> bool {
-        self == MetaBuilding::Belt
+        matches!(self, MetaBuilding::Belt | MetaBuilding::Wire)
     }
 
     /// `getStayInPlacementMode()`.
     pub fn stays_in_placement_mode(self) -> bool {
-        matches!(self, MetaBuilding::Belt | MetaBuilding::UndergroundBelt)
+        matches!(
+            self,
+            MetaBuilding::Belt | MetaBuilding::UndergroundBelt | MetaBuilding::Wire
+        )
     }
 
     /// `createEntity({ origin, rotation, originalRotation, rotationVariant, variant })`:
@@ -396,6 +542,14 @@ impl MetaBuilding {
             item_processor: None,
             hub: false,
             wired_pins: None,
+            wire: None,
+            wire_tunnel: None,
+            constant_signal: None,
+            lever: None,
+            logic_gate: None,
+            belt_reader: None,
+            filter: None,
+            display: false,
         };
         self.setup_entity_components(&mut entity);
         self.update_variants(&mut entity, rotation_variant, variant);
@@ -415,6 +569,7 @@ impl MetaBuilding {
         };
         let shape = Some(ItemType::Shape);
         let color = Some(ItemType::Color);
+        let pin = |direction: Direction, kind: PinType| (TileVec::new(0, 0), direction, kind);
         match self {
             MetaBuilding::Belt => {
                 entity.belt = Some(BeltComponent {
@@ -432,7 +587,10 @@ impl MetaBuilding {
                 });
                 entity.storage = Some(Storage::new(STORAGE_SIZE));
                 // WiredPins: two logical ejectors (stored item, full flag).
-                entity.wired_pins = Some(vec![None, None]);
+                entity.wired_pins = Some(WiredPins::new(&[
+                    (TileVec::new(1, 1), Direction::Right, PinType::Ejector),
+                    (TileVec::new(0, 1), Direction::Left, PinType::Ejector),
+                ]));
             }
             MetaBuilding::Miner => {
                 entity.miner = Some(Miner::new(false));
@@ -507,7 +665,11 @@ impl MetaBuilding {
                 entity.hub = true;
                 entity.item_processor = Some(ItemProcessor::new(ProcessorType::Hub, None, 1));
                 // WiredPins: one logical ejector with the current goal.
-                entity.wired_pins = Some(vec![None]);
+                entity.wired_pins = Some(WiredPins::new(&[(
+                    TileVec::new(0, 2),
+                    Direction::Left,
+                    PinType::Ejector,
+                )]));
                 let mut slots = Vec::new();
                 for i in 0..4 {
                     slots.push(input(i, 0, Direction::Top, shape));
@@ -516,6 +678,86 @@ impl MetaBuilding {
                     slots.push(input(3, i, Direction::Right, shape));
                 }
                 entity.item_acceptor = Some(ItemAcceptor { slots });
+            }
+            MetaBuilding::Wire => {
+                entity.wire = Some(Wire {
+                    wire_type: WireType::Forward,
+                    variant: WireVariant::First,
+                    linked_network: None,
+                });
+            }
+            MetaBuilding::WireTunnel => {
+                entity.wire_tunnel = Some(WireTunnel::default());
+            }
+            MetaBuilding::ConstantSignal => {
+                entity.wired_pins = Some(WiredPins::new(&[pin(Direction::Top, PinType::Ejector)]));
+                entity.constant_signal = Some(None);
+            }
+            MetaBuilding::Lever => {
+                entity.wired_pins = Some(WiredPins::new(&[pin(Direction::Top, PinType::Ejector)]));
+                entity.lever = Some(false);
+            }
+            MetaBuilding::Display => {
+                entity.wired_pins =
+                    Some(WiredPins::new(&[pin(Direction::Bottom, PinType::Acceptor)]));
+                entity.display = true;
+            }
+            MetaBuilding::LogicGate | MetaBuilding::VirtualProcessor => {
+                // updateVariants sets the slots and the gate type.
+                entity.wired_pins = Some(WiredPins::default());
+                entity.logic_gate = Some(LogicGateType::And);
+            }
+            MetaBuilding::Transistor => {
+                entity.wired_pins = Some(WiredPins::new(&[
+                    pin(Direction::Top, PinType::Ejector),
+                    pin(Direction::Left, PinType::Acceptor),
+                    pin(Direction::Bottom, PinType::Acceptor),
+                ]));
+                entity.logic_gate = Some(LogicGateType::Transistor);
+            }
+            MetaBuilding::Analyzer => {
+                entity.wired_pins = Some(WiredPins::new(&[
+                    pin(Direction::Left, PinType::Ejector),
+                    pin(Direction::Right, PinType::Ejector),
+                    pin(Direction::Bottom, PinType::Acceptor),
+                ]));
+                entity.logic_gate = Some(LogicGateType::Analyzer);
+            }
+            MetaBuilding::Comparator => {
+                entity.wired_pins = Some(WiredPins::new(&[
+                    pin(Direction::Top, PinType::Ejector),
+                    pin(Direction::Left, PinType::Acceptor),
+                    pin(Direction::Right, PinType::Acceptor),
+                ]));
+                entity.logic_gate = Some(LogicGateType::Compare);
+            }
+            MetaBuilding::Filter => {
+                entity.wired_pins =
+                    Some(WiredPins::new(&[pin(Direction::Left, PinType::Acceptor)]));
+                entity.item_acceptor = Some(ItemAcceptor {
+                    slots: vec![input(0, 0, Direction::Bottom, None)],
+                });
+                entity.item_ejector = Some(ItemEjector::new(&[
+                    top(0),
+                    SlotPos {
+                        pos: TileVec::new(1, 0),
+                        direction: Direction::Right,
+                    },
+                ]));
+                entity.filter = Some(Filter::default());
+            }
+            MetaBuilding::Reader => {
+                entity.wired_pins = Some(WiredPins::new(&[
+                    pin(Direction::Right, PinType::Ejector),
+                    pin(Direction::Left, PinType::Ejector),
+                ]));
+                entity.item_acceptor = Some(ItemAcceptor {
+                    slots: vec![input(0, 0, Direction::Bottom, None)],
+                });
+                entity.item_ejector = Some(ItemEjector::new(&[top(0)]));
+                entity.item_processor = Some(ItemProcessor::new(ProcessorType::Reader, None, 1));
+                // (BeltUnderlays: render only.)
+                entity.belt_reader = Some(BeltReader::default());
             }
         }
     }
@@ -543,7 +785,87 @@ impl MetaBuilding {
             | MetaBuilding::Stacker
             | MetaBuilding::Mixer
             | MetaBuilding::Trash
-            | MetaBuilding::Hub => {}
+            | MetaBuilding::Hub
+            | MetaBuilding::WireTunnel
+            | MetaBuilding::ConstantSignal
+            | MetaBuilding::Lever
+            | MetaBuilding::Display
+            | MetaBuilding::Filter
+            | MetaBuilding::Reader
+            | MetaBuilding::Analyzer
+            | MetaBuilding::Comparator => {}
+            MetaBuilding::Wire => {
+                let wire = entity.wire.as_mut().expect("wire component");
+                wire.wire_type = WireType::BY_ROTATION_VARIANT[rotation_variant as usize];
+                wire.variant = WireVariant::from_building_variant(variant);
+            }
+            MetaBuilding::Transistor => {
+                entity.wired_pins.as_mut().expect("pins").slots[1].direction =
+                    if variant == Variant::Mirrored {
+                        Direction::Right
+                    } else {
+                        Direction::Left
+                    };
+            }
+            MetaBuilding::LogicGate | MetaBuilding::VirtualProcessor => {
+                let pin =
+                    |direction: Direction, kind: PinType| (TileVec::new(0, 0), direction, kind);
+                let (gate, layout) = match (self, variant) {
+                    (MetaBuilding::LogicGate, Variant::Default | Variant::Xor | Variant::Or) => (
+                        match variant {
+                            Variant::Xor => LogicGateType::Xor,
+                            Variant::Or => LogicGateType::Or,
+                            _ => LogicGateType::And,
+                        },
+                        vec![
+                            pin(Direction::Top, PinType::Ejector),
+                            pin(Direction::Left, PinType::Acceptor),
+                            pin(Direction::Right, PinType::Acceptor),
+                        ],
+                    ),
+                    (MetaBuilding::LogicGate, Variant::Not) => (
+                        LogicGateType::Not,
+                        vec![
+                            pin(Direction::Top, PinType::Ejector),
+                            pin(Direction::Bottom, PinType::Acceptor),
+                        ],
+                    ),
+                    (MetaBuilding::VirtualProcessor, Variant::Default | Variant::Unstacker) => (
+                        if variant == Variant::Unstacker {
+                            LogicGateType::Unstacker
+                        } else {
+                            LogicGateType::Cutter
+                        },
+                        vec![
+                            pin(Direction::Left, PinType::Ejector),
+                            pin(Direction::Right, PinType::Ejector),
+                            pin(Direction::Bottom, PinType::Acceptor),
+                        ],
+                    ),
+                    (MetaBuilding::VirtualProcessor, Variant::Rotator) => (
+                        LogicGateType::Rotator,
+                        vec![
+                            pin(Direction::Top, PinType::Ejector),
+                            pin(Direction::Bottom, PinType::Acceptor),
+                        ],
+                    ),
+                    (MetaBuilding::VirtualProcessor, Variant::Stacker | Variant::Painter) => (
+                        if variant == Variant::Painter {
+                            LogicGateType::Painter
+                        } else {
+                            LogicGateType::Stacker
+                        },
+                        vec![
+                            pin(Direction::Top, PinType::Ejector),
+                            pin(Direction::Bottom, PinType::Acceptor),
+                            pin(Direction::Right, PinType::Acceptor),
+                        ],
+                    ),
+                    _ => panic!("unknown logic gate type: {}", variant.name()),
+                };
+                entity.logic_gate = Some(gate);
+                entity.wired_pins.as_mut().expect("pins").set_slots(&layout);
+            }
             MetaBuilding::Balancer => {
                 let side = |inverse: bool| {
                     if inverse {
@@ -671,7 +993,12 @@ impl MetaBuilding {
                     _ => panic!("Unknown painter variant: {}", variant.name()),
                 };
                 // Four logical acceptors for the quad painter, none otherwise.
-                entity.wired_pins = (variant == Variant::Quad).then(|| vec![None; 4]);
+                entity.wired_pins = (variant == Variant::Quad).then(|| {
+                    WiredPins::new(
+                        &[0, 1, 2, 3]
+                            .map(|x| (TileVec::new(x, 0), Direction::Bottom, PinType::Acceptor)),
+                    )
+                });
                 entity.item_acceptor.as_mut().expect("acceptor").slots = acceptors;
                 entity
                     .item_ejector
@@ -725,6 +1052,9 @@ impl MetaBuilding {
             MetaBuilding::UndergroundBelt => crate::underground::underground_optimal_direction(
                 map, entities, tile, rotation, variant,
             ),
+            MetaBuilding::Wire => {
+                crate::wires::wire_optimal_direction(map, entities, tile, variant)
+            }
             _ => {
                 if !self.is_rotateable() {
                     (Rotation::R0, 0)

@@ -123,7 +123,20 @@ pub fn additional_statistics(
             t("ingame.buildingPlacement.infoTexts.storage"),
             format_big_number(STORAGE_SIZE),
         )],
-        MetaBuilding::Trash | MetaBuilding::Hub => Vec::new(),
+        MetaBuilding::Filter => speed(goals.belt_base_speed(), false),
+        MetaBuilding::Trash
+        | MetaBuilding::Hub
+        | MetaBuilding::Wire
+        | MetaBuilding::ConstantSignal
+        | MetaBuilding::LogicGate
+        | MetaBuilding::Lever
+        | MetaBuilding::WireTunnel
+        | MetaBuilding::Display
+        | MetaBuilding::VirtualProcessor
+        | MetaBuilding::Reader
+        | MetaBuilding::Transistor
+        | MetaBuilding::Analyzer
+        | MetaBuilding::Comparator => Vec::new(),
     }
 }
 

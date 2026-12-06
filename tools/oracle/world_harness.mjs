@@ -107,8 +107,18 @@ const BUILDINGS = {
     balancer: (await import(gameUrl("buildings/balancer.js"))).MetaBalancerBuilding,
     trash: (await import(gameUrl("buildings/trash.js"))).MetaTrashBuilding,
     hub: (await import(gameUrl("buildings/hub.js"))).MetaHubBuilding,
-    // Never placed; registered because the wire system looks it up every tick.
     wire: (await import(gameUrl("buildings/wire.js"))).MetaWireBuilding,
+    constant_signal: (await import(gameUrl("buildings/constant_signal.js"))).MetaConstantSignalBuilding,
+    logic_gate: (await import(gameUrl("buildings/logic_gate.js"))).MetaLogicGateBuilding,
+    lever: (await import(gameUrl("buildings/lever.js"))).MetaLeverBuilding,
+    filter: (await import(gameUrl("buildings/filter.js"))).MetaFilterBuilding,
+    wire_tunnel: (await import(gameUrl("buildings/wire_tunnel.js"))).MetaWireTunnelBuilding,
+    display: (await import(gameUrl("buildings/display.js"))).MetaDisplayBuilding,
+    virtual_processor: (await import(gameUrl("buildings/virtual_processor.js"))).MetaVirtualProcessorBuilding,
+    reader: (await import(gameUrl("buildings/reader.js"))).MetaReaderBuilding,
+    transistor: (await import(gameUrl("buildings/transistor.js"))).MetaTransistorBuilding,
+    analyzer: (await import(gameUrl("buildings/analyzer.js"))).MetaAnalyzerBuilding,
+    comparator: (await import(gameUrl("buildings/comparator.js"))).MetaComparatorBuilding,
 };
 
 // Instrumentation only: remember which entity a path's acceptor was bound to.
@@ -194,8 +204,10 @@ export const DEFAULT_IMPROVEMENTS = { belt: 1, miner: 1, processors: 1, painting
  * updated after every frame like GameCore.tick, and the hub placed at (-2,-2)
  * before the game counts as initialized, like GameCore.initNewGame.
  */
-export function createWorld({ seed, tickRate = 60, improvements = DEFAULT_IMPROVEMENTS, goals = false, dump = null }) {
+export function createWorld({ seed, tickRate = 60, improvements = DEFAULT_IMPROVEMENTS, goals = false, wires = false, dump = null }) {
     const root = {};
+    // Snapshot the wires layer too (see snapshotWorld).
+    root.__snapshotWires = wires;
     root.gameInitialized = false;
     root.bulkOperationRunning = false;
     root.immutableOperationRunning = false;
@@ -352,9 +364,9 @@ export function createWorld({ seed, tickRate = 60, improvements = DEFAULT_IMPROV
             root.signals.entityManuallyPlaced.dispatch(entity);
             return entity.uid;
         },
-        /** Emulates deleting the building under the cursor. */
-        remove(x, y) {
-            const entity = root.map.getLayerContentXY(x, y, "regular");
+        /** Emulates deleting the building under the cursor, on `layer`. */
+        remove(x, y, layer = "regular") {
+            const entity = root.map.getLayerContentXY(x, y, layer);
             if (!entity) {
                 return false;
             }
@@ -369,6 +381,24 @@ export function createWorld({ seed, tickRate = 60, improvements = DEFAULT_IMPROV
             for (const component of Object.values(entity.components)) {
                 component.clear();
             }
+            return true;
+        },
+        /** HUDConstantSignalEdit's OK: sets the constant signal's value (null clears it). */
+        signal(x, y, key) {
+            const entity = root.map.getLayerContentXY(x, y, "wires");
+            if (!entity || !entity.components.ConstantSignal) {
+                return false;
+            }
+            entity.components.ConstantSignal.signal = key === null ? null : makeItem(key);
+            return true;
+        },
+        /** HUDLeverToggle: a click on a lever flips it. */
+        lever(x, y) {
+            const entity = root.map.getLayerContentXY(x, y, "regular");
+            if (!entity || !entity.components.Lever) {
+                return false;
+            }
+            entity.components.Lever.toggled = !entity.components.Lever.toggled;
             return true;
         },
         /** Offers an item to the path of the belt at the tile (as an ejector would). */
@@ -494,7 +524,18 @@ const outItemRow = o => [itemKey(o.item), o.requiredSlot ?? null, o.preferredSlo
  *   "st:<uid>"      [storedItem, storedCount]
  *   "ub:<uid>"      [mode, tier, linked: null|[uid|null, distance], pending [[item, time]...]]
  *   "mi:<uid>"      [chainable, lastMiningTime, cachedMinedItem, chained: null|false|uid, buffer]
- *   "wp:<uid>"      wired pin values [item...] (games with the hub only)
+ *   "wp:<uid>"      wired pin values [item...] (games with the hub, or `wires`)
+ * With `wires`, also (networks named by canonical index, see wireNetIndex):
+ *   "wsys"          [needsRecompute, staleArea, networks.length]
+ *   "wn:<k>"        [providers [[uid, slot]...], receivers, allSlots, wires, tunnels, value, conflict]
+ *   "wl:<uid>"      the network of each pin
+ *   "wi:<uid>"      [type, variant, network]
+ *   "wt:<uid>"      a tunnel's networks
+ *   "cs:<uid>"      a constant signal's value
+ *   "lv:<uid>"      a lever's position
+ *   "lg:<uid>"      a logic gate's type
+ *   "br:<uid>"      [lastItem, lastItemTimes, lastThroughput, lastThroughputComputation]
+ *   "fi:<uid>"      [[toLeaveThrough [item, progress]...], [toReject [item, progress]...]]
  *   "ip:<uid>"      [type, requirement, inputsPerCharge, nextOutputSlot, inputCount,
  *                    inputSlots [[slot, item]...], charges [[remaining, outItems]...],
  *                    bonusTime, queuedEjects]
@@ -584,7 +625,7 @@ function snapshotWorld(root) {
                 m.itemChainBuffer.map(itemKey),
             ];
         }
-        if (c.WiredPins && root.productionAnalytics) {
+        if (c.WiredPins && (root.productionAnalytics || root.__snapshotWires)) {
             out["wp:" + uid] = c.WiredPins.slots.map(slot => itemKey(slot.value));
         }
         if (c.ItemProcessor) {
@@ -602,7 +643,70 @@ function snapshotWorld(root) {
             ];
         }
     }
+    if (root.__snapshotWires) {
+        snapshotWires(root, out);
+    }
     return out;
+}
+
+/**
+ * The wires layer. Upstream empties `networks` when a recompute is queued but
+ * leaves the old network objects linked until it runs, so networks are named
+ * by a canonical index: the listed networks in order, then any other network
+ * still linked, in the order a scan of the entities (by uid: wire, tunnel,
+ * pins) meets it.
+ */
+function snapshotWires(root, out) {
+    const wires = root.systemMgr.systems.wire;
+    const index = new Map();
+    const nets = [];
+    const name = net => {
+        if (!net) {
+            return null;
+        }
+        if (!index.has(net)) {
+            index.set(net, nets.length);
+            nets.push(net);
+        }
+        return index.get(net);
+    };
+    wires.networks.forEach(name);
+    for (const [, entity] of root.entityMgr.entities) {
+        const c = entity.components;
+        if (c.Wire) name(c.Wire.linkedNetwork);
+        if (c.WireTunnel) c.WireTunnel.linkedNetworks.forEach(name);
+        if (c.WiredPins) c.WiredPins.slots.forEach(s => name(s.linkedNetwork));
+    }
+    out.wsys = [wires.needsRecompute ? 1 : 0, rectRow(wires.staleArea.staleArea), wires.networks.length];
+    const slotRow = ({ entity, slot }) => [entity.uid, entity.components.WiredPins.slots.indexOf(slot)];
+    nets.forEach((net, k) => {
+        out["wn:" + k] = [
+            net.providers.map(slotRow),
+            net.receivers.map(slotRow),
+            net.allSlots.map(slotRow),
+            net.wires.map(e => e.uid),
+            net.tunnels.map(e => e.uid),
+            itemKey(net.currentValue),
+            net.valueConflict ? 1 : 0,
+        ];
+    });
+    const pendingRow = list => list.map(p => [itemKey(p.item), p.progress]);
+    for (const [uid, entity] of root.entityMgr.entities) {
+        const c = entity.components;
+        if (c.WiredPins) out["wl:" + uid] = c.WiredPins.slots.map(s => name(s.linkedNetwork));
+        if (c.Wire) out["wi:" + uid] = [c.Wire.type, c.Wire.variant, name(c.Wire.linkedNetwork)];
+        if (c.WireTunnel) out["wt:" + uid] = c.WireTunnel.linkedNetworks.map(name);
+        if (c.ConstantSignal) out["cs:" + uid] = itemKey(c.ConstantSignal.signal);
+        if (c.Lever) out["lv:" + uid] = c.Lever.toggled ? 1 : 0;
+        if (c.LogicGate) out["lg:" + uid] = c.LogicGate.type;
+        if (c.BeltReader) {
+            const r = c.BeltReader;
+            out["br:" + uid] = [itemKey(r.lastItem), [...r.lastItemTimes], r.lastThroughput, r.lastThroughputComputation];
+        }
+        if (c.Filter) {
+            out["fi:" + uid] = [pendingRow(c.Filter.pendingItemsToLeaveThrough), pendingRow(c.Filter.pendingItemsToReject)];
+        }
+    }
 }
 
 /** Per-op delta between two snapshots: {set: {key: row}, del: [key]}. */

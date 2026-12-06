@@ -106,9 +106,9 @@ fn refuses_broken_entities() {
     refused(
         |d| {
             let e = entity_with_code(d, 21);
-            d["entities"][e]["components"]["StaticMapEntity"]["code"] = 31.into();
+            d["entities"][e]["components"]["StaticMapEntity"]["code"] = 1000.into();
         },
-        "building code 31",
+        "building code 1000",
     );
     refused(
         |d| d["entities"][0]["components"]["StaticMapEntity"]["code"] = "my_mod:thing".into(),

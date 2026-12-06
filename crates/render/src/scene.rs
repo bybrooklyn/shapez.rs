@@ -175,7 +175,12 @@ pub fn building_sprite(entity: &Entity) -> Option<String> {
 }
 
 /// `getSilhouetteColor(variant, rotationVariant)`.
-pub fn silhouette_color(theme: &Theme, meta: MetaBuilding, rotation_variant: u8) -> u32 {
+pub fn silhouette_color(
+    theme: &Theme,
+    meta: MetaBuilding,
+    variant: Variant,
+    rotation_variant: u8,
+) -> u32 {
     match meta {
         MetaBuilding::Belt => theme.overview_belt,
         MetaBuilding::Balancer => 0x555759,
@@ -195,6 +200,28 @@ pub fn silhouette_color(theme: &Theme, meta: MetaBuilding, rotation_variant: u8)
                 0x71ff9c
             }
         }
+        MetaBuilding::Wire => 0x61ef6f,
+        MetaBuilding::ConstantSignal => 0x2b84fd,
+        MetaBuilding::LogicGate => match variant {
+            Variant::Xor => 0xf4a241,
+            Variant::Or => 0xf4d041,
+            Variant::Not => 0xf44184,
+            _ => 0xf48d41,
+        },
+        MetaBuilding::Lever => 0x1a678b,
+        MetaBuilding::Filter => 0xc45c2e,
+        MetaBuilding::WireTunnel => 0x777a86,
+        MetaBuilding::Display => 0xaaaaaa,
+        MetaBuilding::VirtualProcessor => match variant {
+            Variant::Rotator => 0x7dc6cd,
+            Variant::Unstacker | Variant::Stacker => 0x9fcd7d,
+            Variant::Painter => 0xcd9b7d,
+            _ => 0x7dcda2,
+        },
+        MetaBuilding::Reader => 0x25fff2,
+        MetaBuilding::Transistor => 0xbc3a61,
+        MetaBuilding::Analyzer => 0x3a52bc,
+        MetaBuilding::Comparator => 0x823cab,
     }
 }
 
@@ -1200,7 +1227,8 @@ fn aggregate_overlay(world: &World, ax: i32, ay: i32, settings: &ViewSettings) -
                     if let Some(id) = chunk.layer_content(tx, ty, shapez_sim::Layer::Regular) {
                         let entity = world.entities.get(id).expect("live entity");
                         let data = building_data(entity.static_map.code);
-                        let color = silhouette_color(theme, data.meta, data.rotation_variant);
+                        let color =
+                            silhouette_color(theme, data.meta, data.variant, data.rotation_variant);
                         match overlay_matrix(entity) {
                             Some(matrix) => {
                                 if let Some(bg) = lower {

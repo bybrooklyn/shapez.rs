@@ -481,11 +481,24 @@ pub struct Entity {
     /// `HubComponent` (a marker; the hub system feeds the current goal to
     /// its wire output).
     pub hub: bool,
-    /// `WiredPinsComponent`: the value of each pin slot (the storage, the hub
-    /// and the quad painter have one). Wire networks are not ported, so only
-    /// the values that the storage and hub systems write are tracked; they
-    /// are part of savegames.
-    pub wired_pins: Option<Vec<Option<Item>>>,
+    /// `WiredPinsComponent`: the building's wire pins and what they emit.
+    pub wired_pins: Option<crate::wires::WiredPins>,
+    /// `WireComponent`.
+    pub wire: Option<crate::wires::Wire>,
+    /// `WireTunnelComponent`.
+    pub wire_tunnel: Option<crate::wires::WireTunnel>,
+    /// `ConstantSignalComponent`: the signal (`null` when none is set).
+    pub constant_signal: Option<Option<Item>>,
+    /// `LeverComponent`: whether it is on.
+    pub lever: Option<bool>,
+    /// `LogicGateComponent`.
+    pub logic_gate: Option<crate::wires::LogicGateType>,
+    /// `BeltReaderComponent`.
+    pub belt_reader: Option<crate::wires::BeltReader>,
+    /// `FilterComponent`.
+    pub filter: Option<crate::wires::Filter>,
+    /// `DisplayComponent` (a marker).
+    pub display: bool,
 }
 
 /// `EntityManager`: owns all registered entities.

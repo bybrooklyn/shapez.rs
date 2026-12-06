@@ -22,17 +22,24 @@ pub struct Blueprint {
 }
 
 /// `entity.clone()`: a fresh entity of the same building, origin and
-/// rotation (`copyAdditionalStateTo` keeps nothing else for the regular
-/// layer's buildings).
+/// rotation. `copyAdditionalStateTo` keeps only a constant signal's value
+/// and a lever's position.
 fn fresh_copy(entity: &Entity, origin: TileVec) -> Entity {
     let data = building_data(entity.static_map.code);
-    data.meta.create_entity(
+    let mut copy = data.meta.create_entity(
         origin,
         entity.static_map.rotation,
         entity.static_map.original_rotation,
         data.rotation_variant,
         data.variant,
-    )
+    );
+    if let (Some(dst), Some(src)) = (copy.constant_signal.as_mut(), &entity.constant_signal) {
+        *dst = *src;
+    }
+    if let (Some(dst), Some(src)) = (copy.lever.as_mut(), entity.lever) {
+        *dst = src;
+    }
+    copy
 }
 
 impl Blueprint {

@@ -66,7 +66,8 @@ impl World {
             .get_mut(receiver)
             .expect("pass-over target is not registered");
         if let Some(processor) = entity.item_processor.as_mut() {
-            if !processor.check_requirements(&item, slot_index) {
+            let wire_inputs = self.wires.truthy_inputs(entity.wired_pins.as_ref());
+            if !processor.check_requirements(&item, slot_index, wire_inputs) {
                 return false;
             }
             return processor.try_take_item(item, slot_index);
@@ -81,6 +82,9 @@ impl World {
             }
             return false;
         }
+        if entity.filter.is_some() {
+            return self.filter_try_accept(receiver, item);
+        }
         false
     }
 
@@ -90,6 +94,7 @@ impl World {
         entity.item_processor.is_some()
             || entity.underground_belt.is_some()
             || entity.storage.is_some()
+            || entity.filter.is_some()
     }
 
     /// `ItemEjectorSystem.recomputeArea(area)`.

@@ -34,6 +34,7 @@ use crate::hub_goals::Improvements;
 use crate::item::{Item, ItemData};
 use crate::levels::{Reward, UpgradeId, upgrades};
 use crate::map::Layer;
+use crate::wires::PendingFilterItem;
 use crate::world::World;
 
 /// `round4Digits(n)`: `Math.floor(n * 10000) / 10000`, applied by upstream
@@ -166,9 +167,52 @@ fn opt_item_value(item: &Option<Item>) -> Value {
     item.as_ref().map_or(Value::Null, item_value)
 }
 
+/// The order in which a building's components with saved data were added
+/// upstream (`Entity.serialize()` keeps it).
+fn component_order(entity: &Entity) -> &'static [&'static str] {
+    if entity.belt_reader.is_some() {
+        &[
+            "StaticMapEntity",
+            "WiredPins",
+            "ItemEjector",
+            "ItemProcessor",
+            "BeltReader",
+        ]
+    } else if entity.filter.is_some() {
+        &["StaticMapEntity", "WiredPins", "ItemEjector", "Filter"]
+    } else if entity.constant_signal.is_some() {
+        &["StaticMapEntity", "WiredPins", "ConstantSignal"]
+    } else if entity.lever.is_some() {
+        &["StaticMapEntity", "WiredPins", "Lever"]
+    } else {
+        &[
+            "StaticMapEntity",
+            "Miner",
+            "ItemProcessor",
+            "ItemEjector",
+            "Storage",
+            "UndergroundBelt",
+            "WiredPins",
+        ]
+    }
+}
+
+fn pending_filter_items(items: &[PendingFilterItem]) -> Value {
+    Value::Array(
+        items
+            .iter()
+            .map(|p| {
+                Object::new()
+                    .with("item", item_value(&p.item))
+                    .with("progress", round4(p.progress).into())
+                    .into()
+            })
+            .collect(),
+    )
+}
+
 /// `Entity.serialize()`: the uid and every component whose saved form is
-/// not empty, in the order upstream adds them to each building (which is
-/// this order for every building).
+/// not empty, in the order upstream adds them to the building.
 fn entity_value(entity: &Entity) -> Value {
     let sme = &entity.static_map;
     let mut components = Object::new().with(
@@ -248,17 +292,63 @@ fn entity_value(entity: &Entity) -> Value {
     }
     if let Some(pins) = &entity.wired_pins {
         let slots = pins
+            .slots
             .iter()
-            .map(|value| Object::new().with("value", opt_item_value(value)).into())
+            .map(|slot| {
+                Object::new()
+                    .with("value", opt_item_value(&slot.value))
+                    .into()
+            })
             .collect();
         components.insert(
             "WiredPins",
             Object::new().with("slots", Value::Array(slots)).into(),
         );
     }
+    if let Some(signal) = &entity.constant_signal {
+        components.insert(
+            "ConstantSignal",
+            Object::new().with("signal", opt_item_value(signal)).into(),
+        );
+    }
+    if let Some(toggled) = entity.lever {
+        components.insert(
+            "Lever",
+            Object::new().with("toggled", Value::Bool(toggled)).into(),
+        );
+    }
+    if let Some(reader) = &entity.belt_reader {
+        components.insert(
+            "BeltReader",
+            Object::new()
+                .with("lastItem", opt_item_value(&reader.last_item))
+                .into(),
+        );
+    }
+    if let Some(filter) = &entity.filter {
+        components.insert(
+            "Filter",
+            Object::new()
+                .with(
+                    "pendingItemsToLeaveThrough",
+                    pending_filter_items(&filter.pending_items_to_leave_through),
+                )
+                .with(
+                    "pendingItemsToReject",
+                    pending_filter_items(&filter.pending_items_to_reject),
+                )
+                .into(),
+        );
+    }
+    let mut ordered = Object::new();
+    for id in component_order(entity) {
+        if let Some(v) = components.get(id) {
+            ordered.insert(*id, v.clone());
+        }
+    }
     Object::new()
         .with("uid", entity.uid.0.into())
-        .with("components", components.into())
+        .with("components", ordered.into())
         .into()
 }
 
@@ -615,6 +705,14 @@ fn has_component(entity: &Entity, id: &str) -> bool {
         "Hub" => entity.hub,
         "Storage" => entity.storage.is_some(),
         "WiredPins" => entity.wired_pins.is_some(),
+        "Wire" => entity.wire.is_some(),
+        "ConstantSignal" => entity.constant_signal.is_some(),
+        "LogicGate" => entity.logic_gate.is_some(),
+        "Lever" => entity.lever.is_some(),
+        "WireTunnel" => entity.wire_tunnel.is_some(),
+        "Display" => entity.display,
+        "BeltReader" => entity.belt_reader.is_some(),
+        "Filter" => entity.filter.is_some(),
         _ => false,
     }
 }
@@ -727,16 +825,63 @@ impl Reader {
                 self.only_keys(o, &["slots"])?;
                 let slots = self.field(o, "slots", |r, v| r.array(v))?;
                 let pins = entity.wired_pins.as_mut().expect("checked");
-                let n = slots.len().min(pins.len());
+                let n = slots.len().min(pins.slots.len());
                 self.path.push("slots".into());
                 for (i, value) in slots.iter().enumerate().take(n) {
-                    pins[i] = self.index(i, value, |r, v| {
+                    pins.slots[i].value = self.index(i, value, |r, v| {
                         let s = r.object(v)?;
                         r.only_keys(s, &["value"])?;
                         r.field(s, "value", |r, v| r.nullable_item(v))
                     })?;
                 }
                 self.path.pop();
+                Ok(())
+            }
+            "ConstantSignal" => {
+                self.only_keys(o, &["signal"])?;
+                let signal = self.field(o, "signal", |r, v| r.nullable_item(v))?;
+                entity.constant_signal = Some(signal);
+                Ok(())
+            }
+            "Lever" => {
+                self.only_keys(o, &["toggled"])?;
+                let toggled = self.field(o, "toggled", |r, v| match v {
+                    Value::Bool(b) => Ok(*b),
+                    _ => r.fail("Not a boolean"),
+                })?;
+                entity.lever = Some(toggled);
+                Ok(())
+            }
+            "BeltReader" => {
+                self.only_keys(o, &["lastItem"])?;
+                let last = self.field(o, "lastItem", |r, v| r.nullable_item(v))?;
+                entity.belt_reader.as_mut().expect("checked").last_item = last;
+                Ok(())
+            }
+            "Filter" => {
+                self.only_keys(o, &["pendingItemsToLeaveThrough", "pendingItemsToReject"])?;
+                let mut lists = Vec::new();
+                for key in ["pendingItemsToLeaveThrough", "pendingItemsToReject"] {
+                    lists.push(self.field(o, key, |r, v| {
+                        let items = r.array(v)?;
+                        items
+                            .iter()
+                            .enumerate()
+                            .map(|(i, v)| {
+                                r.index(i, v, |r, v| {
+                                    let p = r.object(v)?;
+                                    r.only_keys(p, &["item", "progress"])?;
+                                    let item = r.field(p, "item", |r, v| r.item(v))?;
+                                    let progress = r.field(p, "progress", |r, v| r.ufloat(v))?;
+                                    Ok(PendingFilterItem { item, progress })
+                                })
+                            })
+                            .collect::<Result<Vec<_>>>()
+                    })?);
+                }
+                let filter = entity.filter.as_mut().expect("checked");
+                filter.pending_items_to_reject = lists.pop().expect("two lists");
+                filter.pending_items_to_leave_through = lists.pop().expect("two lists");
                 Ok(())
             }
             _ => unreachable!("every component with data is listed"),

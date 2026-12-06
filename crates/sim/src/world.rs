@@ -9,14 +9,13 @@
 //! frame time goes into a budget and every whole tick that fits runs
 //! [`World::update_logic`], which updates the systems in upstream's order
 //! (`GameSystemManager.systemUpdateOrder`). The systems ported so far, in
-//! that order: belt, underground belt, miner, storage, item processor, item
-//! ejector. After the ticks of a frame, production statistics may start a
-//! new slice. Upstream's other systems either have nothing to do in a world of
-//! these buildings (filter, item producer, hub (only feeds its wire output),
-//! wires, logic gates, display,
-//! constant producer, goal acceptor, ...) or are render-only (item acceptor
-//! animations, map resources, static map entities, belt underlays,
-//! processor overlays); see PARITY.md.
+//! that order: belt, underground belt, miner, storage, item processor,
+//! filter, item ejector, hub, constant signal, lever, wire, logic gate, belt
+//! reader. After the ticks of a frame, production statistics may start a new
+//! slice. Upstream's other systems either belong to other game modes (item
+//! producer, constant producer, goal acceptor, zone) or are render-only (item
+//! acceptor animations, map resources, static map entities, wired pins, belt
+//! underlays, display, processor overlays); see PARITY.md.
 //!
 //! # Signals
 //!
@@ -25,10 +24,12 @@
 //!
 //! - `entityAdded`: belt system (`onEntityAdded`, then
 //!   `updateSurroundingBeltPlacement`), the item ejector and underground belt
-//!   stale-area checkers, the miner system's chain recompute flag.
+//!   stale-area checkers, the miner system's chain recompute flag, the wire
+//!   system's stale area and recompute flag.
 //! - `entityDestroyed`: the same listeners.
-//! - `entityChanged` (sent by the belt system when it re-orients a belt):
-//!   the stale-area checkers and the miner flag.
+//! - `entityChanged` (sent by the belt and wire systems when they re-orient
+//!   a belt or wire): the stale-area checkers, the miner flag and the wire
+//!   system's recompute flag.
 //! - `entityManuallyPlaced`: tunnel smart placement.
 //!
 //! The stale-area checkers and the miner flag only grow a rectangle or set a
@@ -44,6 +45,7 @@ use crate::hub_goals::{HubGoals, Improvements};
 use crate::levels::UpgradeId;
 use crate::map::BaseMap;
 use crate::time::{DynamicTickrate, GameTime};
+use crate::wires::WireSystem;
 
 /// The simulation world.
 #[derive(Debug, Clone)]
@@ -73,6 +75,8 @@ pub struct World {
     pub hub_goals: HubGoals,
     /// `root.productionAnalytics`.
     pub analytics: ProductionAnalytics,
+    /// The wire system: networks and the wires waiting for a new shape.
+    pub wires: WireSystem,
 }
 
 impl World {
@@ -96,6 +100,7 @@ impl World {
             immutable_operation_running: false,
             hub_goals,
             analytics,
+            wires: WireSystem::default(),
         }
     }
 
@@ -155,10 +160,9 @@ impl World {
                 }
             }
         }
-        // Upstream also consults the puzzle editor's locked buildings and the
-        // prePlacementCheck signal (wired pins vs. wires, puzzle zones); none
-        // of those can veto anything in a world without wires or puzzles.
-        true
+        // (The puzzle editor's locked buildings and zones can't veto anything
+        // outside puzzles.) The prePlacementCheck signal: wired pins.
+        !self.pins_block_placement(entity)
     }
 
     /// `GameLogic.tryPlaceBuilding(...)`: returns the new entity's uid.
@@ -250,6 +254,8 @@ impl World {
                 }
             }
         }
+        // signals.freeEntityAreaBeforeBuild: wires under the new pins go.
+        self.pins_free_area_before_build(entity);
     }
 
     /// `GameLogic.canDeleteBuilding(building)`.
@@ -307,6 +313,16 @@ impl World {
         if let Some(m) = e.miner.as_mut() {
             m.item_chain_buffer.clear();
         }
+        if let Some(f) = e.filter.as_mut() {
+            f.pending_items_to_leave_through.clear();
+            f.pending_items_to_reject.clear();
+        }
+        if let Some(r) = e.belt_reader.as_mut() {
+            r.last_item_times.clear();
+            r.last_item = None;
+            r.last_throughput = 0.0;
+            r.last_throughput_computation = 0.0;
+        }
         if let Some(id) = path {
             self.belts.get_mut(id).clear_all_items();
         }
@@ -314,10 +330,12 @@ impl World {
 
     /// Deletes whatever building occupies the tile on the regular layer.
     pub fn delete_building_at(&mut self, tile: TileVec) -> bool {
-        match self
-            .map
-            .layer_content_xy(tile.x, tile.y, crate::map::Layer::Regular)
-        {
+        self.delete_building_at_layer(tile, crate::map::Layer::Regular)
+    }
+
+    /// Deletes whatever building occupies the tile on `layer`.
+    pub fn delete_building_at_layer(&mut self, tile: TileVec, layer: crate::map::Layer) -> bool {
+        match self.map.layer_content_xy(tile.x, tile.y, layer) {
             Some(id) => self.try_delete_building(id),
             None => false,
         }
@@ -335,27 +353,28 @@ impl World {
             .tile_space_bounds();
         self.belt_update_surrounding_placement(bounds);
         let entity = self.entities.get(uid).expect("just registered").clone();
-        self.notify_entity_watchers(&entity);
+        self.notify_entity_watchers(&entity, true);
     }
 
     /// The `entityDestroyed` signal.
     fn on_entity_destroyed(&mut self, entity: &Entity) {
         self.belt_on_entity_destroyed(entity);
         self.belt_update_surrounding_placement(entity.static_map.tile_space_bounds());
-        self.notify_entity_watchers(entity);
+        self.notify_entity_watchers(entity, true);
     }
 
     /// The `entityChanged` signal.
     pub(crate) fn on_entity_changed(&mut self, id: EntityId) {
         let entity = self.entities.get(id).expect("changed entity").clone();
-        self.notify_entity_watchers(&entity);
+        self.notify_entity_watchers(&entity, false);
     }
 
     /// The listeners that only record that something changed: the stale-area
     /// checkers of the item ejector system (ejector, acceptor or belt; one
     /// tile around) and of the underground belt system (nine tiles around),
-    /// and the miner system's chain flag.
-    fn notify_entity_watchers(&mut self, entity: &Entity) {
+    /// the miner system's chain flag and the wire system's stale area and
+    /// recompute flag. `added_or_destroyed` is false for `entityChanged`.
+    fn notify_entity_watchers(&mut self, entity: &Entity, added_or_destroyed: bool) {
         if !self.game_initialized {
             return;
         }
@@ -368,6 +387,7 @@ impl World {
         );
         self.underground_on_entity_signal(entity);
         self.miner_on_entity_signal(entity);
+        self.wires_on_entity_signal(entity, added_or_destroyed);
     }
 
     /// `GameCore.updateLogic()`: one logic tick, all systems in upstream's
@@ -380,9 +400,17 @@ impl World {
         self.miner_update();
         self.storage_update();
         self.item_processor_update();
+        self.filter_update();
         self.ejector_update();
         // (mapResources only draws.)
         self.hub_update();
+        // (staticMapEntities, wiredPins and beltUnderlays only draw.)
+        self.constant_signal_update();
+        self.lever_update();
+        self.wire_update();
+        self.logic_gate_update();
+        self.belt_reader_update();
+        // (display and itemProcessorOverlays only draw.)
     }
 
     /// `HubSystem.update()`: feeds the current goal to each hub's wire output.
@@ -390,7 +418,12 @@ impl World {
         let goal = crate::Item::Shape(self.hub_goals.current_goal.definition);
         for entity in self.entities.iter_mut() {
             if entity.hub {
-                entity.wired_pins.as_mut().expect("hub has wired pins")[0] = Some(goal);
+                entity
+                    .wired_pins
+                    .as_mut()
+                    .expect("hub has wired pins")
+                    .slots[0]
+                    .value = Some(goal);
             }
         }
     }

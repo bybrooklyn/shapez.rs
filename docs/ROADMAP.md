@@ -261,15 +261,15 @@ continue. What upstream has that this build lacks is listed in `PARITY.md`.
    the tutorial's canvas overlays; the settings that are stored but not applied (docs/PARITY.md). Each gets a
    parity scene as it lands.
 2. **Sound and music** — upstream's sounds (`sound_proxy.js` events).
-3. **Wires** (wire networks) — needed for the quad painter's wire-gated
-   inputs, filters, readers, displays and levers.
+3. **Wires** — the simulation is ported and matches upstream (`wires_oracle`);
+   left: the wires layer in the app (E to switch, its toolbar, drawing,
+   the constant signal dialog, lever clicks, displays).
 4. **Belt hot-path optimization** — measured against the reference port
    (SPEC §12), keeping `differential_world` green.
 
 ### Known open questions / to investigate
 
-- Not yet ported or verified: filters (need wires); wire networks (pins exist and storage sets its pin values, but the quad painter behaves as if no wire is connected)
-  and `prePlacementCheck`; acceptor animations and `lastItem` (render-only);
+- Not yet ported or verified: acceptor animations and `lastItem` (render-only);
   puzzle mode (fixed 300 Hz, `throughputDoesNotMatter`); the HUD pause path;
   the demo-end check (always false in this build, as upstream's standalone
   CE); render-only map parts

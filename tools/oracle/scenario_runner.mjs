@@ -3,12 +3,15 @@
 // full simulation state (see snapshotWorld in world_harness.mjs for the keys).
 //
 // Scenario spec:
-//   { name, params: { seed, tickRate, improvements, goals? }, ops: [...], lowerLayerProbes: [[x, y]...] }
+//   { name, params: { seed, tickRate, improvements, goals?, wires? }, ops: [...], lowerLayerProbes: [[x, y]...] }
 // (goals: true = a new regular game with the hub and the real goal/upgrade
-// machinery and production statistics; see createWorld.)
+// machinery and production statistics; wires: true = snapshot the wires
+// layer too; see createWorld.)
 // Operations:
 //   { op: "place", building, variant?, x, y, rotation }  -> uid | null
-//   { op: "remove", x, y }                               -> bool
+//   { op: "remove", x, y, layer? }                       -> bool (layer: "regular" | "wires")
+//   { op: "signal", x, y, item }                         -> bool (constant signal's value; item null clears)
+//   { op: "lever", x, y }                                -> bool (flips a lever)
 //   { op: "clear", x, y }                                -> bool (mass selector clear, B)
 //   { op: "insert", x, y, item }                         -> bool | null (no belt there)
 //   { op: "tick", n }                                    -> logic ticks run (n)
@@ -42,7 +45,13 @@ export function runScenario(spec, integrityReports) {
                 result = world.place(op.building, op.variant ?? "default", op.x, op.y, op.rotation);
                 break;
             case "remove":
-                result = world.remove(op.x, op.y);
+                result = world.remove(op.x, op.y, op.layer ?? "regular");
+                break;
+            case "signal":
+                result = world.signal(op.x, op.y, op.item);
+                break;
+            case "lever":
+                result = world.lever(op.x, op.y);
                 break;
             case "clear":
                 result = world.clear(op.x, op.y);
