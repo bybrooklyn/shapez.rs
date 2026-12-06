@@ -155,6 +155,17 @@ impl Shape {
         }
     }
 
+    /// `thisLayerOnly` in `HUDShapeViewer.renderForShape`: layer `index`
+    /// alone, with empty layers under it (drawn at that layer's size).
+    pub fn layer_only(&self, index: usize) -> Shape {
+        let mut layers = [EMPTY_LAYER; MAX_LAYERS];
+        layers[index] = self.layers[index];
+        Shape {
+            layers,
+            len: index as u8 + 1,
+        }
+    }
+
     /// Number of layers.
     pub fn num_layers(&self) -> usize {
         self.len as usize

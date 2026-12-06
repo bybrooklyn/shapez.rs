@@ -14,7 +14,9 @@ use shapez_render::draw::{Rect, Rgba};
 use shapez_render::text::Align;
 
 use crate::audio::{self, Sound};
-use crate::hud::{BODY_TEXT, DOM_BOLD, GREEN, MODAL_BG, S, Ui, layout_rich_text, text_line};
+use crate::hud::{
+    BODY_TEXT, DOM_BOLD, GREEN, MODAL_BG, RichFragment, S, Ui, layout_rich_text_kbd, text_line,
+};
 use crate::input::Key;
 use shapez_sim::entity::EntityId;
 use shapez_sim::item::Item;
@@ -62,6 +64,11 @@ pub enum Purpose {
     /// `requestSaveMarker` for waypoint `i`: `ok` renames it, `delete`
     /// deletes it.
     EditMarker(usize),
+    /// `upgradesIntroduction` after level 3: `showUpgrades` opens the shop.
+    UpgradesIntroduction,
+    /// `keybindingsIntroduction` after level 5: `showKeybindings` goes to
+    /// the keybindings page.
+    KeybindingsIntroduction,
 }
 
 /// `info` or `warning` (`showInfo`, `showWarning`). The type only adds a
@@ -765,7 +772,7 @@ impl Dialogs {
         let r = |v: f32| ui.r(v);
         let pad = r(1.2);
         let content_w = r(35.0);
-        let lines = layout_rich_text(canvas, &dialog.content, r(1.3), content_w);
+        let lines = rich_text(canvas, ui, &dialog.content, content_w);
         // `.optionParent`: two columns 0.5rem apart, each option `padding:
         // 1rem` around a line of `PlainText`.
         let rows = dialog.options.len().div_ceil(2);
@@ -775,7 +782,7 @@ impl Dialogs {
         // the label's lines, then the text box (`margin: 1rem 0`, `padding:
         // 1.1rem 1.2rem` around a 2.1rem line). The content scrolls, so the
         // last margin counts.
-        let text_h = lines.len() as f32 * r(1.7);
+        let text_h = line_tops(ui, &lines).1;
         // A form without items has no chooser, one with a `null` label no
         // `<label>` (the marker's).
         let form = dialog.form.as_ref().map(|form| {
@@ -787,8 +794,8 @@ impl Dialogs {
             } else {
                 chooser_top + chooser_h + r(1.0)
             };
-            let label_lines = layout_rich_text(canvas, &form.label, r(1.3), content_w);
-            let input_top = label_top + label_lines.len() as f32 * r(1.7) + r(1.0);
+            let label_lines = rich_text(canvas, ui, &form.label, content_w);
+            let input_top = label_top + line_tops(ui, &label_lines).1 + r(1.0);
             (chooser_top, label_top, label_lines, input_top)
         });
         let content_h = if let Some((_, _, _, input_top)) = &form {
@@ -853,11 +860,12 @@ impl Dialogs {
         let mut input = None;
         let mut links = Vec::new();
         // Links in the text (`fillInLinkIntoTranslation`), then the label's.
-        for (n, line) in lines.iter().enumerate() {
+        let tops = line_tops(ui, &lines).0;
+        for (line, top) in lines.iter().zip(&tops) {
             for frag in line.iter().filter(|f| f.link) {
                 links.push(Rect::new(
                     x0 + frag.x,
-                    content_top + n as f32 * r(1.7),
+                    content_top + top,
                     canvas.measure(S, &frag.text, r(1.3), false),
                     r(1.7),
                 ));
@@ -877,11 +885,12 @@ impl Dialogs {
                 })
                 .collect();
             label_top = content_top + label_rel;
-            for (n, line) in lines.iter().enumerate() {
+            let tops = line_tops(ui, &lines).0;
+            for (line, top) in lines.iter().zip(&tops) {
                 for frag in line.iter().filter(|f| f.link) {
                     links.push(Rect::new(
                         x0 + frag.x,
-                        label_top + n as f32 * r(1.7),
+                        label_top + top,
                         canvas.measure(S, &frag.text, r(1.3), false),
                         r(1.7),
                     ));
@@ -1370,12 +1379,38 @@ impl Dialogs {
     }
 }
 
+/// `.content` text: 1.3rem `PlainText`, with `kbd` and `.keybinding`
+/// boxes of the same text (`padding: 0.15rem 0.3rem 0.2rem`).
+fn rich_text(canvas: &Canvas, ui: &Ui, markup: &str, max_w: f32) -> Vec<Vec<RichFragment>> {
+    layout_rich_text_kbd(canvas, markup, ui.r(1.3), max_w, ui.r(1.3), ui.r(0.3))
+}
+
+/// A line with a key box is the box's 2.05rem and its 1px margins tall
+/// (it sits on the text's baseline); any other line is 1.7rem. The lines'
+/// tops and the total.
+fn line_tops(ui: &Ui, lines: &[Vec<RichFragment>]) -> (Vec<f32>, f32) {
+    let mut top = 0.0;
+    let tops = lines
+        .iter()
+        .map(|line| {
+            let at = top;
+            top += if line.iter().any(|f| f.kbd) {
+                ui.r(2.05) + 2.0
+            } else {
+                ui.r(1.7)
+            };
+            at
+        })
+        .collect();
+    (tops, top)
+}
+
 /// Lines of rich text at 1.3rem on 1.7rem lines; a link is an `<a>`
-/// (`$colorBlueBright`, the user agent's underline).
+/// (`$colorBlueBright`, the user agent's underline), a key a #eee box.
 fn draw_rich_lines(
     canvas: &mut Canvas,
     ui: &Ui,
-    lines: &[Vec<crate::hud::RichFragment>],
+    lines: &[Vec<RichFragment>],
     x0: f32,
     top0: f32,
     text: Rgba,
@@ -1383,9 +1418,30 @@ fn draw_rich_lines(
 ) {
     let r = |v: f32| ui.r(v);
     let link = BLUE.with_alpha(opacity);
-    for (n, line) in lines.iter().enumerate() {
-        let top = top0 + n as f32 * r(1.7);
+    let (tops, _) = line_tops(ui, lines);
+    for (line, line_top) in lines.iter().zip(tops) {
+        let has_kbd = line.iter().any(|f| f.kbd);
+        // The text's line box: below the key box's margin and top padding.
+        let top = top0 + line_top + if has_kbd { 1.0 + r(0.15) } else { 0.0 };
         for frag in line {
+            if frag.kbd {
+                let label = frag.text.to_uppercase();
+                let w = (canvas.measure(S, &label, r(1.3), false) + r(0.6)).max(r(1.2));
+                let b = Rect::new(x0 + frag.x, top0 + line_top + 1.0, w, r(2.05));
+                canvas.rounded_rect(S, b, r(0.3), Rgba::hex(0xeeeeee).with_alpha(opacity));
+                text_line(
+                    canvas,
+                    &label,
+                    b.x + w / 2.0,
+                    top,
+                    r(1.7),
+                    r(1.3),
+                    false,
+                    KBD_TEXT.with_alpha(opacity),
+                    Align::Center,
+                );
+                continue;
+            }
             let color = if frag.link { link } else { text };
             text_line(
                 canvas,

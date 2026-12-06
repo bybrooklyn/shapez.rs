@@ -4,12 +4,14 @@
 
 use std::path::{Path, PathBuf};
 
-use shapez_app::game::Game;
+use shapez_app::dialogs::Purpose;
+use shapez_app::game::{Game, StateRequest};
 use shapez_app::hud::Hud;
 use shapez_app::input::{Key, MouseButton};
 use shapez_render::assets::Assets;
 use shapez_render::canvas::Canvas;
 use shapez_render::draw::{DrawList, Rect};
+use shapez_render::translations::t;
 use shapez_sim::building::{MetaBuilding, Variant};
 use shapez_sim::levels::upgrades;
 use shapez_sim::{Direction, Layer, MapResource, Rotation, TileVec, UpgradeId, World};
@@ -1060,4 +1062,143 @@ fn hud_toggle_fps_info_base_screenshot_and_rebound_keys() {
     game.mouse_up(p, MouseButton::Left);
     game.key_up(Key::ch('J'));
     keymap::set_overrides(&[]);
+}
+
+#[test]
+fn the_info_buttons_open_the_shape_viewer() {
+    let dir = temp_dir("viewer");
+    let mut game = new_game(&dir);
+    frames(&mut game, 2);
+    let goal = game.world.hub_goals.current_goal.definition;
+
+    // The goal's pinned row: its info button shows the goal's layers.
+    let info = Hud::pinned_info_rect_at(VIEW, 0);
+    click(&mut game, center(info), MouseButton::Left);
+    assert_eq!(game.hud.shape_viewer.map(|v| v.shape), Some(goal));
+    // It blocks the map and every key but Escape.
+    press(&mut game, Key::ch('1'));
+    assert_eq!(game.placer.current(), None);
+    // Copy key copies the short key and closes it.
+    let viewer = game.hud.shape_viewer.unwrap();
+    let (_, copy) = with_canvas(&mut game, |canvas, _| viewer.buttons(canvas));
+    click(&mut game, center(copy), MouseButton::Left);
+    assert!(game.hud.shape_viewer.is_none());
+    assert_eq!(game.copied.as_deref(), Some(goal.to_short_key().as_str()));
+
+    // The shop's requirements have one each; Escape closes the viewer and
+    // leaves the shop open, the close button works too.
+    press(&mut game, Key::ch('F'));
+    assert!(game.hud.shop_open);
+    let info = with_canvas(&mut game, |canvas, world| {
+        Hud::shop_info_rect(canvas, world, UpgradeId::Belt, 0)
+    })
+    .expect("a requirement");
+    click(&mut game, center(info), MouseButton::Left);
+    let wanted =
+        shapez_sim::shape::Shape::parse(upgrades()[UpgradeId::Belt.index()][0].required[0].shape)
+            .unwrap();
+    assert_eq!(game.hud.shape_viewer.map(|v| v.shape), Some(wanted));
+    press(&mut game, Key::Escape);
+    assert!(game.hud.shape_viewer.is_none());
+    assert!(game.hud.shop_open);
+    click(&mut game, center(info), MouseButton::Left);
+    let viewer = game.hud.shape_viewer.unwrap();
+    let (close, _) = with_canvas(&mut game, |canvas, _| viewer.buttons(canvas));
+    click(&mut game, center(close), MouseButton::Left);
+    assert!(game.hud.shape_viewer.is_none());
+    press(&mut game, Key::Escape);
+    assert!(!game.hud.shop_open);
+
+    // With the HUD hidden (F2) the pinned shapes take no clicks, but the
+    // shop (a dialog) still shows and works.
+    press(&mut game, Key::F2);
+    let info = Hud::pinned_info_rect_at(VIEW, 0);
+    click(&mut game, center(info), MouseButton::Left);
+    assert!(game.hud.shape_viewer.is_none());
+    press(&mut game, Key::ch('F'));
+    let info = with_canvas(&mut game, |canvas, world| {
+        Hud::shop_info_rect(canvas, world, UpgradeId::Belt, 0)
+    })
+    .unwrap();
+    click(&mut game, center(info), MouseButton::Left);
+    assert!(game.hud.shape_viewer.is_some());
+}
+
+/// `requestClose` of the level-complete screen: with hints on, closing it
+/// at level 3 shows the upgrades introduction (whose button opens the shop)
+/// and at level 5 the keybindings introduction (whose first button goes to
+/// the keybindings page, the second just closes it). With hints off,
+/// neither shows.
+#[test]
+fn levels_three_and_five_introduce_upgrades_and_keybindings() {
+    let dir = temp_dir("intros");
+    let mut game = new_game(&dir);
+    let close_level = |game: &mut Game| {
+        game.world.hub_goals.on_goal_completed(SEED);
+        frames(game, 100);
+        let rect = {
+            let mut list = DrawList::default();
+            let canvas = Canvas::new(&mut list, &mut game.assets, game.camera, game.dpr);
+            game.hud.unlock_button_rect(&canvas).expect("button")
+        };
+        click(game, center(rect), MouseButton::Left);
+        assert!(game.hud.unlock.is_none());
+    };
+    let dialog_button = |game: &mut Game, index: usize| {
+        let mut list = DrawList::default();
+        let canvas = Canvas::new(&mut list, &mut game.assets, game.camera, game.dpr);
+        game.dialogs.button_rect(&canvas, index).expect("a button")
+    };
+
+    // Level 1 -> 2: nothing follows.
+    close_level(&mut game);
+    assert_eq!(game.world.hub_goals.level, 2);
+    assert!(!game.dialogs.is_open());
+
+    // 2 -> 3: the upgrades introduction; its one button is locked for a
+    // second, then opens the shop.
+    close_level(&mut game);
+    assert_eq!(game.world.hub_goals.level, 3);
+    let top = game.dialogs.stack.last().expect("a dialog");
+    assert_eq!(top.purpose, Purpose::UpgradesIntroduction);
+    assert_eq!(top.title, t("dialogs.upgradesIntroduction.title"));
+    assert_eq!(top.buttons.len(), 1);
+    let show = dialog_button(&mut game, 0);
+    click(&mut game, center(show), MouseButton::Left);
+    assert!(game.dialogs.is_open(), "the timeout button is locked");
+    frames(&mut game, 70);
+    click(&mut game, center(show), MouseButton::Left);
+    assert!(!game.dialogs.is_open());
+    assert!(game.hud.shop_open, "show upgrades opens the shop");
+    press(&mut game, Key::Escape);
+    assert!(!game.hud.shop_open);
+
+    // 3 -> 4: nothing.
+    close_level(&mut game);
+    assert!(!game.dialogs.is_open());
+
+    // 4 -> 5: the keybindings introduction; ok closes it, the other button
+    // asks the shell for the keybindings page.
+    close_level(&mut game);
+    assert_eq!(game.world.hub_goals.level, 5);
+    let top = game.dialogs.stack.last().expect("a dialog");
+    assert_eq!(top.purpose, Purpose::KeybindingsIntroduction);
+    let ids: Vec<&str> = top.buttons.iter().map(|b| b.id).collect();
+    assert_eq!(ids, ["showKeybindings", "ok"]);
+    let keys = dialog_button(&mut game, 0);
+    click(&mut game, center(keys), MouseButton::Left);
+    assert!(!game.dialogs.is_open());
+    assert_eq!(game.request, Some(StateRequest::Keybindings));
+
+    // With hints off nothing follows level 5 either.
+    let dir2 = temp_dir("intros-off");
+    let mut quiet = new_game(&dir2);
+    quiet.hud.offer_hints = false;
+    for _ in 0..4 {
+        close_level(&mut quiet);
+        assert!(!quiet.dialogs.is_open());
+    }
+    assert_eq!(quiet.world.hub_goals.level, 5);
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&dir2);
 }

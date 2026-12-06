@@ -71,6 +71,9 @@ enum TextualBack {
     Settings,
     /// The mods from the main menu (`backToStateId: MainMenuState`).
     Menu(SaveStore),
+    /// The keybindings from the game's level 5 dialog (`goToKeybindings`:
+    /// back reloads the game).
+    Game(SaveStore, String),
 }
 
 /// Where the settings screen goes back to, with what the state it left
@@ -374,10 +377,48 @@ impl Shell {
                 self.textual_back = Some(TextualBack::Settings);
                 self.new_textual(page)
             }
+            (Screen::Game(mut game), Change::Open(page)) => {
+                // `saveThenGoToState("KeybindingsState", { backToStateId })`.
+                let saved = game.save();
+                if let Err(e) = &saved {
+                    eprintln!("saving failed: {e}");
+                }
+                let (assets, savegame) = game.into_parts();
+                self.assets = Some(assets);
+                let back = match savegame {
+                    Some(Savegame {
+                        store,
+                        internal_id: Some(id),
+                    }) if saved.is_ok() => Ok(TextualBack::Game(store, id)),
+                    Some(sg) => Ok(TextualBack::Menu(sg.store)),
+                    None => SaveStore::open(self.dir.clone())
+                        .map(TextualBack::Menu)
+                        .map_err(|e| e.to_string()),
+                };
+                match back {
+                    Ok(back) => {
+                        self.textual_back = Some(back);
+                        self.new_textual(page)
+                    }
+                    Err(e) => {
+                        eprintln!("shapez: can't open the savegames: {e}");
+                        self.requests.push(ShellRequest::Exit);
+                        Screen::Empty
+                    }
+                }
+            }
             (Screen::Textual(textual), Change::TextualBack) => {
                 self.settings = textual.settings.clone();
                 match self.textual_back.take() {
                     Some(TextualBack::Menu(store)) => Screen::Menu(Box::new(self.new_menu(store))),
+                    Some(TextualBack::Game(store, id)) => match self.load_game(store, id) {
+                        Ok(screen) => screen,
+                        Err((store, e)) => {
+                            let mut menu = self.new_menu(store);
+                            menu.show_load_failure(&e, self.realtime);
+                            Screen::Menu(Box::new(menu))
+                        }
+                    },
                     Some(TextualBack::Settings) | None => self.new_settings(),
                 }
             }
@@ -753,6 +794,7 @@ impl Shell {
                 match request {
                     StateRequest::Menu => self.leave(Change::Menu),
                     StateRequest::Settings => self.leave(Change::Settings),
+                    StateRequest::Keybindings => self.leave(Change::Open(Page::Keybindings)),
                 }
             }
         }

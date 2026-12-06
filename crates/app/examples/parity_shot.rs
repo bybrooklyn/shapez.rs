@@ -3,7 +3,7 @@
 //! - `parity_shot save SCENE SAVES_DIR` writes a savegame in upstream's
 //!   format (scenes: `fresh`, `factory`, `blueprints`, `wires`), and with `$PARITY_SETTINGS` set
 //!   (`id=value,...`) the app settings beside it.
-//! - `$PARITY_OPEN` (`shop`, `statistics`, `signal`) opens that dialog for
+//! - `$PARITY_OPEN` (`shop`, `statistics`, `signal`, `viewer:KEY`) opens that dialog for
 //!   the shot; `$PARITY_LAYER=wires` shows the wires layer.
 //! - `parity_shot shot SAVES_DIR OUT.png [WIDTH HEIGHT]` opens the newest
 //!   savegame there and renders one frame of it, HUD included, offscreen.
@@ -82,6 +82,11 @@ fn shot(dir: PathBuf, out: PathBuf, w: u32, h: u32) {
     // fully faded in, as run.sh opens it in upstream.
     match std::env::var("PARITY_OPEN").as_deref() {
         Ok("shop") => game.hud.open_shop(),
+        // `viewer:KEY`: the shape viewer for that shape.
+        Ok(v) if v.starts_with("viewer:") => {
+            let shape = shapez_sim::shape::Shape::parse(&v[7..]).expect("a shape key");
+            game.hud.shape_viewer = Some(shapez_app::shape_viewer::ShapeViewer::new(shape));
+        }
         Ok("statistics") => {
             let now = game.realtime;
             game.statistics.show(&game.world, &game.extras, now);
@@ -104,6 +109,16 @@ fn shot(dir: PathBuf, out: PathBuf, w: u32, h: u32) {
                 false,
                 now,
             );
+        }
+        // `intro:N`: the level-complete screen closed at level N (3 or 5:
+        // its introduction dialog).
+        Ok(v) if v.starts_with("intro:") => {
+            game.world.hub_goals.level = v[6..].parse().expect("a level");
+            // Past the level-complete screens the jump would bring up.
+            let now = game.realtime;
+            game.hud.update(&game.world, now);
+            game.hud.unlock = None;
+            game.after_level_closed();
         }
         Ok(other) => panic!("unknown PARITY_OPEN {other}"),
         Err(_) => {}

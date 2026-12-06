@@ -21,6 +21,7 @@ pub mod screenshot;
 pub mod settings_menu;
 pub mod settings_screen;
 pub mod shape_tooltip;
+pub mod shape_viewer;
 pub mod shell;
 pub mod statistics;
 pub mod textual;

@@ -241,6 +241,13 @@ impl DrawList {
         }
     }
 
+    /// A solid rectangle turned by `angle` (radians, clockwise on screen)
+    /// about its center: CSS `transform: rotate()`.
+    pub fn fill_rotated(&mut self, space: Space, rect: Rect, angle: f32, color: Rgba) {
+        let white = self.white.expect("draw list has no white texel");
+        self.sprite_rotated(space, &white, rect, rect.center(), angle, color);
+    }
+
     /// A solid rectangle.
     pub fn fill(&mut self, space: Space, rect: Rect, color: Rgba) {
         let white = self.white.expect("draw list has no white texel");

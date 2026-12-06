@@ -171,6 +171,7 @@ pub const UI_ICONS: &[&str] = &[
     "notification_upgrade",
     "pin",
     "unpin_shape",
+    "info_button",
     "blueprint_marker",
     "current_goal_marker_inverted",
     "blueprint_marker_inverted",

@@ -74,6 +74,8 @@ pub enum StateRequest {
     Settings,
     /// `goBackToMenu()`.
     Menu,
+    /// `goToKeybindings()` (the level 5 dialog's button).
+    Keybindings,
 }
 
 /// Where a game is kept.
@@ -435,6 +437,11 @@ impl Game {
             audio::Sound::UiError
         });
         let text = value.map(|v| v.as_copyable_key()).unwrap_or_default();
+        self.copy_text(text);
+    }
+
+    /// `navigator.clipboard.writeText(text)`.
+    fn copy_text(&mut self, text: String) {
         if self.clipboard.is_none() {
             self.clipboard = arboard::Clipboard::new().ok();
         }
@@ -582,6 +589,8 @@ impl Game {
             Some(HudAction::SetVariant(variant)) => {
                 self.placer.set_variant(variant);
             }
+            Some(HudAction::CopyShapeKey(shape)) => self.copy_text(shape.to_short_key()),
+            Some(HudAction::LevelClosed) => self.after_level_closed(),
             Some(HudAction::OpenSettingsMenu) => {
                 self.settings_menu.show(&self.world, self.realtime);
             }
@@ -645,6 +654,14 @@ impl Game {
         if self.settings_menu.visible {
             if !repeat && key == bindings::back() {
                 self.settings_menu.close();
+            }
+            return;
+        }
+        // `HUDShapeViewer`'s input receiver goes on top: only `back` (it
+        // closes the viewer) does anything.
+        if self.hud.shape_viewer.is_some() {
+            if !repeat && key == bindings::back() {
+                self.hud.shape_viewer = None;
             }
             return;
         }
@@ -861,6 +878,31 @@ impl Game {
         }
     }
 
+    /// `HUDUnlockNotification.requestClose`: with hints on, level 3 shows
+    /// the upgrades and level 5 the keybindings introduction.
+    pub fn after_level_closed(&mut self) {
+        if !self.hud.offer_hints {
+            return;
+        }
+        match self.world.hub_goals.level {
+            3 => self.dialogs.show_info_with(
+                Purpose::UpgradesIntroduction,
+                &t("dialogs.upgradesIntroduction.title"),
+                &t("dialogs.upgradesIntroduction.desc"),
+                &["showUpgrades:good:timeout"],
+                self.realtime,
+            ),
+            5 => self.dialogs.show_info_with(
+                Purpose::KeybindingsIntroduction,
+                &t("dialogs.keybindingsIntroduction.title"),
+                &t("dialogs.keybindingsIntroduction.desc"),
+                &["showKeybindings:misc", "ok:good:timeout"],
+                self.realtime,
+            ),
+            _ => {}
+        }
+    }
+
     /// A dialog was answered: its `ok` (or other button) signal.
     fn on_dialog_answer(&mut self, answer: Answer) {
         match (answer.purpose, answer.button) {
@@ -926,6 +968,10 @@ impl Game {
                     &mut self.assets,
                     self.realtime,
                 ));
+            }
+            (Purpose::UpgradesIntroduction, "showUpgrades") => self.hud.open_shop(),
+            (Purpose::KeybindingsIntroduction, "showKeybindings") => {
+                self.request = Some(StateRequest::Keybindings);
             }
             (Purpose::EditMarker(i), "delete") if i < self.extras.waypoints.len() => {
                 self.extras.waypoints.remove(i);

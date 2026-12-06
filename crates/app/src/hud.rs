@@ -21,6 +21,7 @@ use shapez_sim::{Layer, World};
 use crate::audio::{self, Sound};
 use crate::building_info;
 use crate::input::{Key, bindings};
+use crate::shape_viewer::ShapeViewer;
 
 pub(crate) const S: Space = Space::Screen;
 
@@ -304,6 +305,11 @@ pub enum HudAction {
     EditWaypoint(usize),
     /// A click on the variants panel: `setVariant(variant)`.
     SetVariant(Variant),
+    /// The shape viewer's copy button: `navigator.clipboard.writeText`.
+    CopyShapeKey(Shape),
+    /// The unlock screen's "next level" button: `requestClose`, which
+    /// may follow up with an introduction dialog.
+    LevelClosed,
 }
 
 /// Something the mouse can press.
@@ -317,6 +323,13 @@ enum Target {
     ShopClose,
     ShopBuy(UpgradeId),
     ShopPin(UpgradeId, usize),
+    /// A requirement's `showInfo` button.
+    ShopInfo(UpgradeId, usize),
+    /// A pinned row's `infoButton`.
+    PinnedInfo(usize),
+    /// The shape viewer's close and copy buttons.
+    ViewerClose,
+    ViewerCopy,
     NextLevel,
     /// A row of the waypoint list (index into the save's waypoints).
     Waypoint(usize),
@@ -335,6 +348,8 @@ enum Target {
 #[derive(Debug, Clone)]
 pub struct Hud {
     pub shop_open: bool,
+    /// `HUDShapeViewer`, while it shows.
+    pub shape_viewer: Option<ShapeViewer>,
     pub unlock: Option<UnlockScreen>,
     pub notifications: Vec<Notification>,
     /// `lastSelectedIndex` of the toolbar.
@@ -476,6 +491,20 @@ pub(crate) fn layout_rich_text(
     size: f32,
     max_w: f32,
 ) -> Vec<Vec<RichFragment>> {
+    // A `<kbd>`: `padding: 0 0.3rem`, `min-width: 1.2rem`, 0.9rem text.
+    layout_rich_text_kbd(canvas, markup, size, max_w, size * 0.9, size * 0.3)
+}
+
+/// [`layout_rich_text`] with `<kbd>` boxes of `kbd_size` text padded
+/// `kbd_pad` on each side (at least 1.2rem wide).
+pub(crate) fn layout_rich_text_kbd(
+    canvas: &Canvas,
+    markup: &str,
+    size: f32,
+    max_w: f32,
+    kbd_size: f32,
+    kbd_pad: f32,
+) -> Vec<Vec<RichFragment>> {
     // Words: runs of styled pieces with no whitespace between them, each
     // with the style of the whitespace before it (`None` after a hyphen:
     // no space, but a line may break there). `None` is a `<br>`.
@@ -511,6 +540,14 @@ pub(crate) fn layout_rich_text(
             let end = r.find("</kbd>").unwrap_or(r.len());
             word.push((r[..end].to_string(), bold, link, true));
             rest = r[end..].strip_prefix("</kbd>").unwrap_or(&r[end..]);
+        } else if let Some(r) = rest
+            .strip_prefix("<code class='keybinding'>")
+            .or_else(|| rest.strip_prefix("<code class=\"keybinding\">"))
+        {
+            // `kbd, .keybinding` share one rule: the same box.
+            let end = r.find("</code>").unwrap_or(r.len());
+            word.push((r[..end].to_string(), bold, link, true));
+            rest = r[end..].strip_prefix("</code>").unwrap_or(&r[end..]);
         } else if let Some(r) = rest.strip_prefix("<br>") {
             flush(&mut word, &mut words, space_bold);
             words.push(None);
@@ -542,11 +579,15 @@ pub(crate) fn layout_rich_text(
         }
     }
     flush(&mut word, &mut words, space_bold);
+    // A `<br>` at the very end makes no line of its own.
+    if matches!(words.last(), Some(None)) {
+        words.pop();
+    }
 
-    // A `<kbd>`: `padding: 0 0.3rem`, `min-width: 1.2rem`, 0.9rem text.
     let piece_w = |t: &str, b: bool, k: bool| {
         if k {
-            (canvas.measure(S, &t.to_uppercase(), size * 0.9, false) + size * 0.6).max(size * 1.2)
+            (canvas.measure(S, &t.to_uppercase(), kbd_size, false) + 2.0 * kbd_pad)
+                .max(kbd_pad * 4.0)
         } else {
             canvas.measure(S, t, size, DOM_BOLD && b)
         }
@@ -640,6 +681,7 @@ struct RequirementBox {
     amount: f64,
     rect: Rect,
     pin: Rect,
+    info: Rect,
 }
 
 struct ShopLayout {
@@ -804,6 +846,7 @@ impl Hud {
     pub fn new(world: &World) -> Hud {
         Hud {
             shop_open: false,
+            shape_viewer: None,
             unlock: None,
             notifications: Vec::new(),
             last_selected_index: [0; 2],
@@ -824,7 +867,7 @@ impl Hud {
 
     /// `hasBlockingOverlayOpen()`.
     pub fn blocking_overlay_open(&self) -> bool {
-        self.shop_open || self.unlock.is_some()
+        self.shop_open || self.unlock.is_some() || self.shape_viewer.is_some()
     }
 
     /// `signals.notification.dispatch(text, type)`.
@@ -1146,6 +1189,11 @@ impl Hud {
         Rect::new(row.x - ui.r(0.7), row.y + ui.r(0.3), ui.r(0.8), ui.r(0.8))
     }
 
+    /// `.infoButton`: under the unpin button, on every row.
+    fn pinned_info_rect(ui: &Ui, row: Rect) -> Rect {
+        Rect::new(row.x - ui.r(0.7), row.y + ui.r(1.3), ui.r(0.8), ui.r(0.8))
+    }
+
     // ---- shop ------------------------------------------------------------
 
     fn shop_layout(ui: &Ui, canvas: &Canvas, world: &World) -> ShopLayout {
@@ -1210,6 +1258,14 @@ impl Hud {
                                     rect.y + r(0.2),
                                     r(1.2),
                                     r(1.2),
+                                ),
+                                // `button.showInfo`: 1.1rem, 1.7rem down,
+                                // 0.25rem from the right.
+                                info: Rect::new(
+                                    rect.x + rect.w - r(0.25) - r(1.1),
+                                    rect.y + r(1.7),
+                                    r(1.1),
+                                    r(1.1),
                                 ),
                                 rect,
                             }
@@ -1311,10 +1367,20 @@ impl Hud {
             }
             return Some(Target::Blocker);
         }
-        if self.ui_hidden {
-            return None;
+        // The shape viewer comes after the shop in the DOM, over it; both
+        // are `.ingameDialog`s, which F2 leaves showing.
+        if let Some(viewer) = &self.shape_viewer {
+            let layout = viewer.layout(canvas, &ui);
+            if layout.close.contains(x, y) {
+                return Some(Target::ViewerClose);
+            }
+            if layout.copy.contains(x, y) {
+                return Some(Target::ViewerCopy);
+            }
+            return Some(Target::Blocker);
         }
-        if !map_overview
+        if !self.ui_hidden
+            && !map_overview
             && let Some((_, v)) = self
                 .variant_rects
                 .borrow()
@@ -1334,6 +1400,9 @@ impl Hud {
                     continue;
                 };
                 for (k, req) in reqs.iter().enumerate() {
+                    if req.info.contains(x, y) {
+                        return Some(Target::ShopInfo(row.id, k));
+                    }
                     let is_goal =
                         req.shape_key == world.hub_goals.current_goal.definition.to_short_key();
                     if req.pin.contains(x, y) && !is_goal {
@@ -1345,6 +1414,9 @@ impl Hud {
                 }
             }
             return Some(Target::Blocker);
+        }
+        if self.ui_hidden {
+            return None;
         }
         for (i, (rect, visible)) in self.menu_buttons(&ui, world).iter().enumerate() {
             if *visible && rect.contains(x, y) {
@@ -1360,10 +1432,13 @@ impl Hud {
             }
         }
         for (i, row) in Self::pinned_rows(world, extras).iter().enumerate() {
+            let rect = Self::pinned_row_rect(&ui, i);
+            if row.shape.is_some() && Self::pinned_info_rect(&ui, rect).contains(x, y) {
+                return Some(Target::PinnedInfo(i));
+            }
             if !row.removable {
                 continue;
             }
-            let rect = Self::pinned_row_rect(&ui, i);
             let unpin = Self::unpin_button_rect(&ui, rect);
             if unpin.contains(x, y) {
                 return Some(Target::Unpin(row.key.clone()));
@@ -1483,9 +1558,32 @@ impl Hud {
             }
             Target::NextLevel => {
                 self.unlock = None;
-                None
+                Some(HudAction::LevelClosed)
             }
             Target::Variant(v) => Some(HudAction::SetVariant(v)),
+            Target::ShopInfo(id, k) => {
+                let tier = upgrades()[id.index()].get(world.hub_goals.upgrade_level(id) as usize);
+                let shape = tier
+                    .and_then(|t| t.required.get(k))
+                    .and_then(|req| Shape::parse(req.shape).ok());
+                self.shape_viewer = shape.map(ShapeViewer::new);
+                None
+            }
+            Target::PinnedInfo(i) => {
+                let row = Self::pinned_rows(world, extras).into_iter().nth(i);
+                if let Some(shape) = row.and_then(|r| r.shape) {
+                    self.shape_viewer = Some(ShapeViewer::new(shape));
+                }
+                None
+            }
+            Target::ViewerClose => {
+                self.shape_viewer = None;
+                None
+            }
+            Target::ViewerCopy => self
+                .shape_viewer
+                .take()
+                .map(|v| HudAction::CopyShapeKey(v.shape)),
             Target::PinnedRow | Target::Blocker => None,
         }
     }
@@ -1518,6 +1616,20 @@ impl Hud {
         let ui = Ui::new(canvas.camera.viewport);
         let layout = Self::shop_layout(&ui, canvas, world);
         layout.rows[id.index()].buy
+    }
+
+    /// The info button of requirement `k` of `id` in the shop.
+    pub fn shop_info_rect(canvas: &Canvas, world: &World, id: UpgradeId, k: usize) -> Option<Rect> {
+        let ui = Ui::new(canvas.camera.viewport);
+        let layout = Self::shop_layout(&ui, canvas, world);
+        let row = layout.rows.into_iter().nth(id.index())?;
+        Some(row.requirements?.get(k)?.info)
+    }
+
+    /// The info button of pinned row `index` (the goal is row 0).
+    pub fn pinned_info_rect_at(viewport: [f32; 2], index: usize) -> Rect {
+        let ui = Ui::new(viewport);
+        Self::pinned_info_rect(&ui, Self::pinned_row_rect(&ui, index))
     }
 
     /// Waypoint `index`'s row in the list and its edit button.
@@ -1561,6 +1673,14 @@ impl Hud {
         // settings menu and the level-complete screen.
         if self.ui_hidden {
             self.variant_rects.borrow_mut().clear();
+            let viewer = self.shape_viewer.is_some();
+            let under_viewer = |rect: &Rect| !viewer && hover(rect);
+            if self.shop_open {
+                self.draw_shop(canvas, &ui, world, extras, &under_viewer, now);
+            }
+            if let Some(v) = &self.shape_viewer {
+                v.draw(canvas, &ui, self.dark, &hover);
+            }
             if let Some(screen) = &self.unlock {
                 self.draw_unlock(canvas, &ui, screen, &hover, now);
             }
@@ -1596,7 +1716,7 @@ impl Hud {
             None => Vec::new(),
         };
         *self.variant_rects.borrow_mut() = rects;
-        self.draw_pinned(canvas, &ui, world, extras);
+        self.draw_pinned(canvas, &ui, world, extras, &under);
         self.draw_menu(canvas, &ui, world, &under, now);
         Self::draw_keybindings(
             canvas,
@@ -1612,8 +1732,13 @@ impl Hud {
         if let Some(cost) = placing.blueprint_cost {
             crate::blueprint_placer::draw_cost(canvas, &ui, cost);
         }
+        let viewer = self.shape_viewer.is_some();
+        let under_viewer = |rect: &Rect| !viewer && hover(rect);
         if self.shop_open {
-            self.draw_shop(canvas, &ui, world, extras, &hover, now);
+            self.draw_shop(canvas, &ui, world, extras, &under_viewer, now);
+        }
+        if let Some(v) = &self.shape_viewer {
+            v.draw(canvas, &ui, self.dark, &hover);
         }
         if let Some(screen) = &self.unlock {
             self.draw_unlock(canvas, &ui, screen, &hover, now);
@@ -2231,7 +2356,14 @@ impl Hud {
         }
     }
 
-    fn draw_pinned(&self, canvas: &mut Canvas, ui: &Ui, world: &World, extras: &SaveExtras) {
+    fn draw_pinned(
+        &self,
+        canvas: &mut Canvas,
+        ui: &Ui,
+        world: &World,
+        extras: &SaveExtras,
+        hover: &dyn Fn(&Rect) -> bool,
+    ) {
         for (i, row) in Self::pinned_rows(world, extras).iter().enumerate() {
             let rect = Self::pinned_row_rect(ui, i);
             let (value, formatted) = if row.throughput_only {
@@ -2311,7 +2443,18 @@ impl Hud {
                 let b = Self::unpin_button_rect(ui, rect);
                 let (cx, cy) = b.center();
                 let start = canvas.list.len();
-                canvas.named_centered(S, "ui/unpin_shape", cx, cy, b.w * 0.8, 0.7 * alpha);
+                let opacity = if hover(&b) { 0.8 } else { 0.7 };
+                canvas.named_centered(S, "ui/unpin_shape", cx, cy, b.w * 0.8, opacity * alpha);
+                if self.dark {
+                    canvas.list.invert_from(start);
+                }
+            }
+            if row.shape.is_some() {
+                let b = Self::pinned_info_rect(ui, rect);
+                let (cx, cy) = b.center();
+                let start = canvas.list.len();
+                let opacity = if hover(&b) { 0.8 } else { 0.7 };
+                canvas.named_centered(S, "ui/info_button", cx, cy, b.w * 0.95, opacity * alpha);
                 if self.dark {
                     canvas.list.invert_from(start);
                 }
@@ -2482,6 +2625,14 @@ impl Hud {
                 canvas.named_centered(S, icon, px, py, req.pin.w * size, alpha);
                 if dark {
                     canvas.list.invert_from(pin_start);
+                }
+                // `button.showInfo`: 95%, 0.5 (0.6 hovered), inverted dark.
+                let (ix, iy) = req.info.center();
+                let info_alpha = if hover(&req.info) { 0.6 } else { 0.5 };
+                let info_start = canvas.list.len();
+                canvas.named_centered(S, "ui/info_button", ix, iy, req.info.w * 0.95, info_alpha);
+                if dark {
+                    canvas.list.invert_from(info_start);
                 }
 
                 // Amount with its progress bar.
@@ -2744,6 +2895,9 @@ mod tests {
         assert!(first.contains(&("b", true)));
         assert!(first.iter().any(|&(t, b)| t.starts_with('a') && !b));
         assert_eq!(lines[2][0].text, "c");
+        // A trailing `<br>` adds no line; a second one adds an empty one.
+        assert_eq!(layout_rich_text(&canvas, "a<br>", 14.0, 500.0).len(), 1);
+        assert_eq!(layout_rich_text(&canvas, "a<br><br>", 14.0, 500.0).len(), 2);
         assert_eq!(lines[2][0].x, 0.0);
     }
 
