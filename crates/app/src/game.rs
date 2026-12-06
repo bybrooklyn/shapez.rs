@@ -289,6 +289,18 @@ impl Game {
         }
     }
 
+    /// Brings Shift, Ctrl and Alt in line with what the window says is
+    /// held, as if they were pressed or released now.
+    pub fn sync_modifiers(&mut self, shift: bool, ctrl: bool, alt: bool) {
+        for (key, down) in [(Key::Shift, shift), (Key::Ctrl, ctrl), (Key::Alt, alt)] {
+            match (self.pressed.contains(&key), down) {
+                (false, true) => self.key_down(key),
+                (true, false) => self.key_up(key),
+                _ => {}
+            }
+        }
+    }
+
     /// The window lost focus: nothing stays held.
     pub fn release_all_keys(&mut self) {
         let shift = self.pressed.contains(&Key::Shift);

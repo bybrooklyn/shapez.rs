@@ -70,6 +70,12 @@ struct Running {
     surface_ok: bool,
     last_frame: Instant,
     frames: u64,
+    /// Wheel movement since the last frame, browser sign (negative zooms
+    /// in). Chromium sends at most one wheel event per frame, the deltas
+    /// summed, and upstream zooms one step per event whatever its size; a
+    /// trackpad's stream of small deltas would otherwise zoom a full step
+    /// for each.
+    wheel_delta: f64,
 }
 
 struct App {
@@ -161,6 +167,7 @@ impl App {
             surface_ok: true,
             last_frame: Instant::now(),
             frames: 0,
+            wheel_delta: 0.0,
         })
     }
 }
@@ -240,6 +247,10 @@ impl Running {
         let now = Instant::now();
         let dt = now.duration_since(self.last_frame).as_secs_f64() * 1000.0;
         self.last_frame = now;
+        if self.wheel_delta != 0.0 {
+            self.game.wheel(self.wheel_delta < 0.0);
+            self.wheel_delta = 0.0;
+        }
         self.game.frame(dt);
         let camera = self.game.camera;
         self.game.draw();
@@ -378,14 +389,19 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::MouseWheel { delta, .. } => {
-                let y = match delta {
-                    MouseScrollDelta::LineDelta(_, y) => y as f64,
+                // winit's positive y scrolls up, the browser's negative
+                // deltaY. A line is 100 px, as in Chromium.
+                r.wheel_delta -= match delta {
+                    MouseScrollDelta::LineDelta(_, y) => y as f64 * 100.0,
                     MouseScrollDelta::PixelDelta(p) => p.y,
                 };
-                if y != 0.0 {
-                    // winit's positive y scrolls up: the browser's deltaY < 0.
-                    r.game.wheel(y > 0.0);
-                }
+            }
+            WindowEvent::ModifiersChanged(mods) => {
+                // Catches modifiers pressed or released while another
+                // window had focus.
+                let state = mods.state();
+                r.game
+                    .sync_modifiers(state.shift_key(), state.control_key(), state.alt_key());
             }
             WindowEvent::RedrawRequested => {
                 r.redraw();
