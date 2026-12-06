@@ -21,10 +21,21 @@ is first-class and is where most differential testing happens.
   WASM).
 - **`crates/save`** — savegame files: gzip, the savegame list and a savegame
   folder with atomic writes. Depends on `sim` and `miniz_oxide` only.
-- *(planned)* `crates/render` — wgpu + WESL 2D renderer, consuming read-only
-  views of simulation state.
-- *(planned)* `crates/app` — the binary: window (winit), input, audio, and the
-  loop wiring sim ↔ render ↔ UI.
+- **`crates/render`** — wgpu + WESL 2D renderer, reading the simulation
+  without changing it. A `Canvas` collects sprites (world or screen space)
+  into a `DrawList`; `SpriteRenderer` draws a list in one instanced batch
+  from one atlas. `Scene` draws the world in `GameCore.draw`'s order. Also
+  shapes, text, number formatting and the UI strings.
+- **`crates/app`** — the game around them. Input is library-independent
+  (`input::Key`, `MouseButton`), so `Game` is driven the same way by the
+  window (`main.rs`, winit) and by tests (`tests/play.rs`). Per frame:
+  `Game::frame(dt)` advances the world, the camera (`controls.rs`), the
+  placer (`placer.rs`) and the HUD (`hud.rs`), and autosaves; `Game::draw()`
+  builds the draw list (scene, placement preview, HUD). Events go HUD first
+  (a press on the HUD is consumed, as upstream's `ClickDetector`), then the
+  placer, then the camera, matching upstream's input order. The HUD lays
+  itself out from upstream's SCSS numbers at upstream's rem scale and uses
+  the same layout for drawing and hit testing.
 - *(planned)* `crates/platform` / `crates/web` — platform services (storage,
   file dialogs) and WASM glue.
 

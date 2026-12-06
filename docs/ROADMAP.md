@@ -3,9 +3,11 @@
 Living implementation plan and the **primary resume point** between sessions.
 Update this at the end of every session. Phases follow `SPEC.md` §34.
 
-## Current status — Phase 1b, toward playable
+## Current status — Phase 2, playable
 
-Last updated: 2026-12-05.
+Last updated: 2026-12-06. `cargo run --release -p shapez-app` opens a window
+and plays the story mode: build, deliver, level up, buy upgrades, save and
+continue. What upstream has that this build lacks is listed in `PARITY.md`.
 
 ### Done
 
@@ -190,15 +192,64 @@ Last updated: 2026-12-05.
     `gen_savegame_files.py`) load and play; our files read back through
     `DecompressionStream("gzip")`, the API CE reads with.
 
+### Done — Phase 2 (renderer, HUD, window: playable) (2026-12-06)
+
+- **Renderer** — `crates/render` (`shapez-render`): wgpu 31 + WESL, one
+  instanced sprite batch over a mipmapped atlas; upstream's sprites and icons
+  loaded from the submodule's `res/`; shapes drawn from the same paths as
+  `internalGenerateShapeBuffer`; text in Barlow (upstream's GameFont) with
+  canvas-style fake bold and a fallback font for "→"; the scene in
+  `GameCore.draw`'s order, including the map overview.
+- **App** — `crates/app` (`shapez-app`, binary `shapez`):
+  - `input.rs`: upstream's default key bindings (`KEYMAPPINGS`).
+  - `controls.rs`: `camera.js` — drag with inertia, wheel zoom to the
+    cursor, WASD (shift faster), edge panning, animated zoom and centering
+    at 240 steps per second.
+  - `placer.rs`: `hud/parts/building_placer*.js` — selection, rotation
+    (R, shift+R, arrows), variants (T), pipette (Q), drag placement with
+    Bresenham, auto-orientation while dragging, direction lock (shift),
+    right-click delete and drag delete, the placement preview with its
+    acceptor/ejector arrows, upstream's "deselect after placing unless the
+    building stays selected or shift is held".
+  - `hud.rs`: toolbar (primary and secondary rows, locked cells, Tab
+    cycling), game menu (shop and stats from level 3, the shop's badge and
+    pulse, the save button's bounce), pinned shapes (goal, blueprint shape,
+    pin/unpin from the shop), the shop (tiers, requirements, buy, pins), the
+    level-complete screen (title, reward text and pictures, the button's
+    1.5 s lock) and notifications — laid out from upstream's SCSS at its rem
+    scale, with the same functions for drawing and hit testing.
+  - `game.rs`: the frame loop (sim, camera, placer, HUD), autosave every
+    120 s, saving and opening the newest savegame.
+  - `main.rs`: a winit 0.30 window drawing through a wgpu surface; HiDPI,
+    resize, focus loss (keys released), surface loss; saves on close.
+- **Verification:**
+  - `crates/app/tests/play.rs` plays through keys and mouse only: placing a
+    line of belts by dragging, the toolbar (and a locked cell passing the
+    click through), Escape, right-click delete, auto-orientation into a line,
+    arrows and R, WASD and drag panning, the hub counting deliveries, buying
+    an upgrade in the shop (F), the shop blocking the map, finishing a level
+    (the button locked for 1.5 s, keys ignored), and the save button followed
+    by reopening (entities, upgrades, pinned shapes, camera).
+  - The HUD's rem scale is unit-tested against upstream's formula; Tab
+    cycling and the level-complete screen have unit tests too.
+  - `examples/hud_shot` renders the HUD, shop, level-complete screen and
+    notifications offscreen; `tools/window/drive.sh` plays the real window
+    under Xvfb with xdotool (place, delete, move, shop, zoom, close, reopen)
+    and saves screenshots. Both were looked at; there is no pixel comparison
+    against upstream yet (that needs upstream's npm build).
+
 ### Next
 
-1. **Renderer + app** (`crates/render`, `crates/app`): window, camera, map
-   and building drawing, input, placement, HUD for goals and upgrades — the
-   first playable build.
-2. **Wires** (wire networks) — needed for the quad painter's
-   wire-gated inputs and for filters/readers.
-3. **Belt hot-path optimization** — only after the above, measured against the
-   reference port (SPEC §12), keeping `differential_world` green.
+1. **Visual parity** — run upstream's own build (needs its npm packages) and
+   compare screenshots of the same savegames pixel for pixel; fix what
+   differs. Then the missing HUD parts: statistics, settings, the main menu
+   and savegame list, the variants panel, tutorial hints, mass selection and
+   blueprints, waypoints, the keybinding overlay.
+2. **Sound and music** — upstream's sounds (`sound_proxy.js` events).
+3. **Wires** (wire networks) — needed for the quad painter's wire-gated
+   inputs, filters, readers, displays and levers.
+4. **Belt hot-path optimization** — measured against the reference port
+   (SPEC §12), keeping `differential_world` green.
 
 ### Known open questions / to investigate
 

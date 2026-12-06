@@ -11,10 +11,12 @@ minimal game-specific runtime — while preserving the original game's identity,
 mechanics, progression, appearance, audio, terminology and controls. It is a
 port, **not** a new or "inspired" factory game.
 
-> **Status: early development (Phase 1).** The headless simulation (shapes,
+> **Status: early development (Phase 2), playable.** The simulation (shapes,
 > world generation, belts, tunnels, miners, every processor, balancers, trash,
-> the hub, goals, upgrades and statistics) is verified against the real
-> upstream game loop; saves, rendering and UI are not built yet. See [`docs/ROADMAP.md`](docs/ROADMAP.md)
+> the hub, goals, upgrades and statistics) and savegames are verified against
+> the real upstream game. A window plays the story mode with the in-game HUD
+> (toolbar, goal, shop, level-complete screen); menus, statistics, settings,
+> sound and wires are not built yet. See [`docs/ROADMAP.md`](docs/ROADMAP.md)
 > and [`docs/PARITY.md`](docs/PARITY.md).
 
 ## Goals
@@ -33,6 +35,9 @@ port, **not** a new or "inspired" factory game.
 
 ```
 crates/sim/     headless, deterministic simulation + data model (no GPU/platform deps)
+crates/save/    savegame files and the savegame folder
+crates/render/  wgpu + WESL renderer
+crates/app/     the game: input, camera, placement, HUD, window (binary `shapez`)
 upstream/       pinned shapez-community-edition submodule (the behavioral spec)
 tools/oracle/   Node harness that runs real upstream logic to generate test fixtures
 tests/fixtures/ committed differential-test fixtures (upstream ground truth)
@@ -47,7 +52,10 @@ git clone --recurse-submodules <repo-url>
 # or, in an existing clone:
 git submodule update --init
 
-# Run the test suite (unit + differential parity tests)
+# Play (opens the newest savegame, or starts a new game; --new for a fresh one)
+cargo run --release -p shapez-app
+
+# Run the test suite (unit + differential parity tests + scripted play)
 cargo test
 
 # Regenerate the shape differential fixture from upstream (needs Node + submodule)

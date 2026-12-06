@@ -40,7 +40,13 @@ Verification columns: **Behavioral** = differential/property tested vs upstream;
 | Statistics / production analytics | `game/production_analytics.js` | `sim/analytics.rs` | ✅ | ✅ | ⬜ | every slice of produced/stored/delivered compared per op (hub fixture) |
 | Save load/save (v1010) | `savegame/*`, `core/read_write_proxy.js` | `sim/save/*`, `save/*` | ✅ | ✅ | n/a | dump + msgpack exact vs upstream's serializer (233 saves, 165 loads, `saves_match_upstream`, msgpack interop); strict loader (`save_loader`); gzip files and `savegames.bin` vs CE-style files and the web compression APIs (`shapez-save` tests); older save versions refused like CE |
 | Puzzle DLC | `game/modes/*`, `savegame/puzzle_serializer.js` | — | ⬜ | ⬜ | ⬜ | Phase 5 |
-| Rendering (wgpu/WESL) | `core/*`, `game/hud/*` | — | ⬜ | ⬜ | ⬜ | Phase 2 |
-| UI | `src/js/states/*`, `game/hud/*`, `src/css/*` | — | ⬜ | ⬜ | ⬜ | Phase 2–3 |
+| Rendering (wgpu/WESL) | `core/*`, `game/core.js`, `game/systems/*` draw | `render/*` | 🟡 | n/a | 🟡 | world, buildings, items, overview drawn; looked at, not yet pixel-compared; balancer underlays, acceptor animations, wires not drawn; rounded rects approximated with segments |
+| Camera + input | `game/camera.js`, `core/input_distributor.js`, `key_action_mapper.js` | `app/controls.rs`, `app/input.rs`, `app/main.rs` | 🟡 | 🟡 | n/a | default bindings, drag inertia, wheel to cursor, WASD, edge pan, zoom/center animation; unit tests + `play.rs`; touch and keybinding settings not ported |
+| Building placement UI | `hud/parts/building_placer*.js` | `app/placer.rs` | 🟡 | 🟡 | 🟡 | place, drag, rotate, variants, pipette, direction lock, delete, preview; `play.rs`; mass selection, blueprints and the variants panel not ported |
+| HUD: toolbar, game menu, pinned shapes | `hud/parts/{buildings_toolbar,base_toolbar,game_menu,pinned_shapes}.js` | `app/hud.rs` | 🟡 | 🟡 | 🟡 | layout from upstream SCSS; Tab cycling; wires buildings always locked; stats/settings buttons do nothing; the info buttons and entrance/slide animations missing |
+| HUD: shop, level complete, notifications | `hud/parts/{shop,unlock_notification,notifications}.js` | `app/hud.rs` | 🟡 | 🟡 | 🟡 | buy, pin/unpin, reward text and pictures, 1.5 s button lock, notification timing; dialog background pattern, rounded image corners, `<strong>` highlighting and the level 3/5 dialogs missing |
+| Game loop + autosave | `states/ingame.js`, `game/core.js`, `game/automatic_save.js` | `app/game.rs` | 🟡 | 🟡 | n/a | 120 s autosave, save button, open newest save; saves on window close (upstream saves on leaving the game); pause path not ported |
+| Statistics, settings, main menu, savegame list | `hud/parts/statistics*.js`, `states/{settings,main_menu}.js` | — | ⬜ | ⬜ | ⬜ | the window opens straight into the newest game |
+| UI (states, dialogs) | `src/js/states/*`, `src/css/*` | `app/hud.rs` | 🟡 | ⬜ | ⬜ | in-game HUD only |
 | Audio | `platform/sound.js`, `sound_proxy.js` | — | ⬜ | ⬜ | ⬜ | — |
 | Localization | `translations/`, `languages.ts` | — | ⬜ | ⬜ | ⬜ | preserve resources |

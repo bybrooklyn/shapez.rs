@@ -17,19 +17,32 @@ Edition and retains upstream's license and attribution.
 
 ## Assets
 
-An asset-license inventory (sprites, icons, fonts, music, SFX, translations)
-will be maintained here as assets are imported through the pipeline (SPEC §22,
-§32). Separately licensed fonts/music/art will be itemized with their terms
-before redistribution. **Status: not yet started** — no assets have been
-imported into the Rust build.
+- **Sprites, icons and UI pictures** — upstream's `res/` (GPL-3.0, part of
+  shapez CE). The game loads them at run time from the submodule (or
+  `$SHAPEZ_UPSTREAM`); none are copied into this repository.
+- **Barlow Regular** (`crates/render/assets/fonts/Barlow-Regular.ttf`) —
+  upstream's `GameFont.woff2`, converted to TTF. SIL Open Font License 1.1,
+  © The Barlow Project Authors.
+- **Shapez Arrows** (`crates/render/assets/fonts/ShapezArrows.ttf`) — the
+  four arrow glyphs of DejaVu Sans, subset and renamed as the Bitstream Vera
+  license asks for modified fonts. Bitstream Vera license (© 2003 Bitstream,
+  Inc.; DejaVu changes public domain; Arev glyphs © 2006 Tavmjong Bah); the
+  full license text is kept in the font's name table.
+- Music, sounds and translations: not used yet.
 
 ## Rust dependencies
 
 Runtime dependencies must be GPL-3.0-compatible. A `cargo-deny`/`cargo-about`
 license audit will run in CI (SPEC §30).
 
-Current dependencies:
+Current dependencies (all permissive and GPL-3.0-compatible):
 
-- Runtime: *(none yet)* — `crates/sim` has no runtime dependencies.
-- Dev-only: `serde_json` (MIT/Apache-2.0) — used by the differential test to
+- `crates/sim`: none.
+- `crates/save`: `miniz_oxide` (MIT/Zlib/Apache-2.0).
+- `crates/render`: `wgpu` (MIT/Apache-2.0), `bytemuck` (Zlib/MIT/Apache-2.0),
+  `png` (MIT/Apache-2.0), `tiny-skia` (BSD-3-Clause), `fontdue`
+  (MIT/Apache-2.0/Zlib), `pollster` (Apache-2.0/MIT); build-time `wesl`
+  (MIT/Apache-2.0).
+- `crates/app`: `winit` (Apache-2.0), plus `wgpu` and `pollster` above.
+- Dev-only: `serde_json` (MIT/Apache-2.0) — used by the differential tests to
   read oracle fixtures; not linked into any shipped artifact.
