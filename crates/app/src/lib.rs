@@ -3,6 +3,7 @@
 //! window lives in `main.rs`; everything here can be driven by a test script.
 
 pub mod controls;
+pub mod dialogs;
 pub mod game;
 pub mod hud;
 pub mod input;

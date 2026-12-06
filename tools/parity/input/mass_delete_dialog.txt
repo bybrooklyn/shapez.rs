@@ -1,0 +1,150 @@
+# Over a hundred belts selected, then Delete: the confirm dialog.
+# Escape keeps them; Delete again and Enter deletes them all.
+move 60 60
+key 1
+move 60 60
+down left
+move 100 60
+move 140 60
+move 180 60
+move 220 60
+move 260 60
+move 300 60
+move 340 60
+move 380 60
+move 420 60
+move 460 60
+move 500 60
+move 540 60
+move 580 60
+move 620 60
+move 660 60
+move 700 60
+move 740 60
+move 780 60
+move 820 60
+move 860 60
+move 900 60
+move 940 60
+move 980 60
+move 1020 60
+move 1060 60
+move 1100 60
+move 1140 60
+move 1180 60
+move 1220 60
+up left
+move 60 100
+down left
+move 100 100
+move 140 100
+move 180 100
+move 220 100
+move 260 100
+move 300 100
+move 340 100
+move 380 100
+move 420 100
+move 460 100
+move 500 100
+move 540 100
+move 580 100
+move 620 100
+move 660 100
+move 700 100
+move 740 100
+move 780 100
+move 820 100
+move 860 100
+move 900 100
+move 940 100
+move 980 100
+move 1020 100
+move 1060 100
+move 1100 100
+move 1140 100
+move 1180 100
+move 1220 100
+up left
+move 60 140
+down left
+move 100 140
+move 140 140
+move 180 140
+move 220 140
+move 260 140
+move 300 140
+move 340 140
+move 380 140
+move 420 140
+move 460 140
+move 500 140
+move 540 140
+move 580 140
+move 620 140
+move 660 140
+move 700 140
+move 740 140
+move 780 140
+move 820 140
+move 860 140
+move 900 140
+move 940 140
+move 980 140
+move 1020 140
+move 1060 140
+move 1100 140
+move 1140 140
+move 1180 140
+move 1220 140
+up left
+move 60 180
+down left
+move 100 180
+move 140 180
+move 180 180
+move 220 180
+move 260 180
+move 300 180
+move 340 180
+move 380 180
+move 420 180
+move 460 180
+move 500 180
+move 540 180
+move 580 180
+move 620 180
+move 660 180
+move 700 180
+move 740 180
+move 780 180
+move 820 180
+move 860 180
+move 900 180
+move 940 180
+move 980 180
+move 1020 180
+move 1060 180
+move 1100 180
+move 1140 180
+move 1180 180
+move 1220 180
+up left
+key Escape
+move 40 40
+keydown Control
+down left
+move 600 120
+move 1240 200
+up left
+keyup Control
+move 700 500
+key Delete
+wait 400
+shot confirm.png
+key Escape
+key Delete
+wait 400
+move 780 415
+shot hover.png
+key Enter

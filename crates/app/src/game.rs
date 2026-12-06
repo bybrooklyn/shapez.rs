@@ -8,6 +8,8 @@ use shapez_render::assets::Assets;
 use shapez_render::camera::Camera;
 use shapez_render::canvas::Canvas;
 use shapez_render::draw::DrawList;
+use shapez_render::format::format_big_number_full;
+use shapez_render::strings::dialogs as T;
 use shapez_render::scene::Scene;
 use shapez_save::SaveStore;
 use shapez_sim::building::MetaBuilding;
@@ -16,6 +18,7 @@ use shapez_sim::save::SaveExtras;
 use shapez_sim::{Improvements, Rotation, World};
 
 use crate::controls::{CameraControls, MoveKeys};
+use crate::dialogs::{Answer, Dialogs, Purpose};
 use crate::hud::{self, Hud, HudAction, Placing};
 use crate::input::{Key, MouseButton, bindings};
 use crate::mass_select::{MassAction, MassSelector};
@@ -43,6 +46,8 @@ pub struct Game {
     pub placer: Placer,
     pub mass: MassSelector,
     pub hud: Hud,
+    /// `HUDModalDialogs`.
+    pub dialogs: Dialogs,
     pub scene: Scene,
     pub assets: Assets,
     pub list: DrawList,
@@ -87,6 +92,7 @@ impl Game {
             controls: CameraControls::default(),
             placer: Placer::new(),
             mass: MassSelector::default(),
+            dialogs: Dialogs::default(),
             hud,
             scene: Scene::new(),
             assets,
@@ -220,6 +226,13 @@ impl Game {
     pub fn key_down(&mut self, key: Key) {
         let repeat = !self.pressed.insert(key);
         let mods = self.mods();
+        // An open dialog's input receiver is on top: it takes every key.
+        if self.dialogs.is_open() {
+            if !repeat && let Some(answer) = self.dialogs.key_down(key) {
+                self.on_dialog_answer(answer);
+            }
+            return;
+        }
         // The level-complete screen takes all keys.
         if self.hud.unlock.is_some() {
             return;
@@ -331,15 +344,47 @@ impl Game {
 
     /// Follows up a mass selector key.
     fn mass_action(&mut self, action: MassAction) {
+        let count = |n: usize| format_big_number_full(n as u64);
         match action {
             MassAction::None | MassAction::Blueprint { .. } => {}
-            // Dialogs come with the modal dialogs part.
-            MassAction::BlueprintsNotUnlocked => {}
-            MassAction::ConfirmDelete(_) => self.mass.do_delete(&mut self.world),
-            MassAction::ConfirmCut(_) => {
-                self.mass.do_cut(&mut self.world);
-            }
+            MassAction::BlueprintsNotUnlocked => self.dialogs.show_info(
+                Purpose::Info,
+                T::BLUEPRINTS_NOT_UNLOCKED_TITLE,
+                T::BLUEPRINTS_NOT_UNLOCKED_DESC,
+                self.realtime,
+            ),
+            MassAction::ConfirmDelete(n) => self.dialogs.show_warning(
+                Purpose::MassDelete,
+                T::MASS_DELETE_CONFIRM_TITLE,
+                &T::MASS_DELETE_CONFIRM_DESC.replace("<count>", &count(n)),
+                &["cancel:good:escape", "ok:bad:enter"],
+                self.realtime,
+            ),
+            MassAction::ConfirmCut(n) => self.dialogs.show_warning(
+                Purpose::MassCut,
+                T::MASS_CUT_CONFIRM_TITLE,
+                &T::MASS_CUT_CONFIRM_DESC.replace("<count>", &count(n)),
+                &["cancel:good:escape", "ok:bad:enter"],
+                self.realtime,
+            ),
         }
+    }
+
+    /// A dialog was answered: its `ok` (or other button) signal.
+    fn on_dialog_answer(&mut self, answer: Answer) {
+        match (answer.purpose, answer.button) {
+            (Purpose::MassDelete, "ok") => self.mass.do_delete(&mut self.world),
+            (Purpose::MassCut, "ok") => {
+                let action = self.mass.do_cut(&mut self.world);
+                self.mass_action(action);
+            }
+            _ => {}
+        }
+    }
+
+    /// Whether something covers the game (`isBlockingOverlay`).
+    fn blocking_overlay(&self) -> bool {
+        self.dialogs.is_open() || self.hud.blocking_overlay_open()
     }
 
     // ---- mouse -----------------------------------------------------------
@@ -349,6 +394,10 @@ impl Game {
         let mods = self.mods();
         let overview = self.map_overview();
         let canvas = Canvas::new(&mut self.scratch, &mut self.assets, self.camera, self.dpr);
+        // A dialog covers the screen.
+        if self.dialogs.mouse_down(&canvas, pos, self.realtime) {
+            return;
+        }
         if self.hud.mouse_down(
             &canvas,
             pos,
@@ -375,7 +424,7 @@ impl Game {
 
     pub fn mouse_move(&mut self, pos: [f32; 2]) {
         self.mouse = Some(pos);
-        if self.hud.blocking_overlay_open() {
+        if self.blocking_overlay() {
             return;
         }
         self.mass.mouse_move(pos);
@@ -395,6 +444,14 @@ impl Game {
         let overview = self.map_overview();
         let current = self.placer.current();
         let canvas = Canvas::new(&mut self.scratch, &mut self.assets, self.camera, self.dpr);
+        if self.dialogs.is_open() {
+            let answer = self.dialogs.mouse_up(&canvas, pos, self.realtime);
+            self.controls.stop_drag();
+            if let Some(answer) = answer {
+                self.on_dialog_answer(answer);
+            }
+            return;
+        }
         let action = self.hud.mouse_up(
             &canvas,
             pos,
@@ -418,7 +475,7 @@ impl Game {
 
     /// The wheel: `zoom_in` for `deltaY < 0`.
     pub fn wheel(&mut self, zoom_in: bool) {
-        if self.hud.blocking_overlay_open() {
+        if self.blocking_overlay() {
             return;
         }
         self.controls.wheel(&mut self.camera, zoom_in, self.mouse);
@@ -432,7 +489,7 @@ impl Game {
         self.realtime += dt_ms / 1000.0;
         self.world.advance(dt_ms);
 
-        let overlay = self.hud.blocking_overlay_open();
+        let overlay = self.blocking_overlay();
         let held = |k| !overlay && self.pressed.contains(&k);
         let keys = MoveKeys {
             up: held(bindings::MAP_MOVE_UP),
@@ -492,10 +549,12 @@ impl Game {
                 always_multiplace: self.placer.settings.always_multiplace,
                 anything_selected: !self.mass.selected.is_empty(),
             },
-            self.mouse,
+            // The dialog's overlay takes the pointer.
+            self.mouse.filter(|_| !self.dialogs.is_open()),
             overview,
             self.realtime,
         );
+        self.dialogs.draw(&mut canvas, self.mouse, self.realtime);
         &self.list
     }
 }

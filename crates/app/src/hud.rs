@@ -20,13 +20,13 @@ use shapez_sim::shape::Shape;
 
 use crate::input::{Key, bindings};
 
-const S: Space = Space::Screen;
+pub(crate) const S: Space = Space::Screen;
 
 /// What `font-weight: bold` does in upstream's HTML HUD: nothing. Its one
 /// font face is regular and `html, body` set `font-synthesis: none`, so
 /// bold DOM text renders at regular weight. (Canvas text on the map does
 /// get emboldened: the canvas `font` doesn't inherit that property.)
-const DOM_BOLD: bool = false;
+pub(crate) const DOM_BOLD: bool = false;
 
 /// The CSS root font size for a window of `viewport` CSS pixels
 /// (`Application.onResize`): `min(w, h) / 1000 * 1.9`, clamped to 0.1..10,
@@ -46,15 +46,15 @@ const UNLOCK_BUTTON_DELAY: f64 = 1.5;
 
 // ---- colors (variables.scss and the part's own CSS) ----------------------
 
-const BODY_TEXT: Rgba = Rgba::hex(0x555555);
-const GREEN: Rgba = Rgba::hex(0x66bb6a);
+pub(crate) const BODY_TEXT: Rgba = Rgba::hex(0x555555);
+pub(crate) const GREEN: Rgba = Rgba::hex(0x66bb6a);
 const BLUE: Rgba = Rgba::from_rgba(74, 151, 223, 1.0);
 /// `rgba(lighten($colorBlueBright, 9%), 0.4)` (lightness in HSL).
 const SELECTED_BG: Rgba = Rgba::from_rgba(113, 173, 230, 0.4);
 const HOVER_BG: Rgba = Rgba::from_rgba(30, 40, 90, 0.1);
 /// `rgba($ingameHudBg, 0.07)`: Sass replaces the alpha.
 const TOOLBAR_BG: Rgba = Rgba::from_rgba(0x33, 0x34, 0x3b, 0.07);
-const MODAL_BG: Rgba = Rgba::from_rgba(160, 165, 180, 0.8);
+pub(crate) const MODAL_BG: Rgba = Rgba::from_rgba(160, 165, 180, 0.8);
 const PINNED_TEXT: Rgba = Rgba::hex(0x333438);
 const TIER_COLORS: [Rgba; 7] = [
     Rgba::from_rgba(73, 186, 190, 1.0),
@@ -285,14 +285,14 @@ pub struct Hud {
 
 /// Viewport-derived sizes for one frame.
 #[derive(Debug, Clone, Copy)]
-struct Ui {
-    rem: f32,
-    w: f32,
-    h: f32,
+pub(crate) struct Ui {
+    pub(crate) rem: f32,
+    pub(crate) w: f32,
+    pub(crate) h: f32,
 }
 
 impl Ui {
-    fn new(viewport: [f32; 2]) -> Ui {
+    pub(crate) fn new(viewport: [f32; 2]) -> Ui {
         Ui {
             rem: rem_for(viewport),
             w: viewport[0],
@@ -300,14 +300,14 @@ impl Ui {
         }
     }
 
-    fn r(&self, v: f32) -> f32 {
+    pub(crate) fn r(&self, v: f32) -> f32 {
         v * self.rem
     }
 }
 
 /// A line of text in a CSS line box of height `line_h` starting at `top`.
 #[allow(clippy::too_many_arguments)]
-fn text_line(
+pub(crate) fn text_line(
     canvas: &mut Canvas,
     text: &str,
     x: f32,
@@ -367,18 +367,18 @@ struct WaypointRow {
 
 /// A run of text in one style, placed on its line.
 #[derive(Debug, Clone, PartialEq)]
-struct RichFragment {
-    text: String,
-    bold: bool,
+pub(crate) struct RichFragment {
+    pub(crate) text: String,
+    pub(crate) bold: bool,
     /// From the start of the line.
-    x: f32,
+    pub(crate) x: f32,
 }
 
 /// Lays out upstream's hint markup (`<strong>`, `<br>`) the way a browser
 /// fills a block `max_w` wide: words break at whitespace (collapsed),
 /// `<br>` ends a line, and `<strong>` text is marked (drawn in blue, at
 /// regular weight: see [`DOM_BOLD`]).
-fn layout_rich_text(
+pub(crate) fn layout_rich_text(
     canvas: &Canvas,
     markup: &str,
     size: f32,

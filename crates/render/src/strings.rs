@@ -230,3 +230,15 @@ pub mod interactive_tutorial {
         })
     }
 }
+
+/// `T.dialogs`.
+pub mod dialogs {
+    pub const MASS_DELETE_CONFIRM_TITLE: &str = "Confirm delete";
+    pub const MASS_DELETE_CONFIRM_DESC: &str =
+        "You are deleting a lot of buildings (<count> to be exact)! Are you sure you want to do this?";
+    pub const MASS_CUT_CONFIRM_TITLE: &str = "Confirm cut";
+    pub const MASS_CUT_CONFIRM_DESC: &str =
+        "You are cutting a lot of buildings (<count> to be exact)! Are you sure you want to do this?";
+    pub const BLUEPRINTS_NOT_UNLOCKED_TITLE: &str = "Not unlocked yet";
+    pub const BLUEPRINTS_NOT_UNLOCKED_DESC: &str = "Complete level 12 to unlock Blueprints!";
+}

@@ -1,6 +1,6 @@
 // Screenshots a savegame in upstream shapez CE's desktop build.
 //
-//   node upstream_shot.mjs CONFIG_DIR OUT.png [SETTLE_MS] [CSS_SELECTOR]
+//   [SETUP=js] [MOUSE_X=x MOUSE_Y=y] node upstream_shot.mjs CONFIG_DIR OUT.png [SETTLE_MS] [CSS_SELECTOR]
 //
 // With a selector, also prints the layout of every element it matches (and
 // their descendants): boxes, text and the computed styles that matter for
@@ -53,8 +53,13 @@ await win.waitForFunction(
     { polling: "raf", timeout: 60000 }
 );
 await win.waitForFunction(() => window.globalRoot.gameInitialized, null, { timeout: 60000 });
+// $SETUP: script run in the page once the game is up (to open a dialog or
+// a menu), with `root` bound to the game root.
+if (process.env.SETUP) {
+    await win.evaluate(src => new Function("root", src)(window.globalRoot), process.env.SETUP);
+}
 // A free spot, away from screen edges (edge panning) and HUD parts.
-await win.mouse.move(640, 300);
+await win.mouse.move(+(process.env.MOUSE_X || 640), +(process.env.MOUSE_Y || 300));
 await win.waitForTimeout(+settle);
 const info = await win.evaluate(() => {
     const r = window.globalRoot;

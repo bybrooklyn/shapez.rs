@@ -69,6 +69,22 @@ pub fn format_big_number(num: f64) -> String {
     format!("{sign}{text}{suffix}")
 }
 
+/// `formatBigNumberFull(num)` for whole counts, with the English `,`.
+pub fn format_big_number_full(num: u64) -> String {
+    if num < 1000 {
+        return num.to_string();
+    }
+    let mut rest = num;
+    let mut out = String::new();
+    while rest >= 1000 {
+        out = format!("{:03},{out}", rest % 1000);
+        rest /= 1000;
+    }
+    out = format!("{rest},{out}");
+    out.pop();
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -95,5 +111,12 @@ mod tests {
         for (n, want) in cases {
             assert_eq!(format_big_number(n), want, "formatBigNumber({n})");
         }
+    }
+
+    #[test]
+    fn big_numbers_in_full() {
+        assert_eq!(format_big_number_full(999), "999");
+        assert_eq!(format_big_number_full(1000), "1,000");
+        assert_eq!(format_big_number_full(1234567), "1,234,567");
     }
 }
