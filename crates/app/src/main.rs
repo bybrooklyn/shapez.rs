@@ -12,14 +12,14 @@ use std::time::{Duration, Instant};
 use shapez_app::audio::Audio;
 use shapez_app::game::{Game, Savegame};
 use shapez_app::input::{Key, MouseButton};
-use shapez_app::shell::{Shell, ShellRequest, open_url};
+use shapez_app::shell::{Shell, ShellRequest, TouchPhase, open_url};
 use shapez_render::assets::{ATLAS_MIPS, ATLAS_SIZE, Assets};
 use shapez_render::gpu::{Gpu, SpriteRenderer, render_offscreen_tiled};
 use shapez_render::resources::Resources;
 use shapez_save::store::SaveStore;
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
-use winit::event::{ElementState, MouseScrollDelta, WindowEvent};
+use winit::event::{ElementState, MouseScrollDelta, Touch, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key as WKey, KeyCode, NamedKey, PhysicalKey};
 use winit::window::{Window, WindowId};
@@ -510,6 +510,30 @@ impl ApplicationHandler for App {
                 {
                     r.shell.text_input(text);
                 }
+            }
+            // A touch's emulated pointer events, where the system sends
+            // them, come right after it.
+            WindowEvent::CursorMoved { .. } | WindowEvent::MouseInput { .. }
+                if r.shell.mouse_after_touch() => {}
+            WindowEvent::Touch(Touch {
+                phase,
+                location,
+                id,
+                ..
+            }) => {
+                let dpr = r.window.scale_factor();
+                let phase = match phase {
+                    winit::event::TouchPhase::Started => TouchPhase::Started,
+                    winit::event::TouchPhase::Moved => TouchPhase::Moved,
+                    winit::event::TouchPhase::Ended | winit::event::TouchPhase::Cancelled => {
+                        TouchPhase::Ended
+                    }
+                };
+                r.shell.touch(
+                    id,
+                    phase,
+                    [(location.x / dpr) as f32, (location.y / dpr) as f32],
+                );
             }
             WindowEvent::CursorMoved { position, .. } => {
                 let dpr = r.window.scale_factor();

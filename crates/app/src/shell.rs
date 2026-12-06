@@ -36,6 +36,15 @@ pub enum Screen {
     Empty,
 }
 
+/// Where a finger is in its touch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TouchPhase {
+    Started,
+    Moved,
+    /// Lifted or cancelled.
+    Ended,
+}
+
 /// What the app should do next.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ShellRequest {
@@ -102,6 +111,10 @@ pub struct Shell {
     camera: Camera,
     pub dpr: f32,
     pub mouse: Option<[f32; 2]>,
+    /// The fingers on the screen, oldest first (`event.touches`).
+    touches: Vec<(u64, [f32; 2])>,
+    /// `clickDetectorGlobals.lastTouchTime`, in seconds.
+    last_touch: Option<f64>,
     pub focused: bool,
     /// Real time since the app started, in seconds.
     realtime: f64,
@@ -168,6 +181,8 @@ impl Shell {
             camera: Camera::new(viewport),
             dpr,
             mouse: None,
+            touches: Vec::new(),
+            last_touch: None,
             focused: true,
             realtime: 0.0,
             leaving: None,
@@ -687,6 +702,61 @@ impl Shell {
                 tx.mouse_move(&canvas, pos, self.realtime);
             }
             Screen::Empty => {}
+        }
+    }
+
+    /// `checkPreventDoubleMouse`: mouse events within a second of a touch
+    /// are the touch's echo and are dropped.
+    pub fn mouse_after_touch(&self) -> bool {
+        self.last_touch.is_some_and(|t| self.realtime - t < 1.0)
+    }
+
+    /// A finger (`onTouchStart`/`onTouchMove`/`onTouchEnd`): one finger is
+    /// the left button, a second one pinches the map instead.
+    pub fn touch(&mut self, id: u64, phase: TouchPhase, pos: [f32; 2]) {
+        self.last_touch = Some(self.realtime);
+        let game = matches!(self.screen, Screen::Game(_));
+        match phase {
+            TouchPhase::Started => {
+                self.touches.retain(|(t, _)| *t != id);
+                self.touches.push((id, pos));
+                match self.touches.len() {
+                    1 => {
+                        // A DOM button is hovered by the finger; the map's
+                        // canvas only sees the press.
+                        if !game {
+                            self.mouse_move(pos);
+                        }
+                        self.mouse_down(pos, MouseButton::Left);
+                    }
+                    2 => {
+                        if let Screen::Game(g) = &mut self.screen {
+                            g.start_pinch([self.touches[0].1, self.touches[1].1]);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            TouchPhase::Moved => {
+                if let Some(t) = self.touches.iter_mut().find(|(t, _)| *t == id) {
+                    t.1 = pos;
+                }
+                match self.touches.len() {
+                    1 => self.mouse_move(pos),
+                    2 => {
+                        if let Screen::Game(g) = &mut self.screen {
+                            g.pinch([self.touches[0].1, self.touches[1].1]);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            TouchPhase::Ended => {
+                // Every lifted finger is a `touchend`, the stop handler and
+                // the up handlers at its position.
+                self.touches.retain(|(t, _)| *t != id);
+                self.mouse_up(pos, MouseButton::Left);
+            }
         }
     }
 
@@ -1384,6 +1454,48 @@ mod tests {
             panic!("not the menu");
         };
         assert!(menu.dark && menu.dialogs.dark);
+    }
+
+    #[test]
+    fn one_finger_presses_and_pans_two_pinch_and_the_echo_is_dropped() {
+        let dir = temp_saves("touch");
+        let assets = Assets::load_default().unwrap();
+        let mut shell = Shell::menu(dir.clone(), assets, [1280.0, 720.0], 1.0, 7).unwrap();
+        run(&mut shell, 300.0);
+        // A tap on the menu's play button is a click.
+        let (x, y) = shell.menu_rect("main").unwrap().center();
+        shell.touch(1, TouchPhase::Started, [x, y]);
+        assert!(shell.mouse_after_touch());
+        shell.touch(1, TouchPhase::Ended, [x, y]);
+        run(&mut shell, 250.0);
+        let camera = |shell: &Shell| match &shell.screen {
+            Screen::Game(g) => g.camera,
+            _ => panic!("the tap didn't start a game"),
+        };
+        let start = camera(&shell);
+        // One finger drags the map.
+        shell.touch(2, TouchPhase::Started, [640.0, 300.0]);
+        shell.touch(2, TouchPhase::Moved, [540.0, 300.0]);
+        let moved = camera(&shell);
+        assert!((moved.center[0] - (start.center[0] + 100.0 / start.zoom)).abs() < 1e-3);
+        // A second finger pinches instead: spread to twice the distance.
+        shell.touch(3, TouchPhase::Started, [740.0, 300.0]);
+        shell.touch(3, TouchPhase::Moved, [940.0, 300.0]);
+        shell.touch(2, TouchPhase::Moved, [340.0, 300.0]);
+        let pinched = camera(&shell);
+        assert!(
+            pinched.zoom > moved.zoom * 1.5,
+            "{} {}",
+            moved.zoom,
+            pinched.zoom
+        );
+        shell.touch(3, TouchPhase::Ended, [940.0, 300.0]);
+        shell.touch(2, TouchPhase::Ended, [340.0, 300.0]);
+        // The system's emulated mouse events come within the second.
+        assert!(shell.mouse_after_touch());
+        run(&mut shell, 1100.0);
+        assert!(!shell.mouse_after_touch());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

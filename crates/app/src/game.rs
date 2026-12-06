@@ -1024,6 +1024,16 @@ impl Game {
         }
     }
 
+    /// Two fingers down: the map pinches instead of moving.
+    pub fn start_pinch(&mut self, touches: [[f32; 2]; 2]) {
+        self.controls.start_pinch(touches);
+    }
+
+    /// Two fingers moving: pinch zoom and pan.
+    pub fn pinch(&mut self, touches: [[f32; 2]; 2]) {
+        self.controls.pinch(&mut self.camera, touches);
+    }
+
     pub fn mouse_move(&mut self, pos: [f32; 2]) {
         self.mouse = Some(pos);
         if self.dialogs.is_open() {

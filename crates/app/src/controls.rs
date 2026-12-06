@@ -45,6 +45,10 @@ pub struct MoveKeys {
 #[derive(Debug, Clone, Default)]
 pub struct CameraControls {
     pub currently_moving: bool,
+    /// `currentlyPinching`: two fingers on the screen.
+    pub currently_pinching: bool,
+    /// `lastPinchPositions`.
+    last_pinch_positions: Option<[[f32; 2]; 2]>,
     last_moving_position: Option<[f32; 2]>,
     last_moving_position_last_tick: Option<[f32; 2]>,
     num_ticks_standing_still: u32,
@@ -90,10 +94,49 @@ impl CameraControls {
         self.desired_center = None;
     }
 
+    /// `onTouchStart` with two touches: pinching instead of moving.
+    pub fn start_pinch(&mut self, touches: [[f32; 2]; 2]) {
+        self.touch_post_move_velocity = [0.0, 0.0];
+        self.currently_moving = false;
+        self.currently_pinching = true;
+        self.last_pinch_positions = Some(touches);
+    }
+
+    /// `onTouchMove` with two touches: pans by the move of their middle
+    /// and zooms by the change of their distance, around that middle.
+    pub fn pinch(&mut self, camera: &mut Camera, touches: [[f32; 2]; 2]) {
+        if self.currently_pinching
+            && let Some(last) = self.last_pinch_positions
+        {
+            let dist = |p: [[f32; 2]; 2]| (p[0][0] - p[1][0]).hypot(p[0][1] - p[1][1]);
+            let mid = |p: [[f32; 2]; 2]| [(p[0][0] + p[1][0]) / 2.0, (p[0][1] + p[1][1]) / 2.0];
+            // `Math.max` keeps a zero distance from making the zoom NaN.
+            let difference = dist(touches) / dist(last).max(0.001);
+            let (old_center, center) = (mid(last), mid(touches));
+            camera.center[0] += (old_center[0] - center[0]) / camera.zoom;
+            camera.center[1] += (old_center[1] - center[1]) / camera.zoom;
+            let center = [
+                center[0] - camera.viewport[0] / 2.0,
+                center[1] - camera.viewport[1] / 2.0,
+            ];
+            camera.zoom *= difference;
+            // Stick to the pivot (before the clamp, as upstream).
+            camera.center[0] += center[0] * (difference - 1.0) / camera.zoom;
+            camera.center[1] += center[1] * (difference - 1.0) / camera.zoom;
+            self.last_pinch_positions = Some(touches);
+            self.desired_zoom = None;
+        }
+        // `clampZoomLevel`.
+        camera.zoom = clamp_zoom(camera.zoom);
+        self.desired_zoom = self.desired_zoom.map(clamp_zoom);
+    }
+
     /// `combinedSingleTouchStopHandler`.
     pub fn stop_drag(&mut self) {
-        if self.currently_moving {
+        if self.currently_moving || self.currently_pinching {
             self.currently_moving = false;
+            self.currently_pinching = false;
+            self.last_pinch_positions = None;
             self.last_moving_position = None;
             self.last_moving_position_last_tick = None;
             self.num_ticks_standing_still = 0;
@@ -338,5 +381,33 @@ mod tests {
         c.stop_drag();
         c.update(&mut cam, 16.0, MoveKeys::default(), None, false);
         assert!(cam.center[0] > 20.0, "keeps coasting");
+    }
+
+    #[test]
+    fn a_pinch_zooms_around_the_fingers_and_pans_with_them() {
+        let mut cam = Camera::new([1280.0, 720.0]);
+        cam.zoom = 1.0;
+        let mut c = CameraControls::default();
+        // Spreading two fingers to twice their distance around (300, 200)
+        // doubles the zoom and keeps the point between them in place.
+        let before = cam.screen_to_world(300.0, 200.0);
+        c.start_pinch([[250.0, 200.0], [350.0, 200.0]]);
+        assert!(c.currently_pinching && !c.currently_moving);
+        c.pinch(&mut cam, [[200.0, 200.0], [400.0, 200.0]]);
+        assert!((cam.zoom - 2.0).abs() < 1e-6);
+        let after = cam.screen_to_world(300.0, 200.0);
+        assert!((before.0 - after.0).abs() < 1e-3 && (before.1 - after.1).abs() < 1e-3);
+        // Moving both fingers 40 px left pans 20 world px at zoom 2.
+        let x = cam.center[0];
+        c.pinch(&mut cam, [[160.0, 200.0], [360.0, 200.0]]);
+        assert!((cam.center[0] - (x + 20.0)).abs() < 1e-3);
+        // Pinching past the limits clamps, and lifting a finger ends it.
+        c.pinch(&mut cam, [[359.0, 200.0], [360.0, 200.0]]);
+        assert_eq!(cam.zoom, MIN_ZOOM);
+        c.stop_drag();
+        assert!(!c.currently_pinching);
+        let z = cam.zoom;
+        c.pinch(&mut cam, [[0.0, 0.0], [500.0, 0.0]]);
+        assert_eq!(cam.zoom, z);
     }
 }
