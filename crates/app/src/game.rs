@@ -18,6 +18,7 @@ use shapez_sim::map::Layer;
 use shapez_sim::save::SaveExtras;
 use shapez_sim::{Improvements, Rotation, World};
 
+use crate::blueprint_placer::BlueprintPlacer;
 use crate::color_blind;
 use crate::controls::{CameraControls, ControlPrefs, MoveKeys};
 use crate::dialogs::{Answer, Dialogs, Purpose};
@@ -83,6 +84,8 @@ pub struct Game {
     pub controls: CameraControls,
     pub placer: Placer,
     pub mass: MassSelector,
+    /// `HUDBlueprintPlacer`.
+    pub blueprints: BlueprintPlacer,
     pub hud: Hud,
     /// `HUDModalDialogs`.
     pub dialogs: Dialogs,
@@ -140,6 +143,7 @@ impl Game {
             controls: CameraControls::default(),
             placer: Placer::new(),
             mass: MassSelector::default(),
+            blueprints: BlueprintPlacer::default(),
             dialogs: Dialogs::default(),
             settings_menu: SettingsMenu::default(),
             statistics: Statistics::default(),
@@ -396,8 +400,12 @@ impl Game {
             }
             k if k == bindings::back() => {
                 // The mass selector's handler was added to the top; the
-                // settings menu's comes after the placers'.
-                if !self.mass.back() && !self.placer.abort_placement(&self.world) {
+                // blueprint placer's comes before the building placer's, the
+                // settings menu's after both.
+                if !self.mass.back()
+                    && !self.blueprints.abort_placement()
+                    && !self.placer.abort_placement(&self.world)
+                {
                     self.settings_menu.show(&self.world, self.realtime);
                 }
             }
@@ -408,22 +416,39 @@ impl Game {
                 self.mass_action(action);
             }
             k if k == bindings::mass_select_cut() => {
-                let action = self
-                    .mass
-                    .confirm_cut(&mut self.world, self.prefs.disable_cut_delete_warnings);
+                let action = self.mass.confirm_cut(
+                    &mut self.world,
+                    self.prefs.disable_cut_delete_warnings,
+                    &mut self.blueprints,
+                );
                 self.mass_action(action);
             }
             k if k == bindings::mass_select_copy() => {
-                let action = self.mass.start_copy(&self.world);
+                let action = self.mass.start_copy(&self.world, &mut self.blueprints);
                 self.mass_action(action);
+            }
+            k if k == bindings::paste_last_blueprint() => {
+                // `pasteBlueprintRequested`: the mass selector clears its
+                // selection, the building placer aborts.
+                if self.blueprints.last_available() {
+                    self.mass.clear_selection();
+                    self.placer.abort_placement(&self.world);
+                }
+                self.blueprints.paste(self.placer.current());
             }
             k if k == bindings::mass_select_clear() => self.mass.clear_belts(&mut self.world),
             k if k == bindings::pipette() => {
-                self.placer
-                    .pipette(&mut self.world, &self.camera, self.mouse);
+                // The blueprint placer's abort comes first and stops it.
+                if !self.blueprints.abort_placement() {
+                    self.placer
+                        .pipette(&mut self.world, &self.camera, self.mouse);
+                }
             }
             k if k == bindings::rotate_while_placing() => {
-                // Bound twice upstream: rotate, and switch the lock side.
+                // Bound three times upstream: the blueprint, the building,
+                // and the lock side.
+                let inverse = self.pressed.contains(&bindings::rotate_inverse_modifier());
+                self.blueprints.rotate(inverse);
                 self.placer.try_rotate(mods);
                 self.placer.switch_direction_lock_side();
             }
@@ -492,7 +517,11 @@ impl Game {
     fn mass_action(&mut self, action: MassAction) {
         let count = |n: usize| format_big_number_full(n as u64);
         match action {
-            MassAction::None | MassAction::Blueprint { .. } => {}
+            MassAction::None => {}
+            // `buildingsSelectedForBlueprint`: the building placer aborts.
+            MassAction::Blueprint { .. } => {
+                self.placer.abort_placement(&self.world);
+            }
             MassAction::BlueprintsNotUnlocked => self.dialogs.show_info(
                 Purpose::Info,
                 T::BLUEPRINTS_NOT_UNLOCKED_TITLE,
@@ -521,7 +550,7 @@ impl Game {
         match (answer.purpose, answer.button) {
             (Purpose::MassDelete, "ok") => self.mass.do_delete(&mut self.world),
             (Purpose::MassCut, "ok") => {
-                let action = self.mass.do_cut(&mut self.world);
+                let action = self.mass.do_cut(&mut self.world, &mut self.blueprints);
                 self.mass_action(action);
             }
             _ => {}
@@ -573,8 +602,11 @@ impl Game {
             return;
         }
         let taken = self
-            .placer
-            .mouse_down(&mut self.world, &self.camera, pos, button, mods)
+            .blueprints
+            .mouse_down(&mut self.world, &self.camera, pos, button)
+            || self
+                .placer
+                .mouse_down(&mut self.world, &self.camera, pos, button, mods)
             || self
                 .mass
                 .mouse_down(&self.camera, pos, button, mods.ctrl, mods.shift);
@@ -590,6 +622,11 @@ impl Game {
             self.statistics.mouse_move(&canvas, pos);
         }
         if self.blocking_overlay() {
+            return;
+        }
+        // The blueprint placer's move handler comes first and, holding a
+        // blueprint, stops the rest (the map doesn't pan).
+        if self.blueprints.mouse_move() {
             return;
         }
         self.mass.mouse_move(pos);
@@ -710,6 +747,7 @@ impl Game {
         );
         self.hud.on_selection_changed(self.placer.current());
         self.mass.on_building_selected(self.placer.current());
+        self.blueprints.on_building_selected(self.placer.current());
         self.mass.prune(&self.world);
         self.hud.update(&self.world, self.realtime);
         self.statistics.update(&self.world, &self.extras);
@@ -739,6 +777,7 @@ impl Game {
         self.mass.draw(&mut canvas, &self.world, &self.camera);
         self.placer
             .draw(&mut canvas, &self.world, self.mouse, mods, canvas_time);
+        self.blueprints.draw(&mut canvas, &self.world, self.mouse);
         // `colorBlindHelper` draws after the placers.
         let color_below = if self.prefs.color_blind_helper {
             self.scene.mouse_tile.and_then(|tile| {
@@ -755,7 +794,8 @@ impl Game {
             || self.pressed.contains(&bindings::show_shape_tooltip()))
             && self.placer.current().is_none()
             && !self.mass.is_dragging()
-            && self.mass.selected.is_empty();
+            && self.mass.selected.is_empty()
+            && self.blueprints.current().is_none();
         if tooltip
             && let Some(id) = self
                 .scene
@@ -773,6 +813,9 @@ impl Game {
                 belt_planner: self.placer.is_direction_lock_active(mods),
                 always_multiplace: self.placer.settings.always_multiplace,
                 anything_selected: !self.mass.selected.is_empty(),
+                blueprint_active: self.blueprints.current().is_some(),
+                last_blueprint: self.blueprints.last_available(),
+                blueprint_cost: self.blueprints.cost_display(&self.world),
                 variant: self.placer.variant,
             },
             // The dialog's overlay takes the pointer.

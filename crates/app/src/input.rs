@@ -94,6 +94,7 @@ pub mod bindings {
         mass_select_copy => "massSelectCopy",
         mass_select_cut => "massSelectCut",
         mass_select_clear => "massSelectClear",
+        paste_last_blueprint => "pasteLastBlueprint",
         confirm_mass_delete => "confirmMassDelete",
         // general
         back => "back",

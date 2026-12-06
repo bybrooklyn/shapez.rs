@@ -1,0 +1,25 @@
+# PARITY_SCENE=blueprints. A copied blueprint under the mouse with what it
+# costs, a paste, then the same blueprint rotated and too dear.
+move 740 100
+key 1
+down left
+move 820 100
+move 900 100
+move 980 100
+move 1020 100
+up left
+key Escape
+move 735 80
+keydown Control
+down left
+move 1030 110
+up left
+keyup Control
+key c
+move 700 400
+shot held.png
+down left
+up left
+move 640 520
+key r
+shot dear.png

@@ -182,6 +182,12 @@ pub mod keybindings_overlay {
     pub const COPY_SELECTION: &str = "Copy";
     pub const CLEAR_BELTS: &str = "Clear belts";
     pub const CLEAR_SELECTION: &str = "Clear selection";
+    pub const PASTE_LAST_BLUEPRINT: &str = "Paste last blueprint";
+}
+
+/// `ingame.blueprintPlacer`.
+pub mod blueprint_placer {
+    pub const COST: &str = "Cost";
 }
 
 /// `ingame.interactiveTutorial`: the tutorial panel's title and hints, in

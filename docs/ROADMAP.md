@@ -257,7 +257,7 @@ continue. What upstream has that this build lacks is listed in `PARITY.md`.
 
 ### Next
 
-1. **Missing HUD parts** — blueprints, marker editing,
+1. **Missing HUD parts** — marker editing,
    the tutorial's canvas overlays; the settings that are stored but not applied (docs/PARITY.md). Each gets a
    parity scene as it lands.
 2. **Sound and music** — upstream's sounds (`sound_proxy.js` events).

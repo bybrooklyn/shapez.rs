@@ -598,6 +598,12 @@ pub struct Placing {
     pub anything_selected: bool,
     /// The placer's current variant.
     pub variant: Variant,
+    /// `blueprintPlacementActive`: a blueprint is held.
+    pub blueprint_active: bool,
+    /// `lastBlueprintAvailable`.
+    pub last_blueprint: bool,
+    /// The blueprint placer's cost display, while it shows.
+    pub blueprint_cost: Option<crate::blueprint_placer::CostDisplay>,
 }
 
 /// One cell of a keybinding row.
@@ -613,8 +619,6 @@ enum KbItem {
 }
 
 /// The rows of `HUDKeybindingOverlay` whose condition holds, in order.
-/// Blueprints and the wires layer don't exist yet, so their conditions read
-/// as false.
 fn keybinding_rows(
     world: &World,
     placing: Placing,
@@ -623,7 +627,8 @@ fn keybinding_rows(
     use KbItem::*;
     use strings::keybindings_overlay as t;
     let building = if map_overview { None } else { placing.current };
-    let any_placement = building.is_some();
+    let blueprint = placing.blueprint_active;
+    let any_placement = building.is_some() || blueprint;
     let planner_available = building.is_some_and(|b| b.has_direction_lock());
     let planner_active = !map_overview && placing.belt_planner;
     let stays = building.is_some_and(|b| b.stays_in_placement_mode());
@@ -643,14 +648,22 @@ fn keybinding_rows(
     with_mouse.extend(wasd.iter().cloned());
     add(!any_placement, with_mouse, t::MOVE_MAP);
     add(any_placement, wasd.to_vec(), t::MOVE_MAP);
-    add(map_overview, vec![RightMouse], t::CREATE_MARKER);
+    add(
+        map_overview && !blueprint,
+        vec![RightMouse],
+        t::CREATE_MARKER,
+    );
     add(any_placement, vec![RightMouse], t::STOP_PLACEMENT);
     add(
         !any_placement && !map_overview && !placing.anything_selected,
         vec![RightMouse],
         t::DELETE,
     );
-    add(!map_overview, vec![Key(bindings::pipette())], t::PIPETTE);
+    add(
+        !map_overview && !blueprint,
+        vec![Key(bindings::pipette())],
+        t::PIPETTE,
+    );
     let selected = placing.anything_selected;
     add(
         !any_placement && !selected,
@@ -667,6 +680,11 @@ fn keybinding_rows(
         planner_active,
         vec![Key(bindings::switch_direction_lock_side())],
         t::PLANNER_SWITCH_SIDE,
+    );
+    add(
+        !blueprint && placing.last_blueprint,
+        vec![Key(bindings::paste_last_blueprint())],
+        t::PASTE_LAST_BLUEPRINT,
     );
     add(
         planner_available && !planner_active,
@@ -1459,6 +1477,9 @@ impl Hud {
         );
         self.draw_tutorial(canvas, &ui, now);
         self.draw_waypoints(canvas, &ui, extras, under_mouse);
+        if let Some(cost) = placing.blueprint_cost {
+            crate::blueprint_placer::draw_cost(canvas, &ui, cost);
+        }
         if self.shop_open {
             self.draw_shop(canvas, &ui, world, extras, &hover, now);
         }

@@ -2025,6 +2025,7 @@ dependencies = [
 name = "shapez-app"
 version = "0.0.1"
 dependencies = [
+ "indexmap",
  "pollster",
  "shapez-render",
  "shapez-save",

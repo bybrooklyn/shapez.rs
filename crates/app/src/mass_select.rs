@@ -5,6 +5,8 @@
 
 use std::collections::BTreeSet;
 
+use indexmap::IndexSet;
+
 use shapez_render::camera::Camera;
 use shapez_render::canvas::Canvas;
 use shapez_render::draw::{Rect, Rgba, Space};
@@ -14,6 +16,7 @@ use shapez_sim::geometry::TileRect;
 use shapez_sim::levels::Reward;
 use shapez_sim::map::Layer;
 
+use crate::blueprint_placer::BlueprintPlacer;
 use crate::input::MouseButton;
 
 /// `globalConfig.tileSize`.
@@ -41,8 +44,8 @@ pub enum MassAction {
     ConfirmDelete(usize),
     /// The same for a cut (`massCutConfirm`), then [`MassSelector::do_cut`].
     ConfirmCut(usize),
-    /// The buildings to turn into a blueprint (`buildingsSelectedForBlueprint`).
-    /// Blueprints are not ported yet; see docs/PARITY.md.
+    /// `buildingsSelectedForBlueprint` went out: the blueprint placer holds
+    /// the new blueprint, and the building placer aborts its placement.
     Blueprint { cut: bool },
 }
 
@@ -53,9 +56,9 @@ pub struct MassSelector {
     /// `currentSelectionEnd`, in screen pixels (turned into world space
     /// with the camera of the moment, so panning while dragging counts).
     end_screen: [f32; 2],
-    /// `selectedUids`. Upstream keeps a `Set` in insertion order; uids are
-    /// never reused, and every use here is order-independent.
-    pub selected: BTreeSet<EntityId>,
+    /// `selectedUids`: a `Set`, in insertion order (a blueprint's buildings
+    /// keep it).
+    pub selected: IndexSet<EntityId>,
     /// The building last selected for placement.
     building: Option<MetaBuilding>,
 }
@@ -177,38 +180,47 @@ impl MassSelector {
     }
 
     /// `startCopy` (C).
-    pub fn start_copy(&mut self, world: &World) -> MassAction {
+    pub fn start_copy(&mut self, world: &World, blueprints: &mut BlueprintPlacer) -> MassAction {
         if self.selected.is_empty() {
             return MassAction::None;
         }
         if !world.hub_goals.is_reward_unlocked(Reward::Blueprints) {
             return MassAction::BlueprintsNotUnlocked;
         }
+        let uids: Vec<EntityId> = self.selected.iter().copied().collect();
+        blueprints.create_from_buildings(world, &uids, false);
         self.selected.clear();
         MassAction::Blueprint { cut: false }
     }
 
     /// `confirmCut` (X).
-    pub fn confirm_cut(&mut self, world: &mut World, disable_warnings: bool) -> MassAction {
+    pub fn confirm_cut(
+        &mut self,
+        world: &mut World,
+        disable_warnings: bool,
+        blueprints: &mut BlueprintPlacer,
+    ) -> MassAction {
         if !world.hub_goals.is_reward_unlocked(Reward::Blueprints) {
             MassAction::BlueprintsNotUnlocked
         } else if !disable_warnings && self.selected.len() > CONFIRM_ABOVE {
             MassAction::ConfirmCut(self.selected.len())
         } else {
-            self.do_cut(world)
+            self.do_cut(world, blueprints)
         }
     }
 
     /// `doCut`: the blueprint is taken before the buildings go. Upstream
     /// keeps the uids in the set after a cut (they no longer exist, and
     /// `onEntityDestroyed` skips bulk operations only); they are pruned.
-    pub fn do_cut(&mut self, world: &mut World) -> MassAction {
+    pub fn do_cut(&mut self, world: &mut World, blueprints: &mut BlueprintPlacer) -> MassAction {
         if self.selected.is_empty() {
             return MassAction::None;
         }
-        for id in self.selected.clone() {
+        let uids: Vec<EntityId> = self.selected.iter().copied().collect();
+        blueprints.create_from_buildings(world, &uids, true);
+        for id in uids {
             if !world.try_delete_building(id) {
-                self.selected.remove(&id);
+                self.selected.shift_remove(&id);
             }
         }
         self.prune(world);
@@ -365,11 +377,16 @@ mod tests {
         let mut world = world_with_belts();
         let cam = camera();
         let mut m = MassSelector::default();
-        assert_eq!(m.start_copy(&world), MassAction::None);
+        let mut bp = BlueprintPlacer::default();
+        assert_eq!(m.start_copy(&world, &mut bp), MassAction::None);
         m.mouse_down(&cam, screen_of_tile(&cam, 3, 5), MouseButton::Left, true, false);
         m.mouse_up(&world, &cam);
-        assert_eq!(m.start_copy(&world), MassAction::BlueprintsNotUnlocked);
-        assert_eq!(m.confirm_cut(&mut world, false), MassAction::BlueprintsNotUnlocked);
+        assert_eq!(m.start_copy(&world, &mut bp), MassAction::BlueprintsNotUnlocked);
+        assert_eq!(
+            m.confirm_cut(&mut world, false, &mut bp),
+            MassAction::BlueprintsNotUnlocked
+        );
+        assert!(bp.current().is_none());
         assert_eq!(m.selected.len(), 1);
     }
 }

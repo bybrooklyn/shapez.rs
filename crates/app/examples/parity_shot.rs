@@ -1,7 +1,7 @@
 //! Screenshots for comparing shapez.rs with upstream, frame for frame.
 //!
 //! - `parity_shot save SCENE SAVES_DIR` writes a savegame in upstream's
-//!   format (scenes: `fresh`, `factory`), and with `$PARITY_SETTINGS` set
+//!   format (scenes: `fresh`, `factory`, `blueprints`), and with `$PARITY_SETTINGS` set
 //!   (`id=value,...`) the app settings beside it.
 //! - `$PARITY_OPEN` (`shop`, `statistics`) opens that dialog for the shot.
 //! - `parity_shot shot SAVES_DIR OUT.png [WIDTH HEIGHT]` opens the newest
@@ -42,6 +42,16 @@ fn save(scene: &str, dir: PathBuf) {
     match scene {
         "fresh" => {}
         "factory" => build_demo_factory(&mut game.world),
+        // Blueprints unlocked, with 30 blueprint shapes in the hub.
+        "blueprints" => {
+            let goals = &mut game.world.hub_goals;
+            goals
+                .gained_rewards
+                .push(shapez_sim::levels::Reward::Blueprints);
+            goals
+                .stored_shapes
+                .add(shapez_sim::blueprint::BLUEPRINT_SHAPE_KEY, 30);
+        }
         other => panic!("unknown scene {other}"),
     }
     game.save().expect("save");

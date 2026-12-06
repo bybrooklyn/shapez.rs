@@ -517,3 +517,145 @@ fn playing_the_first_level_to_the_end() {
     assert_eq!(game.placer.current(), Some(MetaBuilding::Cutter));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn copying_rotating_and_pasting_a_blueprint() {
+    let dir = temp_dir("blueprint");
+    let mut game = new_game(&dir);
+    frames(&mut game, 2);
+    game.camera.zoom = 1.0;
+    game.camera.center = [0.0, 0.0];
+    // Three belts facing right and a cutter after them.
+    for x in 4..7 {
+        game.world.place_building_like_player(
+            MetaBuilding::Belt,
+            TileVec::new(x, -4),
+            Rotation::R90,
+            Variant::Default,
+        );
+    }
+    game.world.place_building_like_player(
+        MetaBuilding::Cutter,
+        TileVec::new(7, -4),
+        Rotation::R90,
+        Variant::Default,
+    );
+    let before = game.world.entities.len();
+
+    // Ctrl + drag selects them; C before level 12 only says it's locked.
+    let select = |game: &mut Game| {
+        game.key_down(Key::Ctrl);
+        let (a, b) = (tile_pos(game, 3, -5), tile_pos(game, 8, -3));
+        game.mouse_move(a);
+        game.mouse_down(a, MouseButton::Left);
+        game.mouse_move(b);
+        game.mouse_up(b, MouseButton::Left);
+        game.key_up(Key::Ctrl);
+        frames(game, 1);
+    };
+    select(&mut game);
+    assert_eq!(game.mass.selected.len(), 4);
+    press(&mut game, Key::ch('C'));
+    assert!(game.dialogs.is_open());
+    assert!(game.blueprints.current().is_none());
+    let ok = {
+        let mut list = DrawList::default();
+        let canvas = Canvas::new(&mut list, &mut game.assets, game.camera, game.dpr);
+        game.dialogs.button_rect(&canvas, 0).expect("the ok button")
+    };
+    click(&mut game, center(ok), MouseButton::Left);
+    frames(&mut game, 30);
+    assert!(!game.dialogs.is_open(), "ok closes the info dialog");
+    assert_eq!(game.mass.selected.len(), 4);
+
+    game.world
+        .hub_goals
+        .gained_rewards
+        .push(shapez_sim::levels::Reward::Blueprints);
+    press(&mut game, Key::ch('C'));
+    assert!(game.mass.selected.is_empty());
+    let cost = game
+        .blueprints
+        .current()
+        .expect("a blueprint in hand")
+        .cost();
+    assert_eq!(cost, 18, "findNiceIntegerValue(4 * 4^1.1)");
+
+    // Without blueprint shapes a click places nothing.
+    let p = tile_pos(&game, 4, 3);
+    click(&mut game, p, MouseButton::Left);
+    assert_eq!(game.world.entities.len(), before);
+    assert_eq!(game.blueprints.events.errors, 1);
+
+    // With them it pastes (the blueprint's origin is the middle of the
+    // copy) and pays.
+    game.world
+        .hub_goals
+        .stored_shapes
+        .add(shapez_sim::blueprint::BLUEPRINT_SHAPE_KEY, 50);
+    click(&mut game, p, MouseButton::Left);
+    assert_eq!(game.world.entities.len(), before + 4);
+    assert_eq!(
+        game.world
+            .hub_goals
+            .stored_shapes
+            .get(shapez_sim::blueprint::BLUEPRINT_SHAPE_KEY),
+        32
+    );
+    let pasted: Vec<_> = (2..8)
+        .filter_map(|x| building_at(&game.world, x, 3))
+        .collect();
+    assert_eq!(pasted.len(), 4, "{pasted:?}");
+
+    // R turns it clockwise; the next paste goes down a column.
+    press(&mut game, Key::ch('R'));
+    let p = tile_pos(&game, 12, 3);
+    click(&mut game, p, MouseButton::Left);
+    let column: Vec<_> = (-1..7)
+        .filter_map(|y| building_at(&game.world, 12, y))
+        .collect();
+    assert_eq!(column.len(), 4, "{column:?}");
+    assert!(column.iter().all(|(_, r)| *r == Rotation::R180));
+
+    // A right click lets go of it; V takes the last one up again, and
+    // Escape drops it before opening the menu.
+    click(&mut game, p, MouseButton::Right);
+    assert!(game.blueprints.current().is_none());
+    press(&mut game, Key::ch('V'));
+    assert!(game.blueprints.current().is_some());
+    press(&mut game, Key::Escape);
+    assert!(game.blueprints.current().is_none());
+    assert!(!game.settings_menu.visible);
+
+    // Picking a building drops the blueprint; V with a building in hand
+    // swaps it for the blueprint.
+    press(&mut game, Key::ch('V'));
+    press(&mut game, Key::ch('1'));
+    assert!(game.blueprints.current().is_none());
+    assert_eq!(game.placer.current(), Some(MetaBuilding::Belt));
+    press(&mut game, Key::ch('V'));
+    assert!(game.blueprints.current().is_some());
+    assert_eq!(game.placer.current(), None);
+    frames(&mut game, 2);
+    assert!(game.blueprints.current().is_some());
+
+    // A cut is free to paste once.
+    press(&mut game, Key::Escape);
+    select(&mut game);
+    press(&mut game, Key::ch('X'));
+    assert_eq!(game.world.entities.len(), before + 4);
+    let held = game.blueprints.current().expect("the cut");
+    assert!(held.is_effectively_free());
+    let p = tile_pos(&game, 4, -9);
+    click(&mut game, p, MouseButton::Left);
+    assert_eq!(game.world.entities.len(), before + 8);
+    assert_eq!(
+        game.world
+            .hub_goals
+            .stored_shapes
+            .get(shapez_sim::blueprint::BLUEPRINT_SHAPE_KEY),
+        14,
+        "a cut pastes free once"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

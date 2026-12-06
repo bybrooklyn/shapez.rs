@@ -6,7 +6,8 @@
 #   UPSTREAM=/path/to/built/shapez-ce xvfb-run -a -s "-screen 0 1600x900x24" \
 #       tools/parity/input_run.sh OUTDIR [SCRIPT.txt...]
 #
-# Scripts default to tools/parity/input/*.txt.
+# Scripts default to tools/parity/input/*.txt. PARITY_SCENE picks the
+# savegame (a parity_shot scene, `fresh` by default).
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
@@ -27,7 +28,7 @@ for script in "${scripts[@]}"; do
     dir="$out/$name"
     rm -rf "$dir"
     mkdir -p "$dir/ours/shapez-ce/saves" "$dir/upstream/shapez-ce/saves"
-    "$shot" save fresh "$dir/ours/shapez-ce/saves"
+    "$shot" save "${PARITY_SCENE:-fresh}" "$dir/ours/shapez-ce/saves"
     cp "$dir/ours/shapez-ce/saves/"* "$dir/upstream/shapez-ce/saves/"
     SHOT_DIR="$dir/ours" "$replay" "$dir/ours/shapez-ce/saves" "$script" > "$dir/ours.json"
     SHOT_DIR="$dir/upstream" node "$here/upstream_input.mjs" "$dir/upstream" "$script" > "$dir/upstream.json"
