@@ -30,6 +30,7 @@ pub const BELT_ANIM_COUNT: usize = 14;
 
 /// Building sprites (`sprites/buildings/*.png`) the ported buildings use.
 pub const BUILDING_SPRITES: &[&str] = &[
+    "analyzer",
     "balancer",
     "balancer-merger",
     "balancer-merger-inverse",
@@ -38,9 +39,18 @@ pub const BUILDING_SPRITES: &[&str] = &[
     "belt_left",
     "belt_right",
     "belt_top",
+    "comparator",
+    "constant_signal",
     "cutter",
     "cutter-quad",
+    "display",
+    "filter",
     "hub",
+    "lever",
+    "logic_gate",
+    "logic_gate-not",
+    "logic_gate-or",
+    "logic_gate-xor",
     "miner",
     "miner-chainable",
     "mixer",
@@ -48,16 +58,25 @@ pub const BUILDING_SPRITES: &[&str] = &[
     "painter-double",
     "painter-mirrored",
     "painter-quad",
+    "reader",
     "rotator",
     "rotator-ccw",
     "rotator-rotate180",
     "stacker",
     "storage",
+    "transistor",
+    "transistor-mirrored",
     "trash",
     "underground_belt_entry",
     "underground_belt_entry-tier2",
     "underground_belt_exit",
     "underground_belt_exit-tier2",
+    "virtual_processor",
+    "virtual_processor-painter",
+    "virtual_processor-rotator",
+    "virtual_processor-stacker",
+    "virtual_processor-unstacker",
+    "wire_tunnel",
 ];
 
 /// `sprites/misc/*.png` used here.
@@ -65,6 +84,7 @@ pub const MISC_SPRITES: &[&str] = &[
     "hub_direction_indicator",
     "processor_disabled",
     "processor_disconnected",
+    "reader_overlay",
     "slot_bad_arrow",
     "slot_good_arrow",
     "storage_overlay",
@@ -88,6 +108,51 @@ pub const BUILDING_ICONS: &[&str] = &[
     "lever",
     "filter",
     "display",
+    "wire",
+    "wire_tunnel",
+    "constant_signal",
+    "logic_gate",
+    "virtual_processor",
+    "analyzer",
+    "comparator",
+    "transistor",
+];
+
+/// `sprites/wires/*.png` drawn at a tile's size (192 px upstream), packed
+/// at [`SPRITE_TILE_PX`].
+pub const WIRE_TILE_SPRITES: &[&str] = &[
+    "lever_on",
+    "logical_acceptor",
+    "logical_ejector",
+    "sets/conflict_cross",
+    "sets/conflict_forward",
+    "sets/conflict_split",
+    "sets/conflict_turn",
+    "sets/first_cross",
+    "sets/first_forward",
+    "sets/first_split",
+    "sets/first_turn",
+    "sets/second_cross",
+    "sets/second_forward",
+    "sets/second_split",
+    "sets/second_turn",
+];
+
+/// Smaller `sprites/wires/*.png`, packed as they are.
+pub const WIRE_SMALL_SPRITES: &[&str] = &[
+    "boolean_false",
+    "boolean_true",
+    "display/blue",
+    "display/cyan",
+    "display/green",
+    "display/purple",
+    "display/red",
+    "display/white",
+    "display/yellow",
+    "network_conflict",
+    "network_empty",
+    "overlay_tile",
+    "wires_preview",
 ];
 
 /// `res/ui/icons/*.png` the HUD uses.
@@ -228,6 +293,18 @@ impl Assets {
             let (w, h) = (image.width / 2, image.height / 2);
             images.push((format!("misc/{name}"), image.resized(w.max(1), h.max(1))));
             lq_scales.push((format!("misc/{name}"), 2));
+        }
+        for name in WIRE_TILE_SPRITES {
+            let image = sprite(
+                format!("wires/{name}.png"),
+                Some((SPRITE_TILE_PX, SPRITE_TILE_PX)),
+            )?;
+            images.push((format!("wires/{name}"), image));
+            lq_scales.push((format!("wires/{name}"), 2));
+        }
+        for name in WIRE_SMALL_SPRITES {
+            let image = sprite(format!("wires/{name}.png"), None)?;
+            images.push((format!("wires/{name}"), image));
         }
         for name in BUILDING_ICONS {
             let rel = format!("res/ui/building_icons/{name}.png");
@@ -651,5 +728,24 @@ fn lock_arrow_image(dims: u32) -> Image {
         width: dims,
         height: dims,
         data: pixmap.take(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_sprite_loads_and_leaves_room_for_shapes_and_glyphs() {
+        let assets = Assets::load_default().expect("sprites load");
+        for name in BUILDING_SPRITES {
+            assets.sprite(&format!("buildings/{name}"));
+        }
+        for name in WIRE_TILE_SPRITES.iter().chain(WIRE_SMALL_SPRITES) {
+            assets.sprite(&format!("wires/{name}"));
+        }
+        let fill = assets.atlas.fill();
+        eprintln!("static atlas fill: {fill:.3}");
+        assert!(fill < 0.6, "the static sprites fill {fill:.3} of the atlas");
     }
 }

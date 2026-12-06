@@ -8,11 +8,15 @@
 //!    miners), then per chunk the static layer (building sprites, storage
 //!    overlays, processor overlays).
 //! 4. `hub.draw`: the goal on the hub.
+//! 5. `wiresOverlay.draw`: the green tint over the map while the wires layer
+//!    is shown (it fades), then on the wires layer per chunk the wires,
+//!    the wires-layer buildings and every pin
+//!    (`map.drawWiresForegroundLayer`).
 //!
 //! Below zoom 0.9 the map overview fades in instead (`drawOverlay`).
 //!
 //! Not drawn yet: belt underlays (balancer), item acceptor animations (the
-//! simulation doesn't track them), the wires layer.
+//! simulation doesn't track them).
 
 use std::collections::HashSet;
 use std::f32::consts::PI;
@@ -21,7 +25,8 @@ use std::hash::{Hash, Hasher};
 use shapez_sim::building::{MetaBuilding, Variant, building_data};
 use shapez_sim::entity::{StaticMapEntity, UndergroundMode};
 use shapez_sim::item_processor::ProcessingRequirement;
-use shapez_sim::map::CHUNK_SIZE;
+use shapez_sim::map::{CHUNK_SIZE, Layer};
+use shapez_sim::wires::{PinType, WireType, is_truthy_item};
 use shapez_sim::{Color, Direction, Entity, Item, MapResource, Rotation, World};
 
 use crate::atlas::Region;
@@ -64,6 +69,12 @@ pub struct Theme {
     pub overview_empty: u32,
     pub overview_filled: u32,
     pub overview_belt: u32,
+    /// `wires.overlayColor`: the tint over the overview on the wires layer.
+    pub wires_overlay: Rgba,
+    /// `wires.previewColor`: the wires seen through the layer preview.
+    pub wires_preview: Rgba,
+    /// `wires.highlightColor`: the network under the mouse.
+    pub wires_highlight: Rgba,
 }
 
 impl Theme {
@@ -80,6 +91,9 @@ impl Theme {
         overview_empty: 0xa6afbb,
         overview_filled: 0xc5ccd6,
         overview_belt: 0x777777,
+        wires_overlay: Rgba::from_rgba(97, 161, 152, 0.75),
+        wires_preview: Rgba::from_rgba(97, 161, 152, 0.4),
+        wires_highlight: Rgba::from_rgba(72, 137, 255, 1.0),
     };
 
     /// `themes/dark.json`.
@@ -95,6 +109,9 @@ impl Theme {
         overview_empty: 0x444856,
         overview_filled: 0x646b7d,
         overview_belt: 0x9096a3,
+        wires_overlay: Rgba::from_rgba(97, 161, 152, 0.75),
+        wires_preview: Rgba::from_rgba(97, 161, 152, 0.5),
+        wires_highlight: Rgba::from_rgba(0, 0, 255, 0.5),
     };
 
     /// `getBackgroundColorAsResource()` for an item, if it has one.
@@ -162,7 +179,7 @@ pub fn building_sprite(entity: &Entity) -> Option<String> {
         v => format!("-{}", v.name()),
     };
     Some(match data.meta {
-        MetaBuilding::Belt => return None,
+        MetaBuilding::Belt | MetaBuilding::Wire => return None,
         MetaBuilding::UndergroundBelt => {
             let mode = match entity.underground_belt.as_ref().map(|u| u.mode) {
                 Some(UndergroundMode::Receiver) => "exit",
@@ -172,6 +189,40 @@ pub fn building_sprite(entity: &Entity) -> Option<String> {
         }
         meta => format!("{}{}", meta.id(), suffix(data.variant)),
     })
+}
+
+/// `staticComp.getSprite()`: the sprite the static entity systems draw;
+/// belts, wires and levers draw themselves.
+pub fn static_sprite(entity: &Entity) -> Option<String> {
+    if building_data(entity.static_map.code).meta == MetaBuilding::Lever {
+        return None;
+    }
+    building_sprite(entity)
+}
+
+/// The wire sprite set of a wire (`sprites/wires/sets/{set}_{type}`),
+/// for `"first"`, `"second"` or `"conflict"`.
+pub fn wire_sprite(set: &str, wire_type: WireType) -> String {
+    format!("wires/sets/{set}_{}", wire_type.name())
+}
+
+/// `getSpriteSetAndOpacityForWire`: the set and the alpha a wire is drawn
+/// with, from its network.
+pub fn wire_sprite_and_opacity(world: &World, entity: &Entity) -> Option<(String, f32)> {
+    let wire = entity.wire.as_ref()?;
+    let Some(net) = wire.linked_network else {
+        return Some((wire_sprite(wire.variant.name(), wire.wire_type), 0.5));
+    };
+    let network = world.wires.network(net);
+    if network.value_conflict {
+        return Some((wire_sprite("conflict", wire.wire_type), 1.0));
+    }
+    let opacity = if is_truthy_item(network.current_value.as_ref()) {
+        1.0
+    } else {
+        0.5
+    };
+    Some((wire_sprite(wire.variant.name(), wire.wire_type), opacity))
 }
 
 /// `getSilhouetteColor(variant, rotationVariant)`.
@@ -268,6 +319,20 @@ pub fn overlay_matrix(entity: &Entity) -> Option<Matrix> {
                 [0, 1, 0, 0, 1, 0, 1, 1, 1]
             }
         }
+        (MetaBuilding::Wire, _) => match entity.wire.as_ref()?.wire_type {
+            WireType::Forward => [0, 1, 0, 0, 1, 0, 0, 1, 0],
+            WireType::Split => [0, 0, 0, 1, 1, 1, 0, 1, 0],
+            WireType::Turn => [0, 0, 0, 0, 1, 1, 0, 1, 0],
+            WireType::Cross => [0, 1, 0, 1, 1, 1, 0, 1, 0],
+        },
+        (MetaBuilding::WireTunnel, _) => [0, 1, 0, 1, 1, 1, 0, 1, 0],
+        (MetaBuilding::ConstantSignal, _) => [0, 1, 0, 1, 1, 1, 1, 1, 1],
+        (MetaBuilding::LogicGate, Variant::Not) => [0, 1, 0, 0, 1, 0, 0, 1, 0],
+        (MetaBuilding::LogicGate, _) => [0, 1, 0, 1, 1, 1, 0, 1, 1],
+        (MetaBuilding::Reader, _) => [0, 1, 0, 0, 1, 0, 0, 1, 0],
+        (MetaBuilding::Transistor, Variant::Mirrored) => [0, 1, 0, 0, 1, 1, 0, 1, 0],
+        (MetaBuilding::Transistor, _) => [0, 1, 0, 1, 1, 0, 0, 1, 0],
+        (MetaBuilding::Analyzer, _) => [1, 1, 0, 1, 1, 1, 0, 1, 0],
         _ => return None,
     };
     Some(rotated_matrix(base, entity.static_map.rotation))
@@ -282,6 +347,8 @@ fn live(world: &World, id: shapez_sim::EntityId) -> &Entity {
 pub struct Scene {
     /// `GameCore.overlayAlpha`: how far the map overview has faded in.
     pub overlay_alpha: f32,
+    /// `HUDWiresOverlay.currentAlpha`: how far the wires tint has faded in.
+    pub wires_alpha: f32,
     pub settings: ViewSettings,
     /// The tile under the mouse (`app.mousePosition`), which the
     /// simplified belts animate.
@@ -306,6 +373,7 @@ impl Scene {
     pub fn new() -> Scene {
         Scene {
             overlay_alpha: 0.0,
+            wires_alpha: 0.0,
             settings: ViewSettings::default(),
             mouse_tile: None,
         }
@@ -324,6 +392,17 @@ impl Scene {
         if world.entities.len() > 5000 {
             self.overlay_alpha = desired;
         }
+        // `HUDWiresOverlay.update`.
+        let desired_wires = if world.current_layer == Layer::Wires {
+            1.0
+        } else {
+            0.0
+        };
+        self.wires_alpha = if world.entities.len() > 5000 {
+            desired_wires
+        } else {
+            self.wires_alpha + (desired_wires - self.wires_alpha) * 0.12
+        };
         if self.overlay_alpha < 0.99 {
             let (x0, y0, x1, y1) = visible_chunk_range(camera, 1);
             for cx in x0..=x1 {
@@ -373,6 +452,10 @@ impl Scene {
             frame.draw_belt_items();
             frame.draw_foreground();
             frame.draw_hubs();
+            frame.draw_wires_overlay(self.wires_alpha);
+            if world.current_layer == Layer::Wires {
+                frame.draw_wires_foreground();
+            }
         }
         if self.overlay_alpha > 0.01 {
             frame.draw_overlay(self.overlay_alpha);
@@ -418,6 +501,17 @@ impl Frame<'_, '_, '_> {
 
     /// `drawSpriteOnBoundsClipped(parameters, sprite, extrudePixels)`.
     fn draw_on_bounds(&mut self, sm: &StaticMapEntity, region: &Region, extrude: f32) {
+        self.draw_on_bounds_alpha(sm, region, extrude, 1.0);
+    }
+
+    /// [`Frame::draw_on_bounds`] at `globalAlpha = alpha`.
+    fn draw_on_bounds_alpha(
+        &mut self,
+        sm: &StaticMapEntity,
+        region: &Region,
+        extrude: f32,
+        alpha: f32,
+    ) {
         let bounds = sm.tile_space_bounds();
         let culled = Rect::new(
             bounds.x as f32 * TILE_SIZE - extrude * 4.0,
@@ -440,13 +534,19 @@ impl Frame<'_, '_, '_> {
         );
         let degrees = sm.rotation.degrees();
         if degrees == 0 {
-            self.canvas.sprite(Space::World, region, rect, Rgba::WHITE);
+            self.canvas
+                .sprite(Space::World, region, rect, Rgba::WHITE.with_alpha(alpha));
         } else {
             let pivot = (wx + HALF_TILE, wy + HALF_TILE);
             let angle = degrees as f32 * PI / 180.0;
-            self.canvas
-                .list
-                .sprite_rotated(Space::World, region, rect, pivot, angle, Rgba::WHITE);
+            self.canvas.list.sprite_rotated(
+                Space::World,
+                region,
+                rect,
+                pivot,
+                angle,
+                Rgba::WHITE.with_alpha(alpha),
+            );
         }
     }
 
@@ -705,6 +805,8 @@ impl Frame<'_, '_, '_> {
         }
         for &(cx, cy) in &chunks {
             self.draw_static_entities(cx, cy);
+            self.draw_levers(cx, cy);
+            self.draw_displays(cx, cy);
             self.draw_storage(cx, cy);
             self.draw_processor_overlays(cx, cy);
         }
@@ -809,7 +911,7 @@ impl Frame<'_, '_, '_> {
         let ids = chunk.contained_regular.clone();
         for id in ids {
             let entity = live(self.world, id);
-            let Some(name) = building_sprite(entity) else {
+            let Some(name) = static_sprite(entity) else {
                 continue;
             };
             if !self.drawn.insert((0, id.0)) {
@@ -871,37 +973,179 @@ impl Frame<'_, '_, '_> {
         }
     }
 
-    /// `ItemProcessorOverlaysSystem.drawChunk`: the quad painter wants a
-    /// wire signal; with no wires it always shows the pulsing
-    /// "disconnected" icon.
-    fn draw_processor_overlays(&mut self, cx: i32, cy: i32) {
+    /// `LeverSystem.drawChunk`: the lever, up or down.
+    fn draw_levers(&mut self, cx: i32, cy: i32) {
+        let Some(chunk) = self.world.map.chunk(cx, cy) else {
+            return;
+        };
+        let ids = chunk.contained_regular.clone();
+        for id in ids {
+            let entity = live(self.world, id);
+            let Some(toggled) = entity.lever else {
+                continue;
+            };
+            let key = if toggled {
+                "wires/lever_on"
+            } else {
+                "buildings/lever"
+            };
+            let region = self.canvas.assets.sprite(key);
+            let sm = entity.static_map;
+            self.draw_on_bounds(&sm, &region, 0.0);
+        }
+    }
+
+    /// `DisplaySystem.drawChunk`: what a display's network carries, as a
+    /// colored square or a shape (`getDisplayItem`).
+    fn draw_displays(&mut self, cx: i32, cy: i32) {
         let Some(chunk) = self.world.map.chunk(cx, cy) else {
             return;
         };
         let mut draws = Vec::new();
         for &id in &chunk.contained_regular {
             let entity = live(self.world, id);
-            let Some(processor) = &entity.item_processor else {
+            if !entity.display {
+                continue;
+            }
+            let Some(pins) = &entity.wired_pins else {
                 continue;
             };
-            if processor.processing_requirement != Some(ProcessingRequirement::PainterQuad) {
+            let Some(network) = self.world.wires.slot_network(pins, 0) else {
+                continue;
+            };
+            if !network.has_value() {
+                continue;
+            }
+            let shown = match network.current_value {
+                Some(Item::Boolean(true)) => Some(Item::Color(Color::White)),
+                Some(Item::Color(Color::Uncolored)) | Some(Item::Boolean(false)) => None,
+                other => other,
+            };
+            if let Some(item) = shown {
+                draws.push((entity.static_map.origin, item));
+            }
+        }
+        for (origin, item) in draws {
+            let x = (origin.x as f32 + 0.5) * TILE_SIZE;
+            let y = (origin.y as f32 + 0.5) * TILE_SIZE;
+            match item {
+                Item::Color(color) => {
+                    let key = format!("wires/display/{}", color.name());
+                    self.canvas
+                        .named_centered(Space::World, &key, x, y, TILE_SIZE, 1.0);
+                }
+                Item::Shape(shape) => {
+                    if self.visible_circle(x, y, 15.0) {
+                        self.canvas.shape(Space::World, &shape, x, y, 30.0, 1.0);
+                    }
+                }
+                Item::Boolean(_) => {}
+            }
+        }
+    }
+
+    /// `visibleRect.containsCircle(x, y, radius)`.
+    fn visible_circle(&self, x: f32, y: f32, radius: f32) -> bool {
+        let v = self.visible;
+        x + radius >= v.x && x - radius <= v.x + v.w && y + radius >= v.y && y - radius <= v.y + v.h
+    }
+
+    /// `ItemProcessorOverlaysSystem.drawChunk`: the quad painter's and the
+    /// filter's pulsing "disconnected" or "disabled" icon, and the belt
+    /// reader's plate with its throughput.
+    fn draw_processor_overlays(&mut self, cx: i32, cy: i32) {
+        let Some(chunk) = self.world.map.chunk(cx, cy) else {
+            return;
+        };
+        enum Overlay {
+            Requirement { connected: bool },
+            Reader(f64),
+        }
+        let mut draws = Vec::new();
+        for &id in &chunk.contained_regular {
+            let entity = live(self.world, id);
+            let quad = entity.item_processor.as_ref().is_some_and(|p| {
+                p.processing_requirement == Some(ProcessingRequirement::PainterQuad)
+            });
+            let reader = entity.belt_reader.as_ref();
+            let filter = entity.item_processor.is_none() && entity.filter.is_some();
+            if !quad && reader.is_none() && !filter {
                 continue;
             }
             if !self.drawn.insert((2, id.0)) {
                 continue;
             }
-            draws.push(entity.static_map.origin);
+            let origin = entity.static_map.origin;
+            if quad || filter {
+                // `drawConnectedSlotRequirement`, `drawIfFalse` for the
+                // painter only.
+                let mut connected = false;
+                let mut hidden = false;
+                if let Some(pins) = &entity.wired_pins {
+                    for i in 0..pins.slots.len() {
+                        let Some(network) = self.world.wires.slot_network(pins, i) else {
+                            continue;
+                        };
+                        if network.has_value() {
+                            connected = true;
+                            if is_truthy_item(network.current_value.as_ref()) || filter {
+                                hidden = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if !hidden {
+                    draws.push((origin, Overlay::Requirement { connected }));
+                }
+            }
+            if let Some(reader) = reader {
+                draws.push((origin, Overlay::Reader(reader.last_throughput)));
+            }
         }
         let pulse = smooth_pulse(self.world.time.now()) as f32;
-        for origin in draws {
-            self.canvas.named_centered(
-                Space::World,
-                "misc/processor_disconnected",
-                (origin.x as f32 + 0.5) * TILE_SIZE,
-                (origin.y as f32 + 0.5) * TILE_SIZE,
-                TILE_SIZE * (0.7 + 0.2 * pulse),
-                0.6 + 0.4 * pulse,
-            );
+        for (origin, overlay) in draws {
+            let x = (origin.x as f32 + 0.5) * TILE_SIZE;
+            let y = (origin.y as f32 + 0.5) * TILE_SIZE;
+            match overlay {
+                Overlay::Requirement { connected } => {
+                    let key = if connected {
+                        "misc/processor_disabled"
+                    } else {
+                        "misc/processor_disconnected"
+                    };
+                    self.canvas.named_centered(
+                        Space::World,
+                        key,
+                        x,
+                        y,
+                        TILE_SIZE * (0.7 + 0.2 * pulse),
+                        0.6 + 0.4 * pulse,
+                    );
+                }
+                Overlay::Reader(throughput) => {
+                    self.canvas.named_centered(
+                        Space::World,
+                        "misc/reader_overlay",
+                        x,
+                        y,
+                        TILE_SIZE,
+                        1.0,
+                    );
+                    let text = format!("{}", crate::format::round1_digit(throughput))
+                        .replace('.', &crate::translations::t("global.decimalSeparator"));
+                    self.canvas.text(
+                        Space::World,
+                        &text,
+                        x,
+                        (origin.y as f32 + 0.62) * TILE_SIZE,
+                        10.0,
+                        true,
+                        Rgba::hex(0x333439),
+                        Align::Center,
+                    );
+                }
+            }
         }
     }
 
@@ -1073,6 +1317,170 @@ impl Frame<'_, '_, '_> {
         );
     }
 
+    // ---- 5. Wires ------------------------------------------------------
+
+    /// `HUDWiresOverlay.draw`: an `"overlay"` composite of a teal over the
+    /// whole view, then the overlay tile repeated once per tile (or a flat
+    /// teal without the tile grid), all at the fade's alpha.
+    fn draw_wires_overlay(&mut self, alpha: f32) {
+        if alpha < 0.02 {
+            return;
+        }
+        let [vw, vh] = self.canvas.camera.viewport;
+        self.canvas.list.backdrop_overlay(
+            Rect::new(0.0, 0.0, vw, vh),
+            Rgba::from_rgba(50, 200, 150, alpha),
+        );
+        let v = self.visible;
+        if !self.settings.tile_grid {
+            self.canvas
+                .fill(Space::World, v, Rgba::from_rgba(78, 137, 125, 0.75 * alpha));
+            return;
+        }
+        let region = self.canvas.assets.sprite("wires/overlay_tile");
+        let x0 = (v.x / TILE_SIZE).floor() as i32;
+        let y0 = (v.y / TILE_SIZE).floor() as i32;
+        let x1 = ((v.x + v.w) / TILE_SIZE).ceil() as i32;
+        let y1 = ((v.y + v.h) / TILE_SIZE).ceil() as i32;
+        let tint = Rgba::WHITE.with_alpha(alpha);
+        for ty in y0..y1 {
+            for tx in x0..x1 {
+                let rect = Rect::new(
+                    tx as f32 * TILE_SIZE,
+                    ty as f32 * TILE_SIZE,
+                    TILE_SIZE,
+                    TILE_SIZE,
+                );
+                self.canvas.sprite(Space::World, &region, rect, tint);
+            }
+        }
+    }
+
+    /// `MapChunkView.drawWiresForegroundLayer` for every visible chunk.
+    fn draw_wires_foreground(&mut self) {
+        for (cx, cy) in self.chunks(1) {
+            let Some(chunk) = self.world.map.chunk(cx, cy) else {
+                continue;
+            };
+            let (tx0, ty0) = (chunk.tile_x, chunk.tile_y);
+            let mut grid = Vec::new();
+            for y in 0..CHUNK_SIZE {
+                for x in 0..CHUNK_SIZE {
+                    if let Some(id) = chunk.layer_content(tx0 + x, ty0 + y, Layer::Wires) {
+                        grid.push(id);
+                    }
+                }
+            }
+            // `WireSystem.drawChunk`.
+            for &id in &grid {
+                let entity = live(self.world, id);
+                let Some((key, opacity)) = wire_sprite_and_opacity(self.world, entity) else {
+                    continue;
+                };
+                let region = self.canvas.assets.sprite(&key);
+                let sm = entity.static_map;
+                self.draw_on_bounds_alpha(&sm, &region, 0.0, opacity);
+            }
+            // `StaticMapEntitySystem.drawWiresChunk`.
+            let mut drawn = HashSet::new();
+            for &id in &grid {
+                if !drawn.insert(id) {
+                    continue;
+                }
+                let entity = live(self.world, id);
+                let Some(name) = static_sprite(entity) else {
+                    continue;
+                };
+                let region = self.canvas.assets.sprite(&format!("buildings/{name}"));
+                let sm = entity.static_map;
+                self.draw_on_bounds(&sm, &region, 2.0);
+            }
+            self.draw_pins(cx, cy);
+        }
+    }
+
+    /// `WiredPinsSystem.drawChunk`: each pin in this chunk and the value it
+    /// carries.
+    fn draw_pins(&mut self, cx: i32, cy: i32) {
+        let Some(chunk) = self.world.map.chunk(cx, cy) else {
+            return;
+        };
+        let (tx0, ty0) = (chunk.tile_x, chunk.tile_y);
+        let mut draws = Vec::new();
+        for &id in &chunk.contained_entities {
+            let entity = live(self.world, id);
+            let Some(pins) = &entity.wired_pins else {
+                continue;
+            };
+            let sm = &entity.static_map;
+            // `getRenderPins`.
+            let render_pins = !matches!(
+                building_data(sm.code).meta,
+                MetaBuilding::ConstantSignal
+                    | MetaBuilding::LogicGate
+                    | MetaBuilding::VirtualProcessor
+                    | MetaBuilding::Transistor
+                    | MetaBuilding::Analyzer
+                    | MetaBuilding::Comparator
+            );
+            for slot in &pins.slots {
+                let tile = sm.local_tile_to_world(slot.pos);
+                if tile.x < tx0
+                    || tile.x >= tx0 + CHUNK_SIZE
+                    || tile.y < ty0
+                    || tile.y >= ty0 + CHUNK_SIZE
+                {
+                    continue;
+                }
+                let x = (tile.x as f32 + 0.5) * TILE_SIZE;
+                let y = (tile.y as f32 + 0.5) * TILE_SIZE;
+                if !self.visible_circle(x, y, HALF_TILE) {
+                    continue;
+                }
+                let degrees = sm.rotation.degrees() + slot.direction.to_angle().degrees();
+                draws.push((
+                    x,
+                    y,
+                    degrees as f32 * PI / 180.0,
+                    render_pins.then_some(slot.kind),
+                    slot.value,
+                ));
+            }
+        }
+        for (x, y, angle, kind, value) in draws {
+            if let Some(kind) = kind {
+                let key = match kind {
+                    PinType::Ejector => "wires/logical_ejector",
+                    PinType::Acceptor => "wires/logical_acceptor",
+                };
+                let region = self.canvas.assets.sprite(key);
+                let size = TILE_SIZE + 2.0;
+                self.canvas.list.sprite_rotated(
+                    Space::World,
+                    &region,
+                    Rect::new(x - size / 2.0, y - size / 2.0, size, size),
+                    (x, y),
+                    angle,
+                    Rgba::WHITE,
+                );
+            }
+            let Some(value) = value else {
+                continue;
+            };
+            // `new Vector(0, -9.1).rotated(effectiveRotation)`.
+            let (ox, oy) = (9.1 * angle.sin(), -9.1 * angle.cos());
+            let size = match value {
+                Item::Color(_) => 14.0,
+                _ => 9.0,
+            };
+            let (ix, iy) = (x + ox, y + oy);
+            // `drawItemCenteredClipped`.
+            if self.visible_circle(ix, iy, size / 2.0) {
+                self.canvas.item(Space::World, &value, ix, iy, size, 1.0);
+            }
+        }
+    }
+
     // ---- Overview -----------------------------------------------------
 
     /// `MapChunkAggregate.drawOverlay` for every visible aggregate: a
@@ -1084,16 +1492,18 @@ impl Frame<'_, '_, '_> {
         let dims = CHUNK_WORLD * CHUNK_AGGREGATE_SIZE as f32;
         let zoom = self.canvas.camera.zoom;
         for (ax, ay) in self.chunks(CHUNK_AGGREGATE_SIZE) {
+            let wires = world.current_layer == Layer::Wires;
             let key = format!(
-                "agg/{ax}/{ay}/{:x}/{}{}",
+                "agg/{ax}/{ay}/{:x}/{}{}{}",
                 aggregate_hash(world, ax, ay),
                 settings.chunk_borders as u8,
-                (settings.theme == Theme::DARK) as u8
+                (settings.theme == Theme::DARK) as u8,
+                wires as u8
             );
             let region = self
                 .canvas
                 .assets
-                .cached(&key, || aggregate_overlay(world, ax, ay, &settings));
+                .cached(&key, || aggregate_overlay(world, ax, ay, &settings, wires));
             let rect = Rect::new(ax as f32 * dims, ay as f32 * dims, dims, dims);
             self.canvas.list.sprite_crisp(
                 Space::World,
@@ -1103,7 +1513,7 @@ impl Frame<'_, '_, '_> {
             );
 
             let scale = settings.map_resources_scale;
-            if scale > 0.05 && zoom > 0.1 {
+            if !wires && scale > 0.05 && zoom > 0.1 {
                 let diameter = (70.0 / zoom.powf(0.35)) * (0.2 + 2.0 * scale);
                 for dx in 0..CHUNK_AGGREGATE_SIZE {
                     for dy in 0..CHUNK_AGGREGATE_SIZE {
@@ -1153,7 +1563,7 @@ fn aggregate_hash(world: &World, ax: i32, ay: i32) -> u64 {
             };
             1u8.hash(&mut h);
             chunk.contained_entities.len().hash(&mut h);
-            for &id in &chunk.contained_regular {
+            for &id in &chunk.contained_entities {
                 let e = world.entities.get(id).expect("live entity");
                 id.0.hash(&mut h);
                 e.static_map.code.0.hash(&mut h);
@@ -1168,7 +1578,13 @@ fn aggregate_hash(world: &World, ax: i32, ay: i32) -> u64 {
 }
 
 /// `generateOverlayBuffer` for an aggregate: 4x4 chunks at 3 px per tile.
-fn aggregate_overlay(world: &World, ax: i32, ay: i32, settings: &ViewSettings) -> Image {
+fn aggregate_overlay(
+    world: &World,
+    ax: i32,
+    ay: i32,
+    settings: &ViewSettings,
+    wires: bool,
+) -> Image {
     let theme = &settings.theme;
     let res = CHUNK_OVERLAY_RES;
     let chunk_px = CHUNK_SIZE as u32 * res;
@@ -1224,7 +1640,7 @@ fn aggregate_overlay(world: &World, ax: i32, ay: i32, settings: &ViewSettings) -
                         .lower_layer_at(tx, ty)
                         .map(resource_item)
                         .and_then(|i| theme.resource_background(&i));
-                    if let Some(id) = chunk.layer_content(tx, ty, shapez_sim::Layer::Regular) {
+                    if let Some(id) = chunk.layer_content(tx, ty, Layer::Regular) {
                         let entity = world.entities.get(id).expect("live entity");
                         let data = building_data(entity.static_map.code);
                         let color =
@@ -1248,6 +1664,44 @@ fn aggregate_overlay(world: &World, ax: i32, ay: i32, settings: &ViewSettings) -
                     }
                     if let Some(bg) = lower {
                         fill(&mut image, px, py, res, res, bg);
+                    }
+                }
+            }
+            if wires {
+                // The wires tint, then every wires-layer tile on it.
+                let [r, g, b, a] = theme.wires_overlay.0;
+                for y in yoffs..yoffs + chunk_px {
+                    for x in xoffs..xoffs + chunk_px {
+                        let i = ((y * size + x) * 4) as usize;
+                        for (c, v) in [r, g, b].into_iter().enumerate() {
+                            let dst = image.data[i + c] as f32 / 255.0;
+                            image.data[i + c] = ((v * a + dst * (1.0 - a)) * 255.0).round() as u8;
+                        }
+                    }
+                }
+                for x in 0..CHUNK_SIZE {
+                    for y in 0..CHUNK_SIZE {
+                        let (tx, ty) = (chunk.tile_x + x, chunk.tile_y + y);
+                        let Some(id) = chunk.layer_content(tx, ty, Layer::Wires) else {
+                            continue;
+                        };
+                        let entity = world.entities.get(id).expect("live entity");
+                        let (px, py) = (xoffs + x as u32 * res, yoffs + y as u32 * res);
+                        let data = building_data(entity.static_map.code);
+                        let color =
+                            silhouette_color(theme, data.meta, data.variant, data.rotation_variant);
+                        match overlay_matrix(entity) {
+                            Some(matrix) => {
+                                for mx in 0..3 {
+                                    for my in 0..3 {
+                                        if matrix[(mx + my * 3) as usize] != 0 {
+                                            fill(&mut image, px + mx, py + my, 1, 1, color);
+                                        }
+                                    }
+                                }
+                            }
+                            None => fill(&mut image, px, py, res, res, color),
+                        }
                     }
                 }
             }

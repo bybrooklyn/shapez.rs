@@ -1,9 +1,10 @@
 //! Screenshots for comparing shapez.rs with upstream, frame for frame.
 //!
 //! - `parity_shot save SCENE SAVES_DIR` writes a savegame in upstream's
-//!   format (scenes: `fresh`, `factory`, `blueprints`), and with `$PARITY_SETTINGS` set
+//!   format (scenes: `fresh`, `factory`, `blueprints`, `wires`), and with `$PARITY_SETTINGS` set
 //!   (`id=value,...`) the app settings beside it.
-//! - `$PARITY_OPEN` (`shop`, `statistics`) opens that dialog for the shot.
+//! - `$PARITY_OPEN` (`shop`, `statistics`, `signal`) opens that dialog for
+//!   the shot; `$PARITY_LAYER=wires` shows the wires layer.
 //! - `parity_shot shot SAVES_DIR OUT.png [WIDTH HEIGHT]` opens the newest
 //!   savegame there and renders one frame of it, HUD included, offscreen.
 //!
@@ -52,6 +53,9 @@ fn save(scene: &str, dir: PathBuf) {
                 .stored_shapes
                 .add(shapez_sim::blueprint::BLUEPRINT_SHAPE_KEY, 30);
         }
+        // Everything unlocked and a few wire circuits: a red constant
+        // signal into a display, a lever into another, and a NOT gate.
+        "wires" => build_wires(&mut game.world),
         other => panic!("unknown scene {other}"),
     }
     game.save().expect("save");
@@ -82,8 +86,32 @@ fn shot(dir: PathBuf, out: PathBuf, w: u32, h: u32) {
             let now = game.realtime;
             game.statistics.show(&game.world, &game.extras, now);
         }
+        // The first constant signal's edit dialog (wires scene).
+        Ok("signal") => {
+            let id = game
+                .world
+                .entities
+                .iter()
+                .find(|e| e.constant_signal.is_some())
+                .map(|e| e.uid)
+                .expect("a constant signal");
+            let now = game.realtime;
+            shapez_app::constant_signal::open(
+                &mut game.dialogs,
+                &game.world,
+                &game.extras.pinned_shapes,
+                id,
+                false,
+                now,
+            );
+        }
         Ok(other) => panic!("unknown PARITY_OPEN {other}"),
         Err(_) => {}
+    }
+    // $PARITY_LAYER=wires: the wires layer, its overlay faded fully in.
+    let wires = std::env::var("PARITY_LAYER").as_deref() == Ok("wires");
+    if wires {
+        game.world.current_layer = shapez_sim::Layer::Wires;
     }
     // $PARITY_REWARDS: upstream reward keys (`reward_rotator_ccw,...`)
     // granted in both games.
@@ -115,6 +143,11 @@ fn shot(dir: PathBuf, out: PathBuf, w: u32, h: u32) {
     }
     game.realtime += 1.0;
     game.frame(0.0);
+    if wires {
+        for _ in 0..60 {
+            game.frame(0.0);
+        }
+    }
     let camera = game.camera;
     game.draw();
     renderer.upload(&gpu, &game.assets.atlas.take_uploads());
@@ -143,6 +176,45 @@ fn env_settings() -> Option<shapez_save::AppSettings> {
 }
 
 /// A miner on the first goal's shape and a belt into the hub.
+fn build_wires(world: &mut World) {
+    use shapez_sim::building::{MetaBuilding as M, Variant};
+    use shapez_sim::{Rotation as R, TileVec};
+    world
+        .hub_goals
+        .gained_rewards
+        .extend(shapez_sim::levels::Reward::ALL);
+    let mut place = |meta, x, y, r| {
+        world
+            .place_building_like_player(meta, TileVec::new(x, y), r, Variant::Default)
+            .expect("placed")
+    };
+    let signal = place(M::ConstantSignal, 2, -3, R::R90);
+    for x in 3..7 {
+        place(M::Wire, x, -3, R::R90);
+    }
+    place(M::Display, 7, -3, R::R90);
+    let lever = place(M::Lever, 2, -1, R::R90);
+    for x in 3..5 {
+        place(M::Wire, x, -1, R::R90);
+    }
+    place(M::LogicGate, 5, -1, R::R90);
+    place(M::Wire, 6, -1, R::R90);
+    place(M::Display, 7, -1, R::R90);
+    for y in -1..2 {
+        place(M::Wire, 3, y + 1, R::R180);
+    }
+    if let Some(s) = world
+        .entities
+        .get_mut(signal)
+        .and_then(|e| e.constant_signal.as_mut())
+    {
+        *s = Some(shapez_sim::Item::Color(shapez_sim::Color::Red));
+    }
+    if let Some(l) = world.entities.get_mut(lever).and_then(|e| e.lever.as_mut()) {
+        *l = true;
+    }
+}
+
 fn build_demo_factory(world: &mut World) {
     let goal = world.hub_goals.current_goal.definition;
     let mut best = None;

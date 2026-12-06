@@ -659,3 +659,130 @@ fn copying_rotating_and_pasting_a_blueprint() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn wires_layer_levers_and_constant_signals() {
+    use shapez_sim::color::Color;
+    use shapez_sim::item::Item;
+    use shapez_sim::levels::Reward;
+
+    let dir = temp_dir("wires");
+    let mut game = new_game(&dir);
+    frames(&mut game, 2);
+    game.camera.zoom = 1.0;
+    game.camera.center = [0.0, 0.0];
+
+    // E does nothing until the wires are unlocked.
+    press(&mut game, Key::ch('E'));
+    assert_eq!(game.world.current_layer, Layer::Regular);
+    game.world.hub_goals.gained_rewards.extend(Reward::ALL);
+    press(&mut game, Key::ch('E'));
+    assert_eq!(game.world.current_layer, Layer::Wires);
+
+    // The wires toolbar: 1 is the wire, 3 the constant signal.
+    press(&mut game, Key::ch('1'));
+    assert_eq!(game.placer.current(), Some(MetaBuilding::Wire));
+    press(&mut game, Key::ch('3'));
+    assert_eq!(game.placer.current(), Some(MetaBuilding::ConstantSignal));
+
+    // Placing one asks for its value; an empty or wrong value is refused.
+    let p = tile_pos(&game, 2, 2);
+    click(&mut game, p, MouseButton::Left);
+    let signal = game
+        .world
+        .map
+        .layer_content_xy(2, 2, Layer::Wires)
+        .expect("the constant signal");
+    assert!(game.dialogs.is_open());
+    press(&mut game, Key::Enter);
+    assert!(game.dialogs.is_open(), "an empty value is invalid");
+    assert!(game.dialogs.error);
+    game.text_input("purple-ish");
+    press(&mut game, Key::Enter);
+    assert!(game.dialogs.is_open());
+    // Backspace and typing over the selection.
+    press(&mut game, Key::Code(8));
+    assert_eq!(game.dialogs.focused_input().unwrap().value, "purple-is");
+    game.key_down(Key::Ctrl);
+    press(&mut game, Key::ch('A'));
+    game.key_up(Key::Ctrl);
+    game.text_input(" Red ");
+    press(&mut game, Key::Enter);
+    assert!(!game.dialogs.is_open());
+    let value = |game: &Game, id| game.world.entities.get(id).unwrap().constant_signal;
+    assert_eq!(value(&game, signal), Some(Some(Item::Color(Color::Red))));
+
+    // Escape on a newly placed one deletes it again (placing let go of
+    // the building).
+    assert_eq!(game.placer.current(), None);
+    press(&mut game, Key::ch('3'));
+    let q = tile_pos(&game, 4, 2);
+    click(&mut game, q, MouseButton::Left);
+    assert!(game.dialogs.is_open());
+    press(&mut game, Key::Escape);
+    assert!(!game.dialogs.is_open());
+    assert!(
+        game.world
+            .map
+            .layer_content_xy(4, 2, Layer::Wires)
+            .is_none()
+    );
+
+    // With nothing in hand a click edits it: the text box starts with the
+    // value, selected; the link opens the shape viewer; picking an item
+    // sets it at once.
+    assert_eq!(game.placer.current(), None);
+    click(&mut game, p, MouseButton::Left);
+    let input = game.dialogs.focused_input().expect("the focused text box");
+    assert_eq!((input.value.as_str(), input.selection()), ("red", (0, 3)));
+    let link = {
+        let mut list = DrawList::default();
+        let canvas = Canvas::new(&mut list, &mut game.assets, game.camera, game.dpr);
+        game.dialogs
+            .link_rect(&canvas)
+            .expect("the shape viewer link")
+    };
+    click(&mut game, center(link), MouseButton::Left);
+    assert_eq!(game.dialogs.open_url, Some("https://viewer.shapez.io"));
+    assert!(game.dialogs.is_open());
+    let item = {
+        let mut list = DrawList::default();
+        let canvas = Canvas::new(&mut list, &mut game.assets, game.camera, game.dpr);
+        game.dialogs
+            .item_rect(&canvas, 1)
+            .expect("the true boolean")
+    };
+    click(&mut game, center(item), MouseButton::Left);
+    assert!(!game.dialogs.is_open());
+    assert_eq!(value(&game, signal), Some(Some(Item::Boolean(true))));
+
+    // Z copies the value under the mouse.
+    game.mouse_move(p);
+    press(&mut game, Key::ch('Z'));
+    assert_eq!(game.copied.as_deref(), Some("1"));
+
+    // A lever flips on a left click, from either layer. On the wires layer
+    // a right click on it does nothing (upstream's lever handler takes it
+    // without deleting); on the regular layer the placer deletes it.
+    let lever = game
+        .world
+        .place_building_like_player(
+            MetaBuilding::Lever,
+            TileVec::new(6, 6),
+            Rotation::R0,
+            Variant::Default,
+        )
+        .expect("a lever");
+    let l = tile_pos(&game, 6, 6);
+    click(&mut game, l, MouseButton::Left);
+    assert_eq!(game.world.entities.get(lever).unwrap().lever, Some(true));
+    click(&mut game, l, MouseButton::Right);
+    assert_eq!(game.world.entities.get(lever).unwrap().lever, Some(true));
+    press(&mut game, Key::ch('E'));
+    assert_eq!(game.world.current_layer, Layer::Regular);
+    click(&mut game, l, MouseButton::Left);
+    assert_eq!(game.world.entities.get(lever).unwrap().lever, Some(false));
+    click(&mut game, l, MouseButton::Right);
+    assert!(game.world.entities.get(lever).is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}

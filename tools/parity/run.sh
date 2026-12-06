@@ -5,9 +5,11 @@
 #   UPSTREAM=/path/to/built/shapez-ce xvfb-run -a -s "-screen 0 1600x900x24" \
 #       tools/parity/run.sh OUTDIR [SCENE...]
 #
-# Scenes: fresh, factory (see crates/app/examples/parity_shot.rs).
+# Scenes: fresh, factory, blueprints, wires (see
+# crates/app/examples/parity_shot.rs).
 # $PARITY_SETTINGS (id=value,...) gives both games the same app settings;
-# $PARITY_OPEN (shop, statistics) opens that dialog in both; $PARITY_ZOOM
+# $PARITY_OPEN (shop, statistics, signal) opens that dialog in both;
+# $PARITY_LAYER=wires shows the wires layer in both; $PARITY_ZOOM
 # sets both cameras' zoom level; $PARITY_PLACE (id or id:variant) picks a
 # building for placement in both; $PARITY_REWARDS (reward keys) grants
 # rewards in both.
@@ -34,7 +36,11 @@ for scene in "${scenes[@]}"; do
     case "${PARITY_OPEN:-}" in
         shop) setup="root.hud.parts.shop.show();$setup" ;;
         statistics) setup="root.hud.parts.statistics.show();$setup" ;;
+        signal) setup="root.hud.parts.constantSignalEdit.editConstantSignal([...root.entityMgr.entities.values()].find(e=>e.components.ConstantSignal),{deleteOnCancel:false});$setup" ;;
     esac
+    if [ "${PARITY_LAYER:-}" = wires ]; then
+        setup="root.currentLayer='wires';root.signals.editModeChanged.dispatch('wires');$setup"
+    fi
     for reward in ${PARITY_REWARDS:+${PARITY_REWARDS//,/ }}; do
         setup="${setup}root.hubGoals.gainedRewards.add('$reward');"
     done

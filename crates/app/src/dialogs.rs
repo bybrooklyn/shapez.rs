@@ -15,6 +15,8 @@ use shapez_render::text::Align;
 
 use crate::hud::{BODY_TEXT, DOM_BOLD, GREEN, MODAL_BG, S, Ui, layout_rich_text, text_line};
 use crate::input::Key;
+use shapez_sim::entity::EntityId;
+use shapez_sim::item::Item;
 
 /// `$colorRedBright`.
 const RED: Rgba = Rgba::hex(0xef5072);
@@ -45,6 +47,13 @@ pub enum Purpose {
     EditKeybinding,
     /// The keybindings page's "reset all" (`reset` resets).
     ResetKeybindings,
+    /// `editConstantSignal`: `ok` (or an item picked) sets the entity's
+    /// signal to the answer's item; `cancel` deletes the entity again when
+    /// it was just placed.
+    EditConstantSignal {
+        entity: EntityId,
+        delete_on_cancel: bool,
+    },
 }
 
 /// `info` or `warning` (`showInfo`, `showWarning`). The type only adds a
@@ -110,6 +119,292 @@ impl Button {
     }
 }
 
+/// `input[maxlength=256]`.
+const INPUT_MAX_LENGTH: usize = 256;
+/// The caret's blink: on and off this long (Chromium's 500 ms).
+const CARET_BLINK_SECONDS: f64 = 0.5;
+/// `::selection { background: $colorGreenBright }`: behind selected text
+/// in the focused text box.
+const SELECTION: Rgba = Rgba::hex(0x66bb6a);
+/// `.content input`: background, text, and the `errored` background.
+const INPUT_BG: Rgba = Rgba::hex(0xeeeeee);
+const INPUT_TEXT: Rgba = Rgba::hex(0x333438);
+const INPUT_ERRORED: Rgba = Rgba::from_rgba(250, 206, 206, 1.0);
+
+/// What a form's text box accepts (`FormElementInput.validator`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Validator {
+    /// Anything.
+    None,
+    /// `parseSignalCode(entity, value) !== null`.
+    SignalCode { wired: bool },
+}
+
+impl Validator {
+    fn parse(self, value: &str) -> Option<Item> {
+        match self {
+            Validator::None => None,
+            Validator::SignalCode { wired } => {
+                crate::constant_signal::parse_signal_code(value, wired)
+            }
+        }
+    }
+
+    fn accepts(self, value: &str) -> bool {
+        match self {
+            Validator::None => true,
+            Validator::SignalCode { .. } => self.parse(value).is_some(),
+        }
+    }
+}
+
+/// `FormElementInput`: a one-line text box with a caret and a selection
+/// (as char indices), focused or not.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TextInput {
+    pub value: String,
+    pub caret: usize,
+    /// The other end of the selection (`caret` when nothing is selected).
+    pub anchor: usize,
+    pub focused: bool,
+    /// When the caret last moved: its blink starts over, shown.
+    pub moved_at: f64,
+}
+
+impl TextInput {
+    /// The `value` attribute: `defaultValue` without `"` and `\`, cut to
+    /// the `maxlength`.
+    pub fn new(default: &str, now: f64) -> TextInput {
+        let value: String = default
+            .chars()
+            .filter(|c| *c != '"' && *c != '\\')
+            .take(INPUT_MAX_LENGTH)
+            .collect();
+        let end = value.chars().count();
+        TextInput {
+            value,
+            caret: end,
+            anchor: end,
+            focused: false,
+            moved_at: now,
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.value.chars().count()
+    }
+
+    fn byte(&self, index: usize) -> usize {
+        self.value
+            .char_indices()
+            .nth(index)
+            .map_or(self.value.len(), |(b, _)| b)
+    }
+
+    /// The selection as `(start, end)`.
+    pub fn selection(&self) -> (usize, usize) {
+        (self.caret.min(self.anchor), self.caret.max(self.anchor))
+    }
+
+    pub fn selected_text(&self) -> &str {
+        let (a, b) = self.selection();
+        &self.value[self.byte(a)..self.byte(b)]
+    }
+
+    /// `focus()` and `select()`.
+    pub fn focus_and_select(&mut self, now: f64) {
+        self.focused = true;
+        self.anchor = 0;
+        self.caret = self.len();
+        self.moved_at = now;
+    }
+
+    fn set_caret(&mut self, index: usize, extend: bool, now: f64) {
+        self.caret = index.min(self.len());
+        if !extend {
+            self.anchor = self.caret;
+        }
+        self.moved_at = now;
+    }
+
+    fn delete_selection(&mut self) -> bool {
+        let (a, b) = self.selection();
+        if a == b {
+            return false;
+        }
+        let (ba, bb) = (self.byte(a), self.byte(b));
+        self.value.replace_range(ba..bb, "");
+        self.caret = a;
+        self.anchor = a;
+        true
+    }
+
+    /// Typing or pasting: replaces the selection, up to the `maxlength`;
+    /// line breaks become nothing, as a one-line input strips them.
+    pub fn insert(&mut self, text: &str, now: f64) {
+        self.delete_selection();
+        let room = INPUT_MAX_LENGTH.saturating_sub(self.len());
+        let text: String = text
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(room)
+            .collect();
+        let at = self.byte(self.caret);
+        self.value.insert_str(at, &text);
+        let n = text.chars().count();
+        self.set_caret(self.caret + n, false, now);
+    }
+
+    /// The start of the word before `index` (Ctrl with an arrow or delete).
+    fn word_start(&self, index: usize) -> usize {
+        let chars: Vec<char> = self.value.chars().collect();
+        let mut i = index.min(chars.len());
+        while i > 0 && chars[i - 1].is_whitespace() {
+            i -= 1;
+        }
+        while i > 0 && !chars[i - 1].is_whitespace() {
+            i -= 1;
+        }
+        i
+    }
+
+    /// The end of the word after `index`.
+    fn word_end(&self, index: usize) -> usize {
+        let chars: Vec<char> = self.value.chars().collect();
+        let mut i = index.min(chars.len());
+        while i < chars.len() && chars[i].is_whitespace() {
+            i += 1;
+        }
+        while i < chars.len() && !chars[i].is_whitespace() {
+            i += 1;
+        }
+        i
+    }
+
+    /// The editing keys; whether the key was one.
+    pub fn key(&mut self, key: Key, ctrl: bool, shift: bool, now: f64) -> bool {
+        let len = self.len();
+        match key {
+            Key::Code(8) => {
+                if !self.delete_selection() && self.caret > 0 {
+                    let from = if ctrl {
+                        self.word_start(self.caret)
+                    } else {
+                        self.caret - 1
+                    };
+                    self.anchor = from;
+                    self.delete_selection();
+                }
+                self.moved_at = now;
+            }
+            Key::Delete => {
+                if !self.delete_selection() && self.caret < len {
+                    let to = if ctrl {
+                        self.word_end(self.caret)
+                    } else {
+                        self.caret + 1
+                    };
+                    self.anchor = to;
+                    self.delete_selection();
+                }
+                self.moved_at = now;
+            }
+            Key::ArrowLeft => {
+                let (a, b) = self.selection();
+                let to = if ctrl {
+                    self.word_start(self.caret)
+                } else if a != b && !shift {
+                    a
+                } else {
+                    self.caret.saturating_sub(1)
+                };
+                self.set_caret(to, shift, now);
+            }
+            Key::ArrowRight => {
+                let (a, b) = self.selection();
+                let to = if ctrl {
+                    self.word_end(self.caret)
+                } else if a != b && !shift {
+                    b
+                } else {
+                    self.caret + 1
+                };
+                self.set_caret(to, shift, now);
+            }
+            Key::Code(36) | Key::ArrowUp => self.set_caret(0, shift, now),
+            Key::Code(35) | Key::ArrowDown => self.set_caret(len, shift, now),
+            Key::Char('A') if ctrl => {
+                self.anchor = 0;
+                self.set_caret(len, true, now);
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// How far the text is scrolled left so the caret shows in a box
+    /// `width` wide (the box scrolls only as far as the caret needs).
+    fn scroll(&self, canvas: &Canvas, size: f32, width: f32) -> f32 {
+        let prefix = &self.value[..self.byte(self.caret)];
+        (canvas.measure(S, prefix, size, false) - width).max(0.0)
+    }
+
+    /// The caret index nearest `x` from the start of the text.
+    fn index_at(&self, canvas: &Canvas, size: f32, x: f32) -> usize {
+        let mut best = (0, x.abs());
+        let mut prefix = String::new();
+        for (i, c) in self.value.chars().enumerate() {
+            prefix.push(c);
+            let w = canvas.measure(S, &prefix, size, false);
+            if (w - x).abs() < best.1 {
+                best = (i + 1, (w - x).abs());
+            }
+        }
+        best.0
+    }
+}
+
+/// `DialogWithForm`'s elements, as the one form upstream has (the
+/// constant signal's): an item chooser, then a labeled text box.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Form {
+    /// `FormElementItemChooser.items`.
+    pub items: Vec<Item>,
+    /// The text box's `<label>`: rich text whose `<link>` opens `link`.
+    pub label: String,
+    pub link: Option<&'static str>,
+    pub input: TextInput,
+    pub validator: Validator,
+}
+
+impl Form {
+    /// The text box is focused with its text selected (`focus()` of the
+    /// last element, a frame after the dialog shows).
+    pub fn new(
+        items: Vec<Item>,
+        label: &str,
+        link: Option<&'static str>,
+        default: &str,
+        validator: Validator,
+        now: f64,
+    ) -> Form {
+        let mut input = TextInput::new(default, now);
+        input.focus_and_select(now);
+        Form {
+            items,
+            label: label.to_string(),
+            link,
+            input,
+            validator,
+        }
+    }
+
+    /// `hasAnyInvalid()` negated.
+    pub fn is_valid(&self) -> bool {
+        self.validator.accepts(&self.input.value)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Dialog {
     pub purpose: Purpose,
@@ -127,6 +422,8 @@ pub struct Dialog {
     /// `closeButton`: a cross in the title row; it and Escape close the
     /// dialog without an answer.
     pub close_button: bool,
+    /// `DialogWithForm`: its elements, under the content.
+    pub form: Option<Form>,
 }
 
 /// Where a dialog's parts are on screen.
@@ -139,6 +436,13 @@ struct Layout {
     buttons: Vec<Rect>,
     options: Vec<Rect>,
     close: Option<Rect>,
+    /// The form's item boxes, label lines and top, text box and link
+    /// parts.
+    items: Vec<Rect>,
+    label_top: f32,
+    label_lines: Vec<Vec<crate::hud::RichFragment>>,
+    input: Option<Rect>,
+    links: Vec<Rect>,
 }
 
 /// What a click or key on a dialog came to.
@@ -148,6 +452,9 @@ pub struct Answer {
     pub button: &'static str,
     /// The option picked (`optionSelected`), for an option chooser.
     pub option: Option<usize>,
+    /// A form's value: the item picked (`valueChosen`), or on `ok` the
+    /// text box's text as its validator reads it.
+    pub item: Option<Item>,
 }
 
 /// The dialog stack. Only the top one shows its box; every open dialog
@@ -159,6 +466,14 @@ pub struct Dialogs {
     pressed: Option<Option<usize>>,
     /// The dark theme: dialogs.scss's `DarkThemeOverride` colors.
     pub dark: bool,
+    /// A form's confirm was refused (invalid input): the error sound is
+    /// due (`SOUNDS.uiError`). Upstream also adds an `errorShake` class
+    /// that no stylesheet animates.
+    pub error: bool,
+    /// A form label's link was clicked: the page to open.
+    pub open_url: Option<&'static str>,
+    /// A drag selecting in the focused text box.
+    selecting: bool,
 }
 
 impl Dialogs {
@@ -186,6 +501,7 @@ impl Dialogs {
             options: Vec::new(),
             active: None,
             close_button: false,
+            form: None,
         });
         self.pressed = None;
     }
@@ -209,6 +525,7 @@ impl Dialogs {
             options,
             active,
             close_button: true,
+            form: None,
         });
         self.pressed = None;
     }
@@ -243,6 +560,47 @@ impl Dialogs {
         self.show(purpose, Kind::Info, title, text, buttons, now);
     }
 
+    /// `DialogWithForm`: `desc` and a `<br>`, then the form. Enter presses
+    /// the confirm button (`ok`).
+    pub fn show_form(
+        &mut self,
+        purpose: Purpose,
+        title: &str,
+        desc: &str,
+        form: Form,
+        buttons: &[&'static str],
+        now: f64,
+    ) {
+        self.show(purpose, Kind::Info, title, desc, buttons, now);
+        if let Some(d) = self.stack.last_mut() {
+            d.form = Some(form);
+        }
+    }
+
+    /// The top dialog's form text box, while it has the focus.
+    pub fn focused_input(&mut self) -> Option<&mut TextInput> {
+        let input = &mut self.stack.last_mut()?.form.as_mut()?.input;
+        input.focused.then_some(input)
+    }
+
+    /// Text typed into the focused text box; whether there was one.
+    pub fn text_input(&mut self, text: &str, now: f64) -> bool {
+        match self.focused_input() {
+            Some(input) => {
+                input.insert(text, now);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// An editing key (repeats included) for the focused text box;
+    /// whether it took it.
+    pub fn input_key(&mut self, key: Key, ctrl: bool, shift: bool, now: f64) -> bool {
+        self.focused_input()
+            .is_some_and(|input| input.key(key, ctrl, shift, now))
+    }
+
     /// `closeDialog`: closes the top dialog with no answer.
     pub fn close_top(&mut self) {
         self.stack.pop();
@@ -250,13 +608,29 @@ impl Dialogs {
     }
 
     /// `internalButtonHandler`: closes the top dialog with `button`.
+    /// A form's `ok` (`confirmButtonId`) with an invalid element plays the
+    /// error sound and leaves the dialog open.
     fn answer(&mut self, index: usize) -> Option<Answer> {
+        let dialog = self.stack.last()?;
+        let button = dialog.buttons[index].id;
+        let mut item = None;
+        if let Some(form) = &dialog.form
+            && button == "ok"
+        {
+            if !form.is_valid() {
+                self.error = true;
+                return None;
+            }
+            item = form.validator.parse(&form.input.value);
+        }
         let dialog = self.stack.pop()?;
         self.pressed = None;
+        self.selecting = false;
         Some(Answer {
             purpose: dialog.purpose,
-            button: dialog.buttons[index].id,
+            button,
             option: None,
+            item,
         })
     }
 
@@ -264,9 +638,12 @@ impl Dialogs {
     /// the buttons) or the close button (after both).
     fn target_index(dialog: &Dialog, layout: &Layout, pos: [f32; 2], now: f64) -> Option<usize> {
         let n = dialog.buttons.len();
-        if let Some(i) = layout.buttons.iter().enumerate().position(|(i, b)| {
-            b.contains(pos[0], pos[1]) && !Self::locked(dialog, i, now)
-        }) {
+        if let Some(i) = layout
+            .buttons
+            .iter()
+            .enumerate()
+            .position(|(i, b)| b.contains(pos[0], pos[1]) && !Self::locked(dialog, i, now))
+        {
             return Some(i);
         }
         // The active option has no click handler.
@@ -278,10 +655,18 @@ impl Dialogs {
         {
             return Some(n + i);
         }
+        if layout.close.is_some_and(|c| c.contains(pos[0], pos[1])) {
+            return Some(n + layout.options.len());
+        }
+        let first_item = n + layout.options.len() + 1;
+        if let Some(i) = layout.items.iter().position(|r| r.contains(pos[0], pos[1])) {
+            return Some(first_item + i);
+        }
         layout
-            .close
-            .filter(|c| c.contains(pos[0], pos[1]))
-            .map(|_| n + layout.options.len())
+            .links
+            .iter()
+            .any(|r| r.contains(pos[0], pos[1]))
+            .then_some(first_item + layout.items.len())
     }
 
     /// Acts on a target from `target_index`.
@@ -291,13 +676,32 @@ impl Dialogs {
         if index < n {
             return self.answer(index);
         }
+        let first_item = n + dialog.options.len() + 1;
+        let items = dialog.form.as_ref().map_or(0, |f| f.items.len());
+        if index >= first_item + items {
+            // A link in the form's label: the page opens, the dialog stays.
+            self.open_url = dialog.form.as_ref().and_then(|f| f.link);
+            return None;
+        }
         let dialog = self.stack.pop()?;
         self.pressed = None;
+        self.selecting = false;
         if index < n + dialog.options.len() {
             return Some(Answer {
                 purpose: dialog.purpose,
                 button: "optionSelected",
                 option: Some(index - n),
+                item: None,
+            });
+        }
+        if index >= first_item {
+            // `valueChosen`: the dialog closes with the item.
+            let item = dialog.form.as_ref().map(|f| f.items[index - first_item]);
+            return Some(Answer {
+                purpose: dialog.purpose,
+                button: "valueChosen",
+                option: None,
+                item,
             });
         }
         // The close button: closes with no answer.
@@ -332,8 +736,25 @@ impl Dialogs {
         // 1rem` around a line of `PlainText`.
         let rows = dialog.options.len().div_ceil(2);
         let option_h = r(2.0) + r(1.7);
-        let content_h = if dialog.options.is_empty() {
-            lines.len() as f32 * r(1.7)
+        // A form: the item chooser (`margin: 1rem 0`, ten columns 0.3rem
+        // apart, rows 0.5rem apart, 2.5rem items centered in their cells),
+        // the label's lines, then the text box (`margin: 1rem 0`, `padding:
+        // 1.1rem 1.2rem` around a 2.1rem line). The content scrolls, so the
+        // last margin counts.
+        let text_h = lines.len() as f32 * r(1.7);
+        let form = dialog.form.as_ref().map(|form| {
+            let rows = form.items.len().div_ceil(10);
+            let chooser_top = text_h + r(1.0);
+            let chooser_h = rows as f32 * r(2.5) + rows.saturating_sub(1) as f32 * r(0.5);
+            let label_top = chooser_top + chooser_h + r(1.0);
+            let label_lines = layout_rich_text(canvas, &form.label, r(1.3), content_w);
+            let input_top = label_top + label_lines.len() as f32 * r(1.7) + r(1.0);
+            (chooser_top, label_top, label_lines, input_top)
+        });
+        let content_h = if let Some((_, _, _, input_top)) = &form {
+            input_top + r(4.3) + r(1.0)
+        } else if dialog.options.is_empty() {
+            text_h
         } else {
             rows as f32 * option_h + rows.saturating_sub(1) as f32 * r(0.5)
         };
@@ -385,6 +806,36 @@ impl Dialogs {
                 r(2.0),
             )
         });
+        let x0 = inner.x + pad;
+        let mut items = Vec::new();
+        let mut label_top = content_top;
+        let mut label_lines = Vec::new();
+        let mut input = None;
+        let mut links = Vec::new();
+        if let (Some(f), Some((chooser_top, label_rel, lines, input_rel))) = (&dialog.form, form) {
+            let gap = r(0.3);
+            let cell_w = (content_w - 9.0 * gap) / 10.0;
+            items = (0..f.items.len())
+                .map(|i| {
+                    let cx = x0 + (i % 10) as f32 * (cell_w + gap) + cell_w / 2.0;
+                    let y = content_top + chooser_top + (i / 10) as f32 * (r(2.5) + r(0.5));
+                    Rect::new(cx - r(2.5) / 2.0, y, r(2.5), r(2.5))
+                })
+                .collect();
+            label_top = content_top + label_rel;
+            for (n, line) in lines.iter().enumerate() {
+                for frag in line.iter().filter(|f| f.link) {
+                    links.push(Rect::new(
+                        x0 + frag.x,
+                        label_top + n as f32 * r(1.7),
+                        canvas.measure(S, &frag.text, r(1.3), false),
+                        r(1.7),
+                    ));
+                }
+            }
+            label_lines = lines;
+            input = Some(Rect::new(x0, content_top + input_rel, content_w, r(4.3)));
+        }
         Layout {
             inner,
             title_top,
@@ -393,6 +844,11 @@ impl Dialogs {
             buttons,
             options,
             close,
+            items,
+            label_top,
+            label_lines,
+            input,
+            links,
         }
     }
 
@@ -414,13 +870,55 @@ impl Dialogs {
         let Some(dialog) = self.stack.last() else {
             return false;
         };
-        self.pressed = Some(Self::button_at(canvas, dialog, pos, now));
+        let ui = Ui::new(canvas.camera.viewport);
+        let layout = Self::layout(canvas, &ui, dialog);
+        self.pressed = Some(Self::target_index(dialog, &layout, pos, now));
+        // The focus follows the press: the text box takes it, with the
+        // caret at the press; anything else in the dialog takes it away.
+        if let Some(form) = self.stack.last_mut().and_then(|d| d.form.as_mut()) {
+            match layout.input {
+                Some(rect) if rect.contains(pos[0], pos[1]) => {
+                    let index = Self::input_index(canvas, &ui, &form.input, rect, pos[0]);
+                    form.input.focused = true;
+                    form.input.set_caret(index, false, now);
+                    self.selecting = true;
+                }
+                _ => form.input.focused = false,
+            }
+        }
         true
+    }
+
+    /// The caret index under `x` in the text box `rect`.
+    fn input_index(canvas: &Canvas, ui: &Ui, input: &TextInput, rect: Rect, x: f32) -> usize {
+        let size = ui.r(1.6);
+        let width = rect.w - 2.0 * ui.r(1.2);
+        let scroll = input.scroll(canvas, size, width);
+        input.index_at(canvas, size, x - rect.x - ui.r(1.2) + scroll)
+    }
+
+    /// A move: a drag from the text box selects.
+    pub fn mouse_move(&mut self, canvas: &Canvas, pos: [f32; 2], now: f64) {
+        if !self.selecting {
+            return;
+        }
+        let Some(dialog) = self.stack.last() else {
+            return;
+        };
+        let ui = Ui::new(canvas.camera.viewport);
+        let Some(rect) = Self::layout(canvas, &ui, dialog).input else {
+            return;
+        };
+        if let Some(form) = self.stack.last_mut().and_then(|d| d.form.as_mut()) {
+            let index = Self::input_index(canvas, &ui, &form.input, rect, pos[0]);
+            form.input.set_caret(index, true, now);
+        }
     }
 
     /// A release: a button pressed and released over it answers the
     /// dialog (`ClickDetector`).
     pub fn mouse_up(&mut self, canvas: &Canvas, pos: [f32; 2], now: f64) -> Option<Answer> {
+        self.selecting = false;
         let pressed = self.pressed.take()??;
         let dialog = self.stack.last()?;
         if Self::button_at(canvas, dialog, pos, now) == Some(pressed) {
@@ -439,7 +937,11 @@ impl Dialogs {
             // transparent while the whole element goes from 0.5 opacity.
             let k = (t / 0.12).clamp(0.0, 1.0);
             // Dark: rgba(lightness($darkModeGameBackground, -5%), 0.9).
-            let modal = if self.dark { Rgba::from_rgba(72, 76, 88, 0.9) } else { MODAL_BG };
+            let modal = if self.dark {
+                Rgba::from_rgba(72, 76, 88, 0.9)
+            } else {
+                MODAL_BG
+            };
             let bg_alpha = modal.0[3] * k * (0.5 + 0.5 * k);
             let top = i + 1 == self.stack.len();
             if top {
@@ -476,7 +978,10 @@ impl Dialogs {
         let layout = Self::layout(canvas, ui, dialog);
         let inner = layout.inner;
         // box-shadow: 0 0.5rem 1.5rem rgba(0, 0, 0, 0.1)
-        let (shadow, margin) = canvas.assets.box_shadow(inner.w, inner.h, r(0.6), 0.0, r(1.5), r(0.5));
+        let (shadow, margin) =
+            canvas
+                .assets
+                .box_shadow(inner.w, inner.h, r(0.6), 0.0, r(1.5), r(0.5));
         canvas.sprite(
             S,
             &shadow,
@@ -489,7 +994,11 @@ impl Dialogs {
             Rgba::from_rgba(0, 0, 0, 0.1 * opacity),
         );
         // Dark: lightness($darkModeControlsBackground, -5%).
-        let inner_bg = if dark { Rgba::from_rgba(61, 64, 74, 1.0) } else { Rgba::WHITE };
+        let inner_bg = if dark {
+            Rgba::from_rgba(61, 64, 74, 1.0)
+        } else {
+            Rgba::WHITE
+        };
         canvas.rounded_rect(S, inner, r(0.6), inner_bg.with_alpha(opacity));
         let x0 = inner.x + r(1.2);
         let text = BODY_TEXT.with_alpha(opacity);
@@ -528,15 +1037,34 @@ impl Dialogs {
                 );
             }
         }
+        if let (Some(form), Some(input_rect)) = (&dialog.form, layout.input) {
+            self.draw_form(
+                canvas, ui, form, &layout, input_rect, mouse, now, opacity, text,
+            );
+        }
         for (i, (label, rect)) in dialog.options.iter().zip(&layout.options).enumerate() {
             let hover = mouse.is_some_and(|m| rect.contains(m[0], m[1]));
             let active = dialog.active == Some(i);
             let (bg, fg) = if active {
                 (BLUE, Rgba::WHITE)
             } else if hover {
-                (if dark { Rgba::from_rgba(83, 88, 102, 1.0) } else { Rgba::hex(0xe7e7e7) }, content)
+                (
+                    if dark {
+                        Rgba::from_rgba(83, 88, 102, 1.0)
+                    } else {
+                        Rgba::hex(0xe7e7e7)
+                    },
+                    content,
+                )
             } else {
-                (if dark { Rgba::from_rgba(72, 76, 88, 1.0) } else { Rgba::hex(0xeeeeee) }, content)
+                (
+                    if dark {
+                        Rgba::from_rgba(72, 76, 88, 1.0)
+                    } else {
+                        Rgba::hex(0xeeeeee)
+                    },
+                    content,
+                )
             };
             canvas.rounded_rect(S, *rect, r(0.6), bg.with_alpha(opacity));
             text_line(
@@ -628,19 +1156,145 @@ impl Dialogs {
         }
     }
 
+    /// A form's item chooser, label and text box.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_form(
+        &self,
+        canvas: &mut Canvas,
+        ui: &Ui,
+        form: &Form,
+        layout: &Layout,
+        rect: Rect,
+        mouse: Option<[f32; 2]>,
+        now: f64,
+        opacity: f32,
+        text: Rgba,
+    ) {
+        let r = |v: f32| ui.r(v);
+        // `drawFullSizeOnCanvas` into a 128px canvas shown at 2.5rem:
+        // everything fills its box (colors too); 0.9 opacity on hover.
+        for (item, b) in form.items.iter().zip(&layout.items) {
+            let hover = mouse.is_some_and(|m| b.contains(m[0], m[1]));
+            let a = opacity * if hover { 0.9 } else { 1.0 };
+            let (cx, cy) = (b.x + b.w / 2.0, b.y + b.h / 2.0);
+            match item {
+                Item::Color(color) => {
+                    let key = format!("colors/{}", color.name());
+                    canvas.named_centered(S, &key, cx, cy, b.w, a);
+                }
+                _ => canvas.item(S, item, cx, cy, b.w, a),
+            }
+        }
+        // The `<label>`: its link is an `<a>` (`$colorBlueBright`, the
+        // user agent's underline).
+        let x0 = layout.inner.x + r(1.2);
+        let link = BLUE.with_alpha(opacity);
+        for (n, line) in layout.label_lines.iter().enumerate() {
+            let top = layout.label_top + n as f32 * r(1.7);
+            for frag in line {
+                let color = if frag.link { link } else { text };
+                text_line(
+                    canvas,
+                    &frag.text,
+                    x0 + frag.x,
+                    top,
+                    r(1.7),
+                    r(1.3),
+                    DOM_BOLD && frag.bold,
+                    color,
+                    Align::Left,
+                );
+                if frag.link {
+                    let (asc, desc) = canvas.assets.font.line_metrics(r(1.3));
+                    let baseline = top + (r(1.7) - (asc + desc)) / 2.0 + asc;
+                    let w = canvas.measure(S, &frag.text, r(1.3), false);
+                    let thickness = (r(1.3) / 15.0).max(1.0);
+                    canvas.fill(
+                        S,
+                        Rect::new(x0 + frag.x, baseline + r(1.3) * 0.1, w, thickness),
+                        link,
+                    );
+                }
+            }
+        }
+        // The text box: red while its value is invalid (`errored`).
+        let bg = if form.is_valid() {
+            INPUT_BG
+        } else {
+            INPUT_ERRORED
+        };
+        canvas.rounded_rect(S, rect, r(0.6), bg.with_alpha(opacity));
+        let input = &form.input;
+        let size = r(1.6);
+        let left = rect.x + r(1.2);
+        let top = rect.y + r(1.1);
+        let width = rect.w - 2.0 * r(1.2);
+        let scroll = input.scroll(canvas, size, width);
+        // Each caret position's x, scrolled.
+        let mut xs = vec![-scroll];
+        let mut prefix = String::new();
+        for c in input.value.chars() {
+            prefix.push(c);
+            xs.push(canvas.measure(S, &prefix, size, false) - scroll);
+        }
+        let (asc, desc) = canvas.assets.font.line_metrics(size);
+        let glyph_top = top + (r(2.1) - (asc + desc)) / 2.0;
+        let (a, b) = input.selection();
+        if input.focused && a != b {
+            let xa = xs[a].clamp(0.0, width);
+            let xb = xs[b].clamp(0.0, width);
+            canvas.fill(
+                S,
+                Rect::new(left + xa, glyph_top, xb - xa, asc + desc),
+                SELECTION.with_alpha(opacity),
+            );
+        }
+        // The characters inside the box (the box clips the rest).
+        let first = xs.iter().position(|x| *x >= -0.01).unwrap_or(0);
+        let last = xs.iter().rposition(|x| *x <= width + 0.01).unwrap_or(0);
+        if last > first {
+            let visible: String = input.value.chars().skip(first).take(last - first).collect();
+            text_line(
+                canvas,
+                &visible,
+                left + xs[first],
+                top,
+                r(2.1),
+                size,
+                false,
+                INPUT_TEXT.with_alpha(opacity),
+                Align::Left,
+            );
+        }
+        let blink = ((now - input.moved_at) / CARET_BLINK_SECONDS) as i64;
+        if input.focused && a == b && blink % 2 == 0 {
+            canvas.fill(
+                S,
+                Rect::new(left + xs[input.caret], glyph_top, 1.0, asc + desc),
+                INPUT_TEXT.with_alpha(opacity),
+            );
+        }
+    }
+
     /// The rectangle of the top dialog's `index`th button (for tests and
     /// tools).
     pub fn button_rect(&self, canvas: &Canvas, index: usize) -> Option<Rect> {
         let dialog = self.stack.last()?;
         let ui = Ui::new(canvas.camera.viewport);
-        Self::layout(canvas, &ui, dialog).buttons.get(index).copied()
+        Self::layout(canvas, &ui, dialog)
+            .buttons
+            .get(index)
+            .copied()
     }
 
     /// The box of the top dialog's `index`th option.
     pub fn option_rect(&self, canvas: &Canvas, index: usize) -> Option<Rect> {
         let dialog = self.stack.last()?;
         let ui = Ui::new(canvas.camera.viewport);
-        Self::layout(canvas, &ui, dialog).options.get(index).copied()
+        Self::layout(canvas, &ui, dialog)
+            .options
+            .get(index)
+            .copied()
     }
 
     /// The top dialog's close button.
@@ -648,6 +1302,27 @@ impl Dialogs {
         let dialog = self.stack.last()?;
         let ui = Ui::new(canvas.camera.viewport);
         Self::layout(canvas, &ui, dialog).close
+    }
+
+    /// The box of the top dialog's form item `index`.
+    pub fn item_rect(&self, canvas: &Canvas, index: usize) -> Option<Rect> {
+        let dialog = self.stack.last()?;
+        let ui = Ui::new(canvas.camera.viewport);
+        Self::layout(canvas, &ui, dialog).items.get(index).copied()
+    }
+
+    /// The top dialog's form text box.
+    pub fn input_rect(&self, canvas: &Canvas) -> Option<Rect> {
+        let dialog = self.stack.last()?;
+        let ui = Ui::new(canvas.camera.viewport);
+        Self::layout(canvas, &ui, dialog).input
+    }
+
+    /// The top dialog's form label link.
+    pub fn link_rect(&self, canvas: &Canvas) -> Option<Rect> {
+        let dialog = self.stack.last()?;
+        let ui = Ui::new(canvas.camera.viewport);
+        Self::layout(canvas, &ui, dialog).links.first().copied()
     }
 
     /// The top dialog's box.
@@ -665,7 +1340,10 @@ mod tests {
     #[test]
     fn buttons_parse_upstreams_strings() {
         let b = Button::parse("cancel:good:escape");
-        assert_eq!((b.id, b.style, b.escape, b.enter), ("cancel", "good", true, false));
+        assert_eq!(
+            (b.id, b.style, b.escape, b.enter),
+            ("cancel", "good", true, false)
+        );
         let b = Button::parse("ok:bad:enter/timeout");
         assert!(b.enter && b.timeout && !b.escape);
         assert_eq!(Button::parse("ok").style, "");
@@ -674,12 +1352,23 @@ mod tests {
     #[test]
     fn enter_and_escape_answer_the_top_dialog() {
         let mut d = Dialogs::default();
-        d.show_warning(Purpose::MassDelete, "t", "x", &["cancel:good:escape", "ok:bad:enter"], 0.0);
+        d.show_warning(
+            Purpose::MassDelete,
+            "t",
+            "x",
+            &["cancel:good:escape", "ok:bad:enter"],
+            0.0,
+        );
         assert_eq!(d.key_down(Key::Space), None);
         assert!(d.is_open());
         assert_eq!(
             d.key_down(Key::Enter),
-            Some(Answer { purpose: Purpose::MassDelete, button: "ok", option: None })
+            Some(Answer {
+                purpose: Purpose::MassDelete,
+                button: "ok",
+                option: None,
+                item: None
+            })
         );
         assert!(!d.is_open());
         d.show_info(Purpose::Info, "t", "x", 0.0);

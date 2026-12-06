@@ -422,6 +422,13 @@ impl ApplicationHandler for App {
                         ElementState::Released => r.shell.key_up(key),
                     }
                 }
+                // The `input` event after the `keydown`: the text the key
+                // typed, for a focused text box.
+                if event.state == ElementState::Pressed
+                    && let Some(text) = &event.text
+                {
+                    r.shell.text_input(text);
+                }
             }
             WindowEvent::CursorMoved { position, .. } => {
                 let dpr = r.window.scale_factor();

@@ -120,6 +120,9 @@ pub struct BackdropBlur {
     pub rect: Rect,
     /// The standard deviation, in logical pixels.
     pub sigma: f32,
+    /// Instead of a blur: canvas `globalCompositeOperation = "overlay"`
+    /// filling `rect` with this color, its alpha as `globalAlpha`.
+    pub overlay: Option<Rgba>,
 }
 
 impl DrawList {
@@ -136,6 +139,19 @@ impl DrawList {
             at: self.instances.len(),
             rect,
             sigma,
+            overlay: None,
+        });
+    }
+
+    /// `globalCompositeOperation = "overlay"` and `fillRect(rect)` with
+    /// `color` at `color`'s alpha (`globalAlpha`), over what was drawn so
+    /// far. `rect` is in logical screen pixels.
+    pub fn backdrop_overlay(&mut self, rect: Rect, color: Rgba) {
+        self.backdrop_blurs.push(BackdropBlur {
+            at: self.instances.len(),
+            rect,
+            sigma: 0.0,
+            overlay: Some(color),
         });
     }
 

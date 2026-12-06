@@ -99,6 +99,8 @@ struct BlurUniform {
     step: [i32; 2],
     sigma: f32,
     radius: i32,
+    /// The overlay pass's color, its alpha the `globalAlpha`.
+    color: [f32; 4],
 }
 
 /// Uniform slots are this far apart (wgpu's dynamic offset alignment).
@@ -112,6 +114,8 @@ const MAX_BLURS: usize = 16;
 struct Backdrop {
     blur: wgpu::RenderPipeline,
     blit: wgpu::RenderPipeline,
+    /// The `"overlay"` composite of a solid color.
+    overlay: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
     uniforms: wgpu::Buffer,
     targets: Option<BackdropTargets>,
@@ -199,6 +203,7 @@ impl Backdrop {
         Backdrop {
             blur: pipeline("fs_blur"),
             blit: pipeline("fs_blit"),
+            overlay: pipeline("fs_overlay"),
             layout,
             uniforms,
             targets: None,
@@ -550,11 +555,13 @@ impl SpriteRenderer {
         for (i, b) in blurs.iter().enumerate() {
             let sigma = (b.sigma * scale).max(0.01);
             let radius = ((3.0 * sigma).ceil() as i32).clamp(1, 96);
+            let color = b.overlay.map(|c| c.0).unwrap_or([0.0; 4]);
             for (pass, step) in [[1, 0], [0, 1]].into_iter().enumerate() {
                 let uniform = BlurUniform {
                     step,
                     sigma,
                     radius,
+                    color,
                 };
                 gpu.queue.write_buffer(
                     &self.backdrop.uniforms,
@@ -577,21 +584,52 @@ impl SpriteRenderer {
             // The physical rectangle the blur covers.
             let x0 = (b.rect.x * scale).floor().clamp(0.0, size[0] as f32) as u32;
             let y0 = (b.rect.y * scale).floor().clamp(0.0, size[1] as f32) as u32;
-            let x1 = ((b.rect.x + b.rect.w) * scale).ceil().clamp(0.0, size[0] as f32) as u32;
-            let y1 = ((b.rect.y + b.rect.h) * scale).ceil().clamp(0.0, size[1] as f32) as u32;
+            let x1 = ((b.rect.x + b.rect.w) * scale)
+                .ceil()
+                .clamp(0.0, size[0] as f32) as u32;
+            let y1 = ((b.rect.y + b.rect.h) * scale)
+                .ceil()
+                .clamp(0.0, size[1] as f32) as u32;
             if x1 <= x0 || y1 <= y0 {
+                continue;
+            }
+            if b.overlay.is_some() {
+                {
+                    let mut pass = color_pass(encoder, "overlay", &targets.tmp, None);
+                    pass.set_pipeline(&self.backdrop.overlay);
+                    pass.set_bind_group(
+                        0,
+                        &targets.from_scene,
+                        &[(2 * i) as u32 * BLUR_STRIDE as u32],
+                    );
+                    pass.set_scissor_rect(x0, y0, x1 - x0, y1 - y0);
+                    pass.draw(0..3, 0..1);
+                }
+                let mut pass = color_pass(encoder, "overlay-blit", &targets.scene, None);
+                pass.set_pipeline(&self.backdrop.blit);
+                pass.set_bind_group(0, &targets.from_tmp, &[0]);
+                pass.set_scissor_rect(x0, y0, x1 - x0, y1 - y0);
+                pass.draw(0..3, 0..1);
                 continue;
             }
             {
                 let mut pass = color_pass(encoder, "blur-h", &targets.tmp, None);
                 pass.set_pipeline(&self.backdrop.blur);
-                pass.set_bind_group(0, &targets.from_scene, &[(2 * i) as u32 * BLUR_STRIDE as u32]);
+                pass.set_bind_group(
+                    0,
+                    &targets.from_scene,
+                    &[(2 * i) as u32 * BLUR_STRIDE as u32],
+                );
                 pass.draw(0..3, 0..1);
             }
             {
                 let mut pass = color_pass(encoder, "blur-v", &targets.scene, None);
                 pass.set_pipeline(&self.backdrop.blur);
-                pass.set_bind_group(0, &targets.from_tmp, &[(2 * i + 1) as u32 * BLUR_STRIDE as u32]);
+                pass.set_bind_group(
+                    0,
+                    &targets.from_tmp,
+                    &[(2 * i + 1) as u32 * BLUR_STRIDE as u32],
+                );
                 pass.set_scissor_rect(x0, y0, x1 - x0, y1 - y0);
                 pass.draw(0..3, 0..1);
             }
@@ -654,7 +692,15 @@ pub fn render_offscreen(
     let mut encoder = gpu
         .device
         .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
-    renderer.draw(gpu, &mut encoder, &view, [width, height], clear, camera, list);
+    renderer.draw(
+        gpu,
+        &mut encoder,
+        &view,
+        [width, height],
+        clear,
+        camera,
+        list,
+    );
     encoder.copy_texture_to_buffer(
         wgpu::TexelCopyTextureInfo {
             texture: &texture,

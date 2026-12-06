@@ -5,6 +5,7 @@
 pub mod blueprint_placer;
 pub mod building_info;
 pub mod color_blind;
+pub mod constant_signal;
 pub mod controls;
 pub mod dialogs;
 pub mod game;

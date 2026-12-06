@@ -12,11 +12,11 @@ use shapez_render::draw::{Rect, Rgba, Space};
 use shapez_render::format::{format_big_number, js_to_fixed};
 use shapez_render::strings;
 use shapez_render::text::Align;
-use shapez_sim::World;
 use shapez_sim::building::{MetaBuilding, Variant};
 use shapez_sim::levels::{REGULAR_MODE_LEVELS, Reward, UpgradeId, upgrades};
 use shapez_sim::save::SaveExtras;
 use shapez_sim::shape::Shape;
+use shapez_sim::{Layer, World};
 
 use crate::building_info;
 use crate::input::{Key, bindings};
@@ -90,65 +90,84 @@ const TIER_COLORS: [Rgba; 7] = [
 
 // ---- the toolbar's buildings ---------------------------------------------
 
-/// A toolbar slot: a building the simulation has, or one it doesn't have
-/// yet (wires buildings), which always shows as locked.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ToolbarEntry {
-    Building(MetaBuilding),
-    NotPorted(&'static str),
-}
-
-impl ToolbarEntry {
-    fn id(self) -> &'static str {
-        match self {
-            ToolbarEntry::Building(b) => b.id(),
-            ToolbarEntry::NotPorted(id) => id,
-        }
-    }
-}
-
 /// `HUDBuildingsToolbar.primaryBuildings` without the buildings the regular
 /// mode hides (constant producer, goal acceptor, block, item producer).
-pub const PRIMARY: [ToolbarEntry; 10] = [
-    ToolbarEntry::Building(MetaBuilding::Belt),
-    ToolbarEntry::Building(MetaBuilding::Balancer),
-    ToolbarEntry::Building(MetaBuilding::UndergroundBelt),
-    ToolbarEntry::Building(MetaBuilding::Miner),
-    ToolbarEntry::Building(MetaBuilding::Cutter),
-    ToolbarEntry::Building(MetaBuilding::Rotator),
-    ToolbarEntry::Building(MetaBuilding::Stacker),
-    ToolbarEntry::Building(MetaBuilding::Mixer),
-    ToolbarEntry::Building(MetaBuilding::Painter),
-    ToolbarEntry::Building(MetaBuilding::Trash),
+pub const PRIMARY: [MetaBuilding; 10] = [
+    MetaBuilding::Belt,
+    MetaBuilding::Balancer,
+    MetaBuilding::UndergroundBelt,
+    MetaBuilding::Miner,
+    MetaBuilding::Cutter,
+    MetaBuilding::Rotator,
+    MetaBuilding::Stacker,
+    MetaBuilding::Mixer,
+    MetaBuilding::Painter,
+    MetaBuilding::Trash,
 ];
 
-/// `secondaryBuildings`.
-pub const SECONDARY: [ToolbarEntry; 5] = [
-    ToolbarEntry::Building(MetaBuilding::Storage),
-    ToolbarEntry::NotPorted("reader"),
-    ToolbarEntry::NotPorted("lever"),
-    ToolbarEntry::NotPorted("filter"),
-    ToolbarEntry::NotPorted("display"),
+/// `HUDWiresToolbar.primaryBuildings`.
+pub const WIRES_PRIMARY: [MetaBuilding; 8] = [
+    MetaBuilding::Wire,
+    MetaBuilding::WireTunnel,
+    MetaBuilding::ConstantSignal,
+    MetaBuilding::LogicGate,
+    MetaBuilding::VirtualProcessor,
+    MetaBuilding::Analyzer,
+    MetaBuilding::Comparator,
+    MetaBuilding::Transistor,
 ];
 
-fn entry(index: usize) -> ToolbarEntry {
-    if index < PRIMARY.len() {
-        PRIMARY[index]
+/// `secondaryBuildings`, the same on both toolbars.
+pub const SECONDARY: [MetaBuilding; 5] = [
+    MetaBuilding::Storage,
+    MetaBuilding::Reader,
+    MetaBuilding::Lever,
+    MetaBuilding::Filter,
+    MetaBuilding::Display,
+];
+
+/// The primary row of the toolbar for `layer`: `HUDBuildingsToolbar`
+/// shows on the regular layer, `HUDWiresToolbar` on the wires layer.
+pub fn primary(layer: Layer) -> &'static [MetaBuilding] {
+    match layer {
+        Layer::Regular => &PRIMARY,
+        Layer::Wires => &WIRES_PRIMARY,
+    }
+}
+
+/// Building `index` of the toolbar for `layer` (primary, then secondary).
+pub fn toolbar_entry(layer: Layer, index: usize) -> MetaBuilding {
+    let primary = primary(layer);
+    if index < primary.len() {
+        primary[index]
     } else {
-        SECONDARY[index - PRIMARY.len()]
+        SECONDARY[index - primary.len()]
     }
 }
 
-fn entry_unlocked(e: ToolbarEntry, world: &World) -> bool {
-    match e {
-        ToolbarEntry::Building(b) => b.is_unlocked(&world.hub_goals),
-        ToolbarEntry::NotPorted(_) => false,
-    }
+/// The index of a building on the toolbar for `layer`.
+pub fn toolbar_index(layer: Layer, building: MetaBuilding) -> Option<usize> {
+    primary(layer)
+        .iter()
+        .chain(SECONDARY.iter())
+        .position(|&b| b == building)
 }
 
-/// The toolbar index of a building.
-pub fn toolbar_index(building: MetaBuilding) -> Option<usize> {
-    (0..PRIMARY.len() + SECONDARY.len()).find(|&i| entry(i) == ToolbarEntry::Building(building))
+/// The building a toolbar key selects on `layer` (`KEYMAPPINGS.buildings`,
+/// `{id}_{layer}` first, then `{id}`): only the shown toolbar acts.
+pub fn building_for_key(layer: Layer, key: Key) -> Option<MetaBuilding> {
+    let suffix = match layer {
+        Layer::Regular => "regular",
+        Layer::Wires => "wires",
+    };
+    primary(layer)
+        .iter()
+        .chain(SECONDARY.iter())
+        .copied()
+        .find(|b| {
+            let layered = format!("{}_{suffix}", b.id());
+            bindings::building_key(&layered).or_else(|| bindings::building_key(b.id())) == Some(key)
+        })
 }
 
 /// `enumHubGoalRewardsToContentUnlocked`: the `building_tutorials` pictures
@@ -300,7 +319,8 @@ pub struct Hud {
     pub unlock: Option<UnlockScreen>,
     pub notifications: Vec<Notification>,
     /// `lastSelectedIndex` of the toolbar.
-    last_selected_index: usize,
+    /// `lastSelectedIndex` of the regular and the wires toolbar.
+    last_selected_index: [usize; 2],
     last_level: u64,
     /// `lastRenderAmount` of the shop button's badge.
     last_badge: usize,
@@ -414,6 +434,8 @@ struct WaypointRow {
 pub(crate) struct RichFragment {
     pub(crate) text: String,
     pub(crate) bold: bool,
+    /// Inside `<link>` (a translation's link: an `<a>`, `$colorBlueBright`).
+    pub(crate) link: bool,
     /// From the start of the line.
     pub(crate) x: f32,
 }
@@ -421,7 +443,8 @@ pub(crate) struct RichFragment {
 /// Lays out upstream's hint markup (`<strong>`, `<br>`) the way a browser
 /// fills a block `max_w` wide: words break at whitespace (collapsed),
 /// `<br>` ends a line, and `<strong>` text is marked (drawn in blue, at
-/// regular weight: see [`DOM_BOLD`]).
+/// regular weight: see [`DOM_BOLD`]), as is `<link>` text (the anchor
+/// `fillInLinkIntoTranslation` makes of it).
 pub(crate) fn layout_rich_text(
     canvas: &Canvas,
     markup: &str,
@@ -431,23 +454,31 @@ pub(crate) fn layout_rich_text(
     // Words: runs of styled pieces with no whitespace between them, each
     // with the style of the whitespace before it (`None` after a hyphen:
     // no space, but a line may break there). `None` is a `<br>`.
-    type Word = (Vec<(String, bool)>, Option<bool>);
+    type Word = (Vec<(String, bool, bool)>, Option<bool>);
     let mut words: Vec<Option<Word>> = Vec::new();
     let mut bold = false;
-    let mut word: Vec<(String, bool)> = Vec::new();
+    let mut word: Vec<(String, bool, bool)> = Vec::new();
+    let mut link = false;
     let mut space_bold = Some(false);
     let mut rest = markup;
-    let flush = |word: &mut Vec<(String, bool)>, words: &mut Vec<_>, space_bold: Option<bool>| {
-        if !word.is_empty() {
-            words.push(Some((std::mem::take(word), space_bold)));
-        }
-    };
+    let flush =
+        |word: &mut Vec<(String, bool, bool)>, words: &mut Vec<_>, space_bold: Option<bool>| {
+            if !word.is_empty() {
+                words.push(Some((std::mem::take(word), space_bold)));
+            }
+        };
     while !rest.is_empty() {
         if let Some(r) = rest.strip_prefix("<strong>") {
             bold = true;
             rest = r;
         } else if let Some(r) = rest.strip_prefix("</strong>") {
             bold = false;
+            rest = r;
+        } else if let Some(r) = rest.strip_prefix("<link>") {
+            link = true;
+            rest = r;
+        } else if let Some(r) = rest.strip_prefix("</link>") {
+            link = false;
             rest = r;
         } else if let Some(r) = rest.strip_prefix("<br>") {
             flush(&mut word, &mut words, space_bold);
@@ -462,11 +493,15 @@ pub(crate) fn layout_rich_text(
                 space_bold = Some(bold);
             } else {
                 match word.last_mut() {
-                    Some((t, b)) if *b == bold => t.push(c),
-                    _ => word.push((c.to_string(), bold)),
+                    Some((t, b, l)) if *b == bold && *l == link => t.push(c),
+                    _ => word.push((c.to_string(), bold, link)),
                 }
                 // A browser may break after a hyphen between letters.
-                let after_letter = word.iter().map(|(t, _)| t.chars().count()).sum::<usize>() > 1;
+                let after_letter = word
+                    .iter()
+                    .map(|(t, _, _)| t.chars().count())
+                    .sum::<usize>()
+                    > 1;
                 if c == '-' && after_letter && rest.chars().next().is_some_and(char::is_alphabetic)
                 {
                     flush(&mut word, &mut words, space_bold);
@@ -487,7 +522,7 @@ pub(crate) fn layout_rich_text(
         };
         let width: f32 = pieces
             .iter()
-            .map(|(t, b)| canvas.measure(S, t, size, DOM_BOLD && *b))
+            .map(|(t, b, _)| canvas.measure(S, t, size, DOM_BOLD && *b))
             .sum();
         let line_empty = lines.last().is_none_or(|l| l.is_empty());
         let space = match space_bold {
@@ -501,11 +536,12 @@ pub(crate) fn layout_rich_text(
             x += space;
         }
         let line = lines.last_mut().unwrap();
-        for (t, b) in pieces {
+        for (t, b, l) in pieces {
             let w = canvas.measure(S, &t, size, DOM_BOLD && b);
             line.push(RichFragment {
                 text: t,
                 bold: b,
+                link: l,
                 x,
             });
             x += w;
@@ -733,7 +769,7 @@ impl Hud {
             shop_open: false,
             unlock: None,
             notifications: Vec::new(),
-            last_selected_index: 0,
+            last_selected_index: [0; 2],
             last_level: world.hub_goals.level,
             last_badge: 0,
             saved_at: None,
@@ -859,6 +895,8 @@ impl Hud {
     /// The cells of the toolbar: (index, rect, unlocked). Secondary cells
     /// only while any secondary building is unlocked.
     fn toolbar_cells(&self, ui: &Ui, world: &World) -> (Vec<(usize, Rect, bool)>, Vec<Rect>) {
+        let layer = world.current_layer;
+        let n = primary(layer).len();
         let mut cells = Vec::new();
         let mut rows = Vec::new();
         let gap = ui.r(0.2);
@@ -866,7 +904,7 @@ impl Hud {
         let mut layout_row = |range: std::ops::Range<usize>, size: f32, bottom: f32| {
             let widths: Vec<(usize, f32, bool)> = range
                 .map(|i| {
-                    let unlocked = entry_unlocked(entry(i), world);
+                    let unlocked = toolbar_entry(layer, i).is_unlocked(&world.hub_goals);
                     (i, if unlocked { size } else { ui.r(2.5) }, unlocked)
                 })
                 .collect();
@@ -886,14 +924,10 @@ impl Hud {
             rows.push(outer);
             outer.y
         };
-        let primary_top = layout_row(0..PRIMARY.len(), ui.r(4.0), ui.h - ui.r(1.0));
-        let secondary_visible = SECONDARY.iter().any(|e| entry_unlocked(*e, world));
+        let primary_top = layout_row(0..n, ui.r(4.0), ui.h - ui.r(1.0));
+        let secondary_visible = SECONDARY.iter().any(|b| b.is_unlocked(&world.hub_goals));
         if secondary_visible {
-            layout_row(
-                PRIMARY.len()..PRIMARY.len() + SECONDARY.len(),
-                ui.r(3.0),
-                primary_top - ui.r(0.4),
-            );
+            layout_row(n..n + SECONDARY.len(), ui.r(3.0), primary_top - ui.r(0.4));
         }
         (cells, rows)
     }
@@ -920,8 +954,11 @@ impl Hud {
 
     /// `onSelectedPlacementBuildingChanged`: remembers the index for Tab.
     pub fn on_selection_changed(&mut self, building: Option<MetaBuilding>) {
-        if let Some(i) = building.and_then(toolbar_index) {
-            self.last_selected_index = i;
+        // Both toolbars hear the signal.
+        for (t, layer) in [Layer::Regular, Layer::Wires].into_iter().enumerate() {
+            if let Some(i) = building.and_then(|b| toolbar_index(layer, b)) {
+                self.last_selected_index[t] = i;
+            }
         }
     }
 
@@ -937,15 +974,14 @@ impl Hud {
         if !self.toolbar_visible(map_overview) {
             return None;
         }
-        let n = PRIMARY.len() as i64;
+        let layer = world.current_layer;
+        let row = primary(layer);
+        let n = row.len() as i64;
         let dir = if reverse { -1 } else { 1 };
-        let mut index = self.last_selected_index as i64;
-        for _ in 0..=PRIMARY.len() {
+        let mut index = self.last_selected_index[layer as usize] as i64;
+        for _ in 0..=row.len() {
             index = (index + dir).rem_euclid(n);
-            let e = PRIMARY[index as usize];
-            let ToolbarEntry::Building(b) = e else {
-                continue;
-            };
+            let b = row[index as usize];
             if Some(b) != current && b.is_unlocked(&world.hub_goals) {
                 return self.select_building(world, b, current, map_overview);
             }
@@ -1331,10 +1367,10 @@ impl Hud {
             return None;
         }
         match here {
-            Target::Toolbar(i) => match entry(i) {
-                ToolbarEntry::Building(b) => self.select_building(world, b, current, map_overview),
-                ToolbarEntry::NotPorted(_) => None,
-            },
+            Target::Toolbar(i) => {
+                let b = toolbar_entry(world.current_layer, i);
+                self.select_building(world, b, current, map_overview)
+            }
             Target::Menu(0) => {
                 self.open_shop();
                 None
@@ -1393,7 +1429,7 @@ impl Hud {
         if !self.toolbar_visible(map_overview) {
             return None;
         }
-        let index = toolbar_index(building)?;
+        let index = toolbar_index(world.current_layer, building)?;
         let (cells, _) = self.toolbar_cells(&Ui::new(viewport), world);
         cells.into_iter().find(|c| c.0 == index).map(|c| c.1)
     }
@@ -1677,11 +1713,10 @@ impl Hud {
             _ => None,
         };
         for (i, rect, unlocked) in cells {
-            let e = entry(i);
+            let e = toolbar_entry(world.current_layer, i);
             if unlocked {
-                let selected = matches!(e, ToolbarEntry::Building(b) if Some(b) == current);
-                let is_pointed =
-                    !selected && matches!(e, ToolbarEntry::Building(b) if Some(b) == pointed);
+                let selected = Some(e) == current;
+                let is_pointed = !selected && Some(e) == pointed;
                 if is_pointed {
                     self.draw_tutorial_highlight(canvas, ui, rect, now);
                 } else if selected {

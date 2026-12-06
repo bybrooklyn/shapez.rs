@@ -10,7 +10,7 @@ use shapez_render::canvas::Canvas;
 use shapez_render::draw::{Rect, Rgba, Space};
 use shapez_render::scene::building_sprite;
 use shapez_sim::building::{MetaBuilding, Variant, building_data};
-use shapez_sim::entity::{Entity, SlotPos};
+use shapez_sim::entity::{Entity, EntityId, SlotPos, UndergroundMode};
 use shapez_sim::map::Layer;
 use shapez_sim::{Direction, Rotation, TileVec, World};
 
@@ -51,10 +51,13 @@ pub struct Mods {
 }
 
 /// What the placer did, for sounds and tests.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PlacerEvents {
     pub placed: u32,
     pub deleted: u32,
+    /// `entityManuallyPlaced`: the buildings placed by hand, for the
+    /// game to follow up (a constant signal asks for its value).
+    pub manually_placed: Vec<EntityId>,
 }
 
 /// `Math.round`: halves round towards positive infinity.
@@ -281,7 +284,9 @@ impl Placer {
 
     /// `deleteBelowCursor()`.
     fn delete_below_cursor(&mut self, world: &mut World, tile: TileVec) -> bool {
-        if let Some(contents) = world.map.layer_content_xy(tile.x, tile.y, Layer::Regular)
+        if let Some(contents) = world
+            .map
+            .layer_content_xy(tile.x, tile.y, world.current_layer)
             && world.try_delete_building(contents)
         {
             self.events.deleted += 1;
@@ -297,9 +302,12 @@ impl Placer {
         }
         let Some(m) = mouse else { return };
         let (tx, ty) = camera.screen_to_tile(m[0], m[1]);
-        let Some(contents) = world.map.layer_content_xy(tx, ty, Layer::Regular) else {
+        let Some(contents) = world.map.layer_content_xy(tx, ty, world.current_layer) else {
             let below = world.map.lower_layer_content_xy(tx, ty);
-            if below.is_some() && self.settings.pick_miner_on_patch {
+            if below.is_some()
+                && self.settings.pick_miner_on_patch
+                && world.current_layer == Layer::Regular
+            {
                 self.set_current(Some(MetaBuilding::Miner), world);
                 if world
                     .hub_goals
@@ -342,13 +350,13 @@ impl Placer {
         let Some(meta) = self.current else {
             return false;
         };
-        if world
-            .place_building_like_player(meta, tile, self.base_rotation(), self.variant)
-            .is_none()
-        {
+        let Some(uid) =
+            world.place_building_like_player(meta, tile, self.base_rotation(), self.variant)
+        else {
             return false;
-        }
+        };
         self.events.placed += 1;
+        self.events.manually_placed.push(uid);
         // getFlipOrientationAfterPlacement: only tunnels.
         if meta == MetaBuilding::UndergroundBelt && !mods.ctrl {
             self.set_base_rotation(self.base_rotation().plus(Rotation::R180));
@@ -526,7 +534,7 @@ impl Placer {
             let mut err = dx - dy;
             while self.currently_deleting || self.current.is_some() {
                 if self.currently_deleting {
-                    if let Some(contents) = world.map.layer_content_xy(x0, y0, Layer::Regular)
+                    if let Some(contents) = world.map.layer_content_xy(x0, y0, world.current_layer)
                         && world.try_delete_building(contents)
                     {
                         self.events.deleted += 1;
@@ -626,8 +634,32 @@ impl Placer {
             (wy / TILE_SIZE).floor() as i32,
         );
         let (entity, rotation_variant) = self.fake_entity(world, tile);
-        // connectedEntities (the green lines to wires) only exist for wire
-        // buildings, which aren't ported.
+        // `connectedEntities`: a green line to the underground belt this one
+        // would pair with.
+        if let Some(other) = self.connected_underground(world, tile) {
+            let b = other.static_map.tile_space_bounds();
+            let (ex, ey) = (
+                (b.x as f32 + b.w as f32 / 2.0) * TILE_SIZE,
+                (b.y as f32 + b.h as f32 / 2.0) * TILE_SIZE,
+            );
+            let (sx, sy) = (
+                (tile.x as f32 + 0.5) * TILE_SIZE,
+                (tile.y as f32 + 0.5) * TILE_SIZE,
+            );
+            let len = ((ex - sx).powi(2) + (ey - sy).powi(2)).sqrt();
+            if len > 0.0 {
+                let (ox, oy) = (
+                    (ex - sx) / len * TILE_SIZE * 0.3,
+                    (ey - sy) / len * TILE_SIZE * 0.3,
+                );
+                stroke_polyline(
+                    canvas,
+                    &[(sx + ox, sy + oy), (ex - ox, ey - oy)],
+                    10.0,
+                    Rgba::from_rgba(119, 255, 119, 0.6),
+                );
+            }
+        }
         let can_build = world.check_can_place_entity(&entity, true);
 
         // The bounds: a 1px rounded rectangle, 3px inside the tiles.
@@ -671,6 +703,39 @@ impl Placer {
         if can_build {
             draw_matching_acceptors_and_ejectors(canvas, world, &entity);
         }
+    }
+
+    /// The entity `computeOptimalDirectionAndRotationVariantAtTile` returns
+    /// as `connectedEntities` for an underground belt at `tile`.
+    fn connected_underground<'w>(&self, world: &'w World, tile: TileVec) -> Option<&'w Entity> {
+        if self.current != Some(MetaBuilding::UndergroundBelt) {
+            return None;
+        }
+        let rotation = self.base_rotation();
+        let tier = if self.variant == Variant::Tier2 { 1 } else { 0 };
+        let step = rotation.to_direction().to_vector();
+        let target_receiver = rotation.plus(Rotation::R180);
+        let mut t = tile;
+        for _ in 1..=shapez_sim::entity::UNDERGROUND_BELT_MAX_TILES_BY_TIER[tier as usize] {
+            t = TileVec::new(t.x + step.x, t.y + step.y);
+            let Some(id) = world.map.layer_content_xy(t.x, t.y, Layer::Regular) else {
+                continue;
+            };
+            let entity = world.entities.get(id).expect("map entity");
+            let Some(ub) = entity.underground_belt.as_ref() else {
+                continue;
+            };
+            if ub.tier != tier {
+                continue;
+            }
+            let r = entity.static_map.rotation;
+            if r == target_receiver {
+                return (ub.mode == UndergroundMode::Sender).then_some(entity);
+            } else if r == rotation {
+                return (ub.mode == UndergroundMode::Receiver).then_some(entity);
+            }
+        }
+        None
     }
 
     fn draw_direction_lock(
@@ -769,6 +834,10 @@ impl Placer {
 
 /// `getBlueprintSprite(rotationVariant, variant)`.
 pub fn blueprint_sprite(entity: &Entity, rotation_variant: u8) -> String {
+    if let Some(wire) = &entity.wire {
+        // Wires show their regular sprite.
+        return shapez_render::scene::wire_sprite(wire.variant.name(), wire.wire_type);
+    }
     match building_sprite(entity) {
         Some(name) => format!("blueprints/{name}"),
         None => {

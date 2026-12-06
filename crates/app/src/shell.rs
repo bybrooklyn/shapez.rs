@@ -507,6 +507,13 @@ impl Shell {
         }
     }
 
+    /// Text a key typed (for a focused text box).
+    pub fn text_input(&mut self, text: &str) {
+        if let Screen::Game(g) = &mut self.screen {
+            g.text_input(text);
+        }
+    }
+
     pub fn key_up(&mut self, key: Key) {
         if let Screen::Game(g) = &mut self.screen {
             g.key_up(key);
@@ -593,7 +600,13 @@ impl Shell {
     pub fn mouse_up(&mut self, pos: [f32; 2], button: MouseButton) {
         let fading = self.fading();
         match &mut self.screen {
-            Screen::Game(g) => g.mouse_up(pos, button),
+            Screen::Game(g) => {
+                g.mouse_up(pos, button);
+                // A dialog link (`<a target="_blank">`).
+                if let Some(url) = g.dialogs.open_url.take() {
+                    self.requests.push(ShellRequest::OpenUrl(url.to_string()));
+                }
+            }
             Screen::Menu(m) => {
                 if !fading && button == MouseButton::Left {
                     let assets = self.assets.as_mut().expect("the menu holds the assets");

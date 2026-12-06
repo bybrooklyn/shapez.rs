@@ -103,7 +103,14 @@ impl<'a> Canvas<'a> {
                 let key = format!("colors/{}", color.name());
                 self.named_centered(space, &key, x, y, diameter * 0.6, alpha);
             }
-            Item::Boolean(_) => {}
+            Item::Boolean(value) => {
+                let key = if *value {
+                    "wires/boolean_true"
+                } else {
+                    "wires/boolean_false"
+                };
+                self.named_centered(space, key, x, y, diameter, alpha);
+            }
         }
     }
 

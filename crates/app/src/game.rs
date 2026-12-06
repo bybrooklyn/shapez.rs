@@ -12,7 +12,6 @@ use shapez_render::format::format_big_number_full;
 use shapez_render::scene::{Scene, Theme, ViewSettings};
 use shapez_render::strings::dialogs as T;
 use shapez_save::{AppSettings, SaveStore};
-use shapez_sim::building::MetaBuilding;
 use shapez_sim::geometry::Vec2;
 use shapez_sim::map::Layer;
 use shapez_sim::save::SaveExtras;
@@ -20,6 +19,7 @@ use shapez_sim::{Improvements, Rotation, World};
 
 use crate::blueprint_placer::BlueprintPlacer;
 use crate::color_blind;
+use crate::constant_signal;
 use crate::controls::{CameraControls, ControlPrefs, MoveKeys};
 use crate::dialogs::{Answer, Dialogs, Purpose};
 use crate::hud::{self, Hud, HudAction, Placing};
@@ -114,6 +114,12 @@ pub struct Game {
     pub realtime: f64,
     last_save: f64,
     pub prefs: GamePrefs,
+    /// The system clipboard, kept open so what we copied stays there (on
+    /// X11 the owner has to keep serving it). `None` until first used or
+    /// where there is none.
+    clipboard: Option<arboard::Clipboard>,
+    /// What `copyWireValue` last wrote to the clipboard.
+    pub copied: Option<String>,
 }
 
 impl Game {
@@ -162,6 +168,8 @@ impl Game {
             realtime,
             last_save: realtime,
             prefs: GamePrefs::default(),
+            clipboard: None,
+            copied: None,
         }
     }
 
@@ -290,6 +298,183 @@ impl Game {
         self.controls.desired_center.is_some() || self.controls.desired_zoom.is_some()
     }
 
+    /// `HUDWiresOverlay.switchLayers` (E): to the wires layer once the
+    /// wires are unlocked, back to the regular layer always, then
+    /// `editModeChanged`.
+    pub fn switch_layers(&mut self) {
+        let layer = match self.world.current_layer {
+            Layer::Regular => {
+                if self
+                    .world
+                    .hub_goals
+                    .is_reward_unlocked(shapez_sim::Reward::WiresPainterAndLevers)
+                {
+                    Layer::Wires
+                } else {
+                    Layer::Regular
+                }
+            }
+            Layer::Wires => Layer::Regular,
+        };
+        self.world.current_layer = layer;
+        // `editModeChanged`: the mass selector clears, a blueprint or a
+        // building of the other layer leaves the hand.
+        self.mass.clear_selection();
+        self.blueprints.on_edit_mode_changed(layer);
+        if self.placer.current().is_some_and(|b| b.layer() != layer) {
+            self.apply(Some(HudAction::Select(None)));
+        }
+    }
+
+    /// `HUDWiresOverlay.copyWireValue` (Z): the value of the wire or the
+    /// constant signal under the mouse, as its copyable key.
+    pub fn copy_wire_value(&mut self) {
+        if self.world.current_layer != Layer::Wires {
+            return;
+        }
+        let Some(m) = self.mouse else { return };
+        let (tx, ty) = self.camera.screen_to_tile(m[0], m[1]);
+        let Some(id) = self.world.map.layer_content_xy(tx, ty, Layer::Wires) else {
+            return;
+        };
+        let entity = self.world.entities.get(id).expect("map entity");
+        let mut value = None;
+        if let Some(wire) = &entity.wire
+            && let Some(net) = wire.linked_network
+        {
+            let network = self.world.wires.network(net);
+            if network.has_value() {
+                value = network.current_value;
+            }
+        }
+        if let Some(signal) = entity.constant_signal {
+            value = signal;
+        }
+        // (The copy sound, or the error sound without a value.)
+        let text = value.map(|v| v.as_copyable_key()).unwrap_or_default();
+        if self.clipboard.is_none() {
+            self.clipboard = arboard::Clipboard::new().ok();
+        }
+        if let Some(clipboard) = &mut self.clipboard {
+            let _ = clipboard.set_text(text.clone());
+        }
+        self.copied = Some(text);
+    }
+
+    /// `HUDLeverToggle.downPreHandler`: a click on a lever (on either layer)
+    /// flips it. Upstream's right-click delete there checks the tracked
+    /// state object rather than its value, so it never runs; the click is
+    /// still taken.
+    fn lever_toggle(&mut self, pos: [f32; 2], button: MouseButton) -> bool {
+        let (tx, ty) = self.camera.screen_to_tile(pos[0], pos[1]);
+        let Some(id) = self.world.map.layer_content_xy(tx, ty, Layer::Regular) else {
+            return false;
+        };
+        let entity = self.world.entities.get_mut(id).expect("map entity");
+        let Some(toggled) = entity.lever.as_mut() else {
+            return false;
+        };
+        match button {
+            MouseButton::Left => {
+                *toggled = !*toggled;
+                true
+            }
+            MouseButton::Right => true,
+            _ => false,
+        }
+    }
+
+    /// Text typed on the keyboard (the `input` events of a focused text
+    /// box).
+    pub fn text_input(&mut self, text: &str) {
+        if self.dialogs.is_open() {
+            self.dialogs.text_input(text, self.realtime);
+        }
+    }
+
+    /// A focused form text box's keys, with the clipboard (Ctrl+C, X, V);
+    /// whether the key was one.
+    fn form_edit_key(&mut self, key: Key, mods: Mods) -> bool {
+        let now = self.realtime;
+        if mods.ctrl && matches!(key, Key::Char('C' | 'X' | 'V')) {
+            let Some(input) = self.dialogs.focused_input() else {
+                return false;
+            };
+            if self.clipboard.is_none() {
+                self.clipboard = arboard::Clipboard::new().ok();
+            }
+            if key == Key::Char('V') {
+                let text = self.clipboard.as_mut().and_then(|c| c.get_text().ok());
+                if let Some(text) = text {
+                    input.insert(&text, now);
+                }
+            } else {
+                let selected = input.selected_text().to_string();
+                if !selected.is_empty() {
+                    if let Some(clipboard) = &mut self.clipboard {
+                        let _ = clipboard.set_text(selected);
+                    }
+                    if key == Key::Char('X') {
+                        input.insert("", now);
+                    }
+                }
+            }
+            return true;
+        }
+        self.dialogs.input_key(key, mods.ctrl, mods.shift, now)
+    }
+
+    /// `HUDConstantSignalEdit.downPreHandler`: a left click on a constant
+    /// signal on the wires layer edits it.
+    fn edit_constant_signal_at(&mut self, pos: [f32; 2], button: MouseButton) -> bool {
+        if self.world.current_layer != Layer::Wires || button != MouseButton::Left {
+            return false;
+        }
+        let (tx, ty) = self.camera.screen_to_tile(pos[0], pos[1]);
+        let Some(id) = self.world.map.layer_content_xy(tx, ty, Layer::Wires) else {
+            return false;
+        };
+        if self
+            .world
+            .entities
+            .get(id)
+            .is_none_or(|e| e.constant_signal.is_none())
+        {
+            return false;
+        }
+        constant_signal::open(
+            &mut self.dialogs,
+            &self.world,
+            &self.extras.pinned_shapes,
+            id,
+            false,
+            self.realtime,
+        );
+        true
+    }
+
+    /// `entityManuallyPlaced` listeners after the placer placed: a new
+    /// constant signal asks for its value (cancel deletes it again).
+    fn on_manually_placed(&mut self) {
+        for id in std::mem::take(&mut self.placer.events.manually_placed) {
+            if self
+                .world
+                .entities
+                .get(id)
+                .is_some_and(|e| e.constant_signal.is_some())
+            {
+                constant_signal::open(
+                    &mut self.dialogs,
+                    &self.world,
+                    &self.extras.pinned_shapes,
+                    id,
+                    true,
+                    self.realtime,
+                );
+            }
+        }
+    }
+
     fn apply(&mut self, action: Option<HudAction>) {
         match action {
             Some(HudAction::Select(building)) => {
@@ -352,7 +537,11 @@ impl Game {
         let repeat = !self.pressed.insert(key);
         let mods = self.mods();
         // An open dialog's input receiver is on top: it takes every key.
+        // A focused text box edits first (held keys repeat there).
         if self.dialogs.is_open() {
+            if self.form_edit_key(key, mods) {
+                return;
+            }
             if !repeat && let Some(answer) = self.dialogs.key_down(key) {
                 self.on_dialog_answer(answer);
             }
@@ -394,6 +583,8 @@ impl Game {
         let overview = self.map_overview();
         match key {
             k if k == bindings::menu_open_shop() => self.hud.open_shop(),
+            k if k == bindings::switch_layers() => self.switch_layers(),
+            k if k == bindings::copy_wire_value() => self.copy_wire_value(),
             k if k == bindings::menu_open_stats() => {
                 self.statistics
                     .show(&self.world, &self.extras, self.realtime);
@@ -430,11 +621,12 @@ impl Game {
             k if k == bindings::paste_last_blueprint() => {
                 // `pasteBlueprintRequested`: the mass selector clears its
                 // selection, the building placer aborts.
-                if self.blueprints.last_available() {
+                if self.blueprints.can_paste(self.world.current_layer) {
                     self.mass.clear_selection();
                     self.placer.abort_placement(&self.world);
                 }
-                self.blueprints.paste(self.placer.current());
+                self.blueprints
+                    .paste(self.world.current_layer, self.placer.current());
             }
             k if k == bindings::mass_select_clear() => self.mass.clear_belts(&mut self.world),
             k if k == bindings::pipette() => {
@@ -472,7 +664,7 @@ impl Game {
             Key::ArrowDown => self.placer.try_set_rotate(Rotation::R180),
             Key::ArrowLeft => self.placer.try_set_rotate(Rotation::R270),
             _ => {
-                if let Some(building) = building_for_key(key) {
+                if let Some(building) = hud::building_for_key(self.world.current_layer, key) {
                     let action = self.hud.select_building(
                         &self.world,
                         building,
@@ -553,6 +745,32 @@ impl Game {
                 let action = self.mass.do_cut(&mut self.world, &mut self.blueprints);
                 self.mass_action(action);
             }
+            // The entity may be gone (`findByUid`) or no longer a constant
+            // signal.
+            (Purpose::EditConstantSignal { entity, .. }, "ok" | "valueChosen") => {
+                if let Some(signal) = self
+                    .world
+                    .entities
+                    .get_mut(entity)
+                    .and_then(|e| e.constant_signal.as_mut())
+                {
+                    *signal = answer.item;
+                }
+            }
+            (
+                Purpose::EditConstantSignal {
+                    entity,
+                    delete_on_cancel: true,
+                },
+                "cancel",
+            ) if self
+                .world
+                .entities
+                .get(entity)
+                .is_some_and(|e| e.constant_signal.is_some()) =>
+            {
+                self.world.try_delete_building(entity);
+            }
             _ => {}
         }
     }
@@ -609,7 +827,10 @@ impl Game {
                 .mouse_down(&mut self.world, &self.camera, pos, button, mods)
             || self
                 .mass
-                .mouse_down(&self.camera, pos, button, mods.ctrl, mods.shift);
+                .mouse_down(&self.camera, pos, button, mods.ctrl, mods.shift)
+            || self.lever_toggle(pos, button)
+            || self.edit_constant_signal_at(pos, button);
+        self.on_manually_placed();
         if !taken && button == MouseButton::Left {
             self.controls.start_drag(pos);
         }
@@ -617,6 +838,10 @@ impl Game {
 
     pub fn mouse_move(&mut self, pos: [f32; 2]) {
         self.mouse = Some(pos);
+        if self.dialogs.is_open() {
+            let canvas = Canvas::new(&mut self.scratch, &mut self.assets, self.camera, self.dpr);
+            self.dialogs.mouse_move(&canvas, pos, self.realtime);
+        }
         if self.statistics.visible && !self.dialogs.is_open() {
             let canvas = Canvas::new(&mut self.scratch, &mut self.assets, self.camera, self.dpr);
             self.statistics.mouse_move(&canvas, pos);
@@ -635,6 +860,7 @@ impl Game {
         let taken = self
             .placer
             .mouse_move(&mut self.world, &self.camera, pos, mods, animating);
+        self.on_manually_placed();
         if !taken {
             self.controls.drag(&mut self.camera, pos);
         }
@@ -652,6 +878,12 @@ impl Game {
             if let Some(answer) = answer {
                 self.on_dialog_answer(answer);
             }
+            // The camera's up handlers listen on the window, under the
+            // dialog too.
+            self.placer
+                .mouse_up(&mut self.world, &self.camera, self.mouse, mods);
+            self.mass.mouse_up(&self.world, &self.camera);
+            self.on_manually_placed();
             return;
         }
         if self.settings_menu.visible {
@@ -682,6 +914,7 @@ impl Game {
             .mouse_up(&mut self.world, &self.camera, self.mouse, mods);
         // An up post-handler.
         self.mass.mouse_up(&self.world, &self.camera);
+        self.on_manually_placed();
         self.apply(action);
     }
 
@@ -745,6 +978,7 @@ impl Game {
             animating,
             overlay,
         );
+        self.on_manually_placed();
         self.hud.on_selection_changed(self.placer.current());
         self.mass.on_building_selected(self.placer.current());
         self.blueprints.on_building_selected(self.placer.current());
@@ -781,7 +1015,8 @@ impl Game {
         // `colorBlindHelper` draws after the placers.
         let color_below = if self.prefs.color_blind_helper {
             self.scene.mouse_tile.and_then(|tile| {
-                color_blind::color_below(&self.world, tile, Layer::Regular).map(|c| (tile, c))
+                color_blind::color_below(&self.world, tile, self.world.current_layer)
+                    .map(|c| (tile, c))
             })
         } else {
             None
@@ -800,7 +1035,7 @@ impl Game {
             && let Some(id) = self
                 .scene
                 .mouse_tile
-                .and_then(|t| shape_tooltip::entity_at(&self.world, t, Layer::Regular))
+                .and_then(|t| shape_tooltip::entity_at(&self.world, t, self.world.current_layer))
         {
             shape_tooltip::draw(&mut canvas, &self.world, &self.camera, id);
         }
@@ -844,17 +1079,4 @@ impl Game {
         self.dialogs.draw(&mut canvas, self.mouse, self.realtime);
         &self.list
     }
-}
-
-/// The building a toolbar key selects (`KEYMAPPINGS.buildings`).
-pub fn building_for_key(key: Key) -> Option<MetaBuilding> {
-    hud::PRIMARY
-        .iter()
-        .chain(hud::SECONDARY.iter())
-        .find_map(|e| match e {
-            hud::ToolbarEntry::Building(b) if bindings::building_key(b.id()) == Some(key) => {
-                Some(*b)
-            }
-            _ => None,
-        })
 }

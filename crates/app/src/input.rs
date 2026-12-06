@@ -83,6 +83,7 @@ pub mod bindings {
         cycle_building_variants => "cycleBuildingVariants",
         cycle_buildings => "cycleBuildings",
         switch_direction_lock_side => "switchDirectionLockSide",
+        copy_wire_value => "copyWireValue",
         // placementModifiers
         lock_belt_direction => "lockBeltDirection",
         placement_disable_auto_orientation => "placementDisableAutoOrientation",

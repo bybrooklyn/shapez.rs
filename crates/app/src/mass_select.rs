@@ -10,11 +10,10 @@ use indexmap::IndexSet;
 use shapez_render::camera::Camera;
 use shapez_render::canvas::Canvas;
 use shapez_render::draw::{Rect, Rgba, Space};
-use shapez_sim::{MetaBuilding, World};
 use shapez_sim::entity::EntityId;
 use shapez_sim::geometry::TileRect;
 use shapez_sim::levels::Reward;
-use shapez_sim::map::Layer;
+use shapez_sim::{MetaBuilding, World};
 
 use crate::blueprint_placer::BlueprintPlacer;
 use crate::input::MouseButton;
@@ -46,7 +45,9 @@ pub enum MassAction {
     ConfirmCut(usize),
     /// `buildingsSelectedForBlueprint` went out: the blueprint placer holds
     /// the new blueprint, and the building placer aborts its placement.
-    Blueprint { cut: bool },
+    Blueprint {
+        cut: bool,
+    },
 }
 
 #[derive(Debug, Default)]
@@ -67,7 +68,7 @@ pub struct MassSelector {
 fn removable_at(world: &World, x: i32, y: i32) -> Option<EntityId> {
     world
         .map
-        .layer_content_xy(x, y, Layer::Regular)
+        .layer_content_xy(x, y, world.current_layer)
         .filter(|&id| world.can_delete_building(id))
 }
 
@@ -250,7 +251,14 @@ impl MassSelector {
                     if let Some(id) = removable_at(world, x, y)
                         && seen.insert(id)
                     {
-                        overlays.push(world.entities.get(id).unwrap().static_map.tile_space_bounds());
+                        overlays.push(
+                            world
+                                .entities
+                                .get(id)
+                                .unwrap()
+                                .static_map
+                                .tile_space_bounds(),
+                        );
                     }
                 }
             }
@@ -287,11 +295,19 @@ pub(crate) fn stroke_rect(canvas: &mut Canvas, r: Rect, width: f32, color: Rgba)
     let h = width / 2.0;
     let (x0, y0, x1, y1) = (r.x - h, r.y - h, r.x + r.w + h, r.y + r.h + h);
     canvas.fill(Space::World, Rect::new(x0, y0, x1 - x0, width), color);
-    canvas.fill(Space::World, Rect::new(x0, y1 - width, x1 - x0, width), color);
+    canvas.fill(
+        Space::World,
+        Rect::new(x0, y1 - width, x1 - x0, width),
+        color,
+    );
     let inner = (y1 - width) - (y0 + width);
     if inner > 0.0 {
         canvas.fill(Space::World, Rect::new(x0, y0 + width, width, inner), color);
-        canvas.fill(Space::World, Rect::new(x1 - width, y0 + width, width, inner), color);
+        canvas.fill(
+            Space::World,
+            Rect::new(x1 - width, y0 + width, width, inner),
+            color,
+        );
     }
 }
 
@@ -336,14 +352,32 @@ mod tests {
         let cam = camera();
         let mut m = MassSelector::default();
         // Without Ctrl nothing starts.
-        assert!(!m.mouse_down(&cam, screen_of_tile(&cam, 4, 4), MouseButton::Left, false, false));
-        assert!(m.mouse_down(&cam, screen_of_tile(&cam, 4, 4), MouseButton::Left, true, false));
+        assert!(!m.mouse_down(
+            &cam,
+            screen_of_tile(&cam, 4, 4),
+            MouseButton::Left,
+            false,
+            false
+        ));
+        assert!(m.mouse_down(
+            &cam,
+            screen_of_tile(&cam, 4, 4),
+            MouseButton::Left,
+            true,
+            false
+        ));
         m.mouse_move(screen_of_tile(&cam, 6, 6));
         m.mouse_up(&world, &cam);
         assert_eq!(m.selected.len(), 3);
         // The hub (at the origin) is never selected.
         let mut all = MassSelector::default();
-        all.mouse_down(&cam, screen_of_tile(&cam, -5, -5), MouseButton::Left, true, false);
+        all.mouse_down(
+            &cam,
+            screen_of_tile(&cam, -5, -5),
+            MouseButton::Left,
+            true,
+            false,
+        );
         all.mouse_move(screen_of_tile(&cam, 10, 10));
         all.mouse_up(&world, &cam);
         assert_eq!(all.selected.len(), 5);
@@ -363,9 +397,21 @@ mod tests {
         let world = world_with_belts();
         let cam = camera();
         let mut m = MassSelector::default();
-        m.mouse_down(&cam, screen_of_tile(&cam, 3, 5), MouseButton::Left, true, false);
+        m.mouse_down(
+            &cam,
+            screen_of_tile(&cam, 3, 5),
+            MouseButton::Left,
+            true,
+            false,
+        );
         m.mouse_up(&world, &cam);
-        m.mouse_down(&cam, screen_of_tile(&cam, 7, 5), MouseButton::Left, true, true);
+        m.mouse_down(
+            &cam,
+            screen_of_tile(&cam, 7, 5),
+            MouseButton::Left,
+            true,
+            true,
+        );
         m.mouse_up(&world, &cam);
         assert_eq!(m.selected.len(), 2);
         assert!(m.back());
@@ -379,9 +425,18 @@ mod tests {
         let mut m = MassSelector::default();
         let mut bp = BlueprintPlacer::default();
         assert_eq!(m.start_copy(&world, &mut bp), MassAction::None);
-        m.mouse_down(&cam, screen_of_tile(&cam, 3, 5), MouseButton::Left, true, false);
+        m.mouse_down(
+            &cam,
+            screen_of_tile(&cam, 3, 5),
+            MouseButton::Left,
+            true,
+            false,
+        );
         m.mouse_up(&world, &cam);
-        assert_eq!(m.start_copy(&world, &mut bp), MassAction::BlueprintsNotUnlocked);
+        assert_eq!(
+            m.start_copy(&world, &mut bp),
+            MassAction::BlueprintsNotUnlocked
+        );
         assert_eq!(
             m.confirm_cut(&mut world, false, &mut bp),
             MassAction::BlueprintsNotUnlocked

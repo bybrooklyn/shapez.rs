@@ -60,6 +60,11 @@ impl BlueprintPlacer {
         self.last.as_ref().filter(|_| self.active)
     }
 
+    /// Whether `pasteBlueprint` would take the last blueprint into hand.
+    pub fn can_paste(&self, layer: shapez_sim::Layer) -> bool {
+        self.last.as_ref().is_some_and(|b| b.layer() == layer)
+    }
+
     /// `lastBlueprintAvailable`.
     pub fn last_available(&self) -> bool {
         self.last.is_some()
@@ -90,6 +95,13 @@ impl BlueprintPlacer {
         }
     }
 
+    /// `onEditModeChanged`: a blueprint of the other layer leaves the hand.
+    pub fn on_edit_mode_changed(&mut self, layer: shapez_sim::Layer) {
+        if self.current().is_some_and(|b| b.layer() != layer) {
+            self.active = false;
+        }
+    }
+
     /// `rotateBlueprint` (R; counter-clockwise with the inverse modifier).
     pub fn rotate(&mut self, inverse: bool) {
         if !self.active {
@@ -109,9 +121,13 @@ impl BlueprintPlacer {
     /// selection, and passes the building placer's building of after that
     /// as `building_after`, since that change was handled before the
     /// blueprint came back into hand.
-    pub fn paste(&mut self, building_after: Option<shapez_sim::MetaBuilding>) -> bool {
-        // Only the regular layer exists so far, so every blueprint fits it.
-        if self.last.is_none() {
+    pub fn paste(
+        &mut self,
+        layer: shapez_sim::Layer,
+        building_after: Option<shapez_sim::MetaBuilding>,
+    ) -> bool {
+        // A blueprint pastes only on its own layer.
+        if self.last.as_ref().is_none_or(|b| b.layer() != layer) {
             self.events.errors += 1;
             return false;
         }

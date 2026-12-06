@@ -9,6 +9,8 @@ struct Blur {
     sigma: f32,
     // Taps either side of the center.
     radius: i32,
+    // The overlay pass's color; its alpha is the canvas `globalAlpha`.
+    color: vec4f,
 }
 
 @group(0) @binding(0) var<uniform> blur: Blur;
@@ -44,4 +46,17 @@ fn fs_blur(@builtin(position) position: vec4f) -> @location(0) vec4f {
 @fragment
 fn fs_blit(@builtin(position) position: vec4f) -> @location(0) vec4f {
     return textureLoad(source, vec2i(position.xy), 0);
+}
+
+// Canvas `globalCompositeOperation = "overlay"`, an opaque `color` filled
+// at `globalAlpha` = `color.a` over an opaque frame: hard light with the
+// layers swapped, per channel.
+@fragment
+fn fs_overlay(@builtin(position) position: vec4f) -> @location(0) vec4f {
+    let dst = textureLoad(source, vec2i(position.xy), 0);
+    let src = blur.color.rgb;
+    let low = 2.0 * dst.rgb * src;
+    let high = 1.0 - 2.0 * (1.0 - dst.rgb) * (1.0 - src);
+    let blended = select(high, low, dst.rgb <= vec3f(0.5));
+    return vec4f(mix(dst.rgb, blended, blur.color.a), dst.a);
 }

@@ -43,7 +43,7 @@ use crate::entity::{Entity, EntityId, EntityManager};
 use crate::geometry::{Rotation, TileVec};
 use crate::hub_goals::{HubGoals, Improvements};
 use crate::levels::UpgradeId;
-use crate::map::BaseMap;
+use crate::map::{BaseMap, Layer};
 use crate::time::{DynamicTickrate, GameTime};
 use crate::wires::WireSystem;
 
@@ -77,6 +77,8 @@ pub struct World {
     pub analytics: ProductionAnalytics,
     /// The wire system: networks and the wires waiting for a new shape.
     pub wires: WireSystem,
+    /// `root.currentLayer`: the layer the player edits (not saved).
+    pub current_layer: Layer,
 }
 
 impl World {
@@ -101,6 +103,7 @@ impl World {
             hub_goals,
             analytics,
             wires: WireSystem::default(),
+            current_layer: Layer::Regular,
         }
     }
 
