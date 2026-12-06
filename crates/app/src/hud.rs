@@ -1323,20 +1323,23 @@ impl Hud {
         let current = placing.current;
         let ui = Ui::new(canvas.camera.viewport);
         let hover = |rect: &Rect| mouse.is_some_and(|m| rect.contains(m[0], m[1]));
+        // Parts under an overlay stay drawn (upstream never hides them; the
+        // overlay dims and blurs them) but the overlay takes the pointer.
+        let blocked = self.blocking_overlay_open();
+        let under_mouse = mouse.filter(|_| !blocked);
+        let under = |rect: &Rect| !blocked && hover(rect);
         // Upstream's HUD parts stack in DOM order: the toolbar comes before
         // the vignette, every game-mode part (pinned shapes, menu, shop, ...)
         // after it.
-        if !self.blocking_overlay_open() && self.toolbar_visible(map_overview) {
-            self.draw_toolbar(canvas, &ui, world, current, &hover, now);
+        if self.toolbar_visible(map_overview) {
+            self.draw_toolbar(canvas, &ui, world, current, &under, now);
         }
         Self::draw_vignette(canvas, &ui);
-        if !self.blocking_overlay_open() {
-            self.draw_pinned(canvas, &ui, world, extras);
-            self.draw_menu(canvas, &ui, world, &hover, now);
-            Self::draw_keybindings(canvas, &ui, world, placing, mouse, map_overview);
-            self.draw_tutorial(canvas, &ui, now);
-            self.draw_waypoints(canvas, &ui, extras, mouse);
-        }
+        self.draw_pinned(canvas, &ui, world, extras);
+        self.draw_menu(canvas, &ui, world, &under, now);
+        Self::draw_keybindings(canvas, &ui, world, placing, under_mouse, map_overview);
+        self.draw_tutorial(canvas, &ui, now);
+        self.draw_waypoints(canvas, &ui, extras, under_mouse);
         if self.shop_open {
             self.draw_shop(canvas, &ui, world, extras, &hover, now);
         }
@@ -2024,6 +2027,8 @@ impl Hud {
         now: f64,
     ) {
         let r = |v: f32| ui.r(v);
+        // `.ingameDialog.visible { backdrop-filter: blur(0.3rem) }`.
+        canvas.backdrop_blur(Rect::new(0.0, 0.0, ui.w, ui.h), r(0.3));
         canvas.fill(S, Rect::new(0.0, 0.0, ui.w, ui.h), MODAL_BG);
         let layout = Self::shop_layout(ui, canvas, world);
         canvas.rounded_rect(S, layout.dialog, r(0.6), Rgba::WHITE);

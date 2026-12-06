@@ -101,11 +101,36 @@ pub struct DrawList {
     pub instances: Vec<Instance>,
     /// A white texel in the atlas, for solid fills.
     pub white: Option<Region>,
+    /// CSS `backdrop-filter: blur()`s, in order: before the instance at
+    /// `at` is drawn, what lies under `rect` is blurred.
+    pub backdrop_blurs: Vec<BackdropBlur>,
+}
+
+/// A blur of everything drawn so far under a screen rectangle.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BackdropBlur {
+    /// The index of the first instance drawn over the blur.
+    pub at: usize,
+    /// Logical screen pixels.
+    pub rect: Rect,
+    /// The standard deviation, in logical pixels.
+    pub sigma: f32,
 }
 
 impl DrawList {
     pub fn clear(&mut self) {
         self.instances.clear();
+        self.backdrop_blurs.clear();
+    }
+
+    /// `backdrop-filter: blur(sigma)` on `rect` (logical screen pixels):
+    /// what was drawn so far is blurred there.
+    pub fn backdrop_blur(&mut self, rect: Rect, sigma: f32) {
+        self.backdrop_blurs.push(BackdropBlur {
+            at: self.instances.len(),
+            rect,
+            sigma,
+        });
     }
 
     pub fn len(&self) -> usize {

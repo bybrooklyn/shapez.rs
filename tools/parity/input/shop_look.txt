@@ -1,0 +1,6 @@
+# The shop as it looks over the game.
+move 1100 600
+key f
+wait 600
+shot shop.png
+key Escape

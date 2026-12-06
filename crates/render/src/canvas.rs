@@ -46,6 +46,11 @@ impl<'a> Canvas<'a> {
         self.list.sprite(space, region, rect, tint);
     }
 
+    /// `backdrop-filter: blur(sigma)` over a screen rectangle.
+    pub fn backdrop_blur(&mut self, rect: Rect, sigma: f32) {
+        self.list.backdrop_blur(rect, sigma);
+    }
+
     pub fn named(&mut self, space: Space, key: &str, rect: Rect, tint: Rgba) {
         let region = self.assets.sprite(key);
         self.list.sprite(space, &region, rect, tint);

@@ -15,3 +15,6 @@ pub mod text;
 
 /// The sprite shader, compiled from WESL by the build script.
 pub const SPRITE_WGSL: &str = include_str!(concat!(env!("OUT_DIR"), "/sprite.wgsl"));
+
+/// The backdrop blur and blit shaders.
+pub const BACKDROP_WGSL: &str = include_str!(concat!(env!("OUT_DIR"), "/backdrop.wgsl"));

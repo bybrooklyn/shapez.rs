@@ -276,6 +276,7 @@ impl Running {
                     &self.gpu,
                     &mut encoder,
                     &view,
+                    [self.config.width, self.config.height],
                     [0.0, 0.0, 0.0, 1.0],
                     &camera,
                     &self.game.list,

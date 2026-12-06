@@ -291,12 +291,18 @@ impl Dialogs {
             // transparent while the whole element goes from 0.5 opacity.
             let k = (t / 0.12).clamp(0.0, 1.0);
             let bg_alpha = MODAL_BG.0[3] * k * (0.5 + 0.5 * k);
+            let top = i + 1 == self.stack.len();
+            if top {
+                // `.ingameDialog.visible { backdrop-filter: blur(0.3rem) }`:
+                // only the dialog on top is `.visible`.
+                canvas.backdrop_blur(Rect::new(0.0, 0.0, ui.w, ui.h), r(0.3));
+            }
             canvas.fill(
                 S,
                 Rect::new(0.0, 0.0, ui.w, ui.h),
                 MODAL_BG.with_alpha(bg_alpha / MODAL_BG.0[3]),
             );
-            if i + 1 != self.stack.len() {
+            if !top {
                 // Hidden under a newer dialog: only its background shows.
                 continue;
             }

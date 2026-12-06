@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 /// Entry-point shaders; modules they import are found by WESL itself.
-const SHADERS: &[&str] = &["sprite"];
+const SHADERS: &[&str] = &["sprite", "backdrop"];
 
 /// Folders of upstream's resources the game reads, relative to the
 /// submodule, and the file types kept from them.

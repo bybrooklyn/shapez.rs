@@ -88,7 +88,219 @@ pub struct SpriteRenderer {
     uniforms: wgpu::Buffer,
     instances: wgpu::Buffer,
     capacity: usize,
+    backdrop: Backdrop,
     pub format: wgpu::TextureFormat,
+}
+
+/// One blur pass's settings (`backdrop.wesl`'s `Blur`).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct BlurUniform {
+    step: [i32; 2],
+    sigma: f32,
+    radius: i32,
+}
+
+/// Uniform slots are this far apart (wgpu's dynamic offset alignment).
+const BLUR_STRIDE: u64 = 256;
+/// Blurs per frame (two passes each).
+const MAX_BLURS: usize = 16;
+
+/// What `backdrop-filter: blur()` needs: the frame is drawn into `scene`,
+/// blurred through `tmp` where a blur is asked for, then copied to the
+/// target.
+struct Backdrop {
+    blur: wgpu::RenderPipeline,
+    blit: wgpu::RenderPipeline,
+    layout: wgpu::BindGroupLayout,
+    uniforms: wgpu::Buffer,
+    targets: Option<BackdropTargets>,
+}
+
+struct BackdropTargets {
+    size: [u32; 2],
+    scene: wgpu::TextureView,
+    tmp: wgpu::TextureView,
+    /// Reads `scene`.
+    from_scene: wgpu::BindGroup,
+    /// Reads `tmp`.
+    from_tmp: wgpu::BindGroup,
+}
+
+impl Backdrop {
+    fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Backdrop {
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("backdrop"),
+            source: wgpu::ShaderSource::Wgsl(crate::BACKDROP_WGSL.into()),
+        });
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("backdrop"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: true,
+                        min_binding_size: wgpu::BufferSize::new(size_of::<BlurUniform>() as u64),
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+            ],
+        });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("backdrop"),
+            bind_group_layouts: &[Some(&layout)],
+            immediate_size: 0,
+        });
+        let pipeline = |entry: &str| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(entry),
+                layout: Some(&pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_main"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some(entry),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format,
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let uniforms = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("blur"),
+            size: BLUR_STRIDE * 2 * MAX_BLURS as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        Backdrop {
+            blur: pipeline("fs_blur"),
+            blit: pipeline("fs_blit"),
+            layout,
+            uniforms,
+            targets: None,
+        }
+    }
+
+    /// The scene and scratch textures for a `size` target.
+    fn targets(
+        &mut self,
+        device: &wgpu::Device,
+        format: wgpu::TextureFormat,
+        size: [u32; 2],
+    ) -> &BackdropTargets {
+        if self.targets.as_ref().is_none_or(|t| t.size != size) {
+            let texture = |label| {
+                device
+                    .create_texture(&wgpu::TextureDescriptor {
+                        label: Some(label),
+                        size: wgpu::Extent3d {
+                            width: size[0].max(1),
+                            height: size[1].max(1),
+                            depth_or_array_layers: 1,
+                        },
+                        mip_level_count: 1,
+                        sample_count: 1,
+                        dimension: wgpu::TextureDimension::D2,
+                        format,
+                        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                            | wgpu::TextureUsages::TEXTURE_BINDING,
+                        view_formats: &[],
+                        texture_binding_view_dimension: None,
+                    })
+                    .create_view(&wgpu::TextureViewDescriptor::default())
+            };
+            let scene = texture("scene");
+            let tmp = texture("blur");
+            let bind = |view: &wgpu::TextureView| {
+                device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("backdrop"),
+                    layout: &self.layout,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                                buffer: &self.uniforms,
+                                offset: 0,
+                                size: wgpu::BufferSize::new(size_of::<BlurUniform>() as u64),
+                            }),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::TextureView(view),
+                        },
+                    ],
+                })
+            };
+            let from_scene = bind(&scene);
+            let from_tmp = bind(&tmp);
+            self.targets = Some(BackdropTargets {
+                size,
+                scene,
+                tmp,
+                from_scene,
+                from_tmp,
+            });
+        }
+        self.targets.as_ref().unwrap()
+    }
+}
+
+/// A pass over `view` that keeps (`None`) or clears to its contents.
+fn color_pass<'e>(
+    encoder: &'e mut wgpu::CommandEncoder,
+    label: &str,
+    view: &wgpu::TextureView,
+    clear: Option<[f64; 4]>,
+) -> wgpu::RenderPass<'e> {
+    let load = match clear {
+        Some(c) => wgpu::LoadOp::Clear(wgpu::Color {
+            r: c[0],
+            g: c[1],
+            b: c[2],
+            a: c[3],
+        }),
+        None => wgpu::LoadOp::Load,
+    };
+    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some(label),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load,
+                store: wgpu::StoreOp::Store,
+            },
+        })],
+        depth_stencil_attachment: None,
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    })
 }
 
 impl SpriteRenderer {
@@ -246,6 +458,7 @@ impl SpriteRenderer {
             uniforms,
             instances,
             capacity,
+            backdrop: Backdrop::new(device, format),
             format,
         }
     }
@@ -290,13 +503,15 @@ impl SpriteRenderer {
         }
     }
 
-    /// Records a pass that clears `target` to `clear` and draws `list`.
-    /// `scale` is physical pixels per logical pixel.
+    /// Records the passes that clear `target` (`size` physical pixels) to
+    /// `clear` and draw `list`.
+    #[allow(clippy::too_many_arguments)]
     pub fn draw(
         &mut self,
         gpu: &Gpu,
         encoder: &mut wgpu::CommandEncoder,
         target: &wgpu::TextureView,
+        size: [u32; 2],
         clear: [f64; 4],
         camera: &Camera,
         list: &DrawList,
@@ -324,32 +539,80 @@ impl SpriteRenderer {
             gpu.queue
                 .write_buffer(&self.instances, 0, bytemuck::cast_slice(&list.instances));
         }
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("sprites"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: target,
-                depth_slice: None,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color {
-                        r: clear[0],
-                        g: clear[1],
-                        b: clear[2],
-                        a: clear[3],
-                    }),
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
-        if !list.instances.is_empty() {
+        if list.backdrop_blurs.is_empty() {
+            let mut pass = color_pass(encoder, "sprites", target, Some(clear));
+            self.sprites(&mut pass, 0, list.instances.len());
+            return;
+        }
+        // With blurs, the frame is drawn offscreen so it can be read back.
+        let scale = size[0] as f32 / vw.max(1.0);
+        let blurs = &list.backdrop_blurs[..list.backdrop_blurs.len().min(MAX_BLURS)];
+        for (i, b) in blurs.iter().enumerate() {
+            let sigma = (b.sigma * scale).max(0.01);
+            let radius = ((3.0 * sigma).ceil() as i32).clamp(1, 96);
+            for (pass, step) in [[1, 0], [0, 1]].into_iter().enumerate() {
+                let uniform = BlurUniform {
+                    step,
+                    sigma,
+                    radius,
+                };
+                gpu.queue.write_buffer(
+                    &self.backdrop.uniforms,
+                    (2 * i + pass) as u64 * BLUR_STRIDE,
+                    bytemuck::bytes_of(&uniform),
+                );
+            }
+        }
+        self.backdrop.targets(&gpu.device, self.format, size);
+        let targets = self.backdrop.targets.as_ref().unwrap();
+        let mut start = 0;
+        let mut first = Some(clear);
+        for (i, b) in blurs.iter().enumerate() {
+            let at = b.at.min(list.instances.len());
+            {
+                let mut pass = color_pass(encoder, "sprites", &targets.scene, first.take());
+                self.sprites(&mut pass, start, at);
+            }
+            start = at;
+            // The physical rectangle the blur covers.
+            let x0 = (b.rect.x * scale).floor().clamp(0.0, size[0] as f32) as u32;
+            let y0 = (b.rect.y * scale).floor().clamp(0.0, size[1] as f32) as u32;
+            let x1 = ((b.rect.x + b.rect.w) * scale).ceil().clamp(0.0, size[0] as f32) as u32;
+            let y1 = ((b.rect.y + b.rect.h) * scale).ceil().clamp(0.0, size[1] as f32) as u32;
+            if x1 <= x0 || y1 <= y0 {
+                continue;
+            }
+            {
+                let mut pass = color_pass(encoder, "blur-h", &targets.tmp, None);
+                pass.set_pipeline(&self.backdrop.blur);
+                pass.set_bind_group(0, &targets.from_scene, &[(2 * i) as u32 * BLUR_STRIDE as u32]);
+                pass.draw(0..3, 0..1);
+            }
+            {
+                let mut pass = color_pass(encoder, "blur-v", &targets.scene, None);
+                pass.set_pipeline(&self.backdrop.blur);
+                pass.set_bind_group(0, &targets.from_tmp, &[(2 * i + 1) as u32 * BLUR_STRIDE as u32]);
+                pass.set_scissor_rect(x0, y0, x1 - x0, y1 - y0);
+                pass.draw(0..3, 0..1);
+            }
+        }
+        {
+            let mut pass = color_pass(encoder, "sprites", &targets.scene, first.take());
+            self.sprites(&mut pass, start, list.instances.len());
+        }
+        let mut pass = color_pass(encoder, "blit", target, Some(clear));
+        pass.set_pipeline(&self.backdrop.blit);
+        pass.set_bind_group(0, &targets.from_scene, &[0]);
+        pass.draw(0..3, 0..1);
+    }
+
+    /// Draws instances `start..end` of the uploaded list.
+    fn sprites(&self, pass: &mut wgpu::RenderPass<'_>, start: usize, end: usize) {
+        if start < end {
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &self.bind_group, &[]);
             pass.set_vertex_buffer(0, self.instances.slice(..));
-            pass.draw(0..6, 0..list.instances.len() as u32);
+            pass.draw(0..6, start as u32..end as u32);
         }
     }
 }
@@ -391,7 +654,7 @@ pub fn render_offscreen(
     let mut encoder = gpu
         .device
         .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
-    renderer.draw(gpu, &mut encoder, &view, clear, camera, list);
+    renderer.draw(gpu, &mut encoder, &view, [width, height], clear, camera, list);
     encoder.copy_texture_to_buffer(
         wgpu::TexelCopyTextureInfo {
             texture: &texture,
