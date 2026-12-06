@@ -188,6 +188,7 @@ impl Game {
         self.hud.vignette = settings.bool("vignette") && !dark;
         self.hud.offer_hints = settings.bool("offerHints");
         self.hud.dark = dark;
+        self.hud.compact_building_info = settings.bool("compactBuildingInfo");
         self.dialogs.dark = dark;
         self.statistics.dark = dark;
         self.assets.item_theme = if dark {
@@ -293,6 +294,9 @@ impl Game {
             }
             Some(HudAction::MoveTo { center, zoom }) => {
                 self.controls.move_to(center, zoom);
+            }
+            Some(HudAction::SetVariant(variant)) => {
+                self.placer.set_variant(variant);
             }
             Some(HudAction::OpenSettingsMenu) => {
                 self.settings_menu.show(&self.world, self.realtime);
@@ -769,6 +773,7 @@ impl Game {
                 belt_planner: self.placer.is_direction_lock_active(mods),
                 always_multiplace: self.placer.settings.always_multiplace,
                 anything_selected: !self.mass.selected.is_empty(),
+                variant: self.placer.variant,
             },
             // The dialog's overlay takes the pointer.
             self.mouse.filter(|_| {

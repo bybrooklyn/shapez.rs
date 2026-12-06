@@ -408,6 +408,18 @@ impl Assets {
         Some(self.cached(&key, || image))
     }
 
+    /// [`Assets::ui_image`] with its corners rounded by `radius` pixels
+    /// (`border-radius` on a background image).
+    pub fn ui_image_rounded(&mut self, rel: &str, w: u32, h: u32, radius: f32) -> Option<Region> {
+        let key = format!("res_ui_rounded/{rel}@{w}x{h}r{}", (radius * 100.0).round());
+        if let Some(r) = self.atlas.get(&key) {
+            return Some(r);
+        }
+        let mut image = load(&self.resources, &format!("res/ui/{rel}"), Some((w, h))).ok()?;
+        image.round_corners(radius);
+        Some(self.cached(&key, || image))
+    }
+
     /// A PNG anywhere in upstream's checkout (`path` from its root, e.g.
     /// `res/logo.png`), scaled to `w` x `h` pixels.
     pub fn res_image(&mut self, path: &str, w: u32, h: u32) -> Option<Region> {

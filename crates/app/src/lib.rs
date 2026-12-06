@@ -2,6 +2,7 @@
 //! camera controls, the building placer, the HUD and the game loop. The
 //! window lives in `main.rs`; everything here can be driven by a test script.
 
+pub mod building_info;
 pub mod color_blind;
 pub mod controls;
 pub mod dialogs;

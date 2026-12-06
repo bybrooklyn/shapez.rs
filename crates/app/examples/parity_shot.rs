@@ -75,6 +75,26 @@ fn shot(dir: PathBuf, out: PathBuf, w: u32, h: u32) {
         Ok(other) => panic!("unknown PARITY_OPEN {other}"),
         Err(_) => {}
     }
+    // $PARITY_REWARDS: upstream reward keys (`reward_rotator_ccw,...`)
+    // granted in both games.
+    if let Ok(list) = std::env::var("PARITY_REWARDS") {
+        for key in list.split(',') {
+            let reward = shapez_sim::levels::Reward::from_name(key).expect("PARITY_REWARDS");
+            if !game.world.hub_goals.gained_rewards.contains(&reward) {
+                game.world.hub_goals.gained_rewards.push(reward);
+            }
+        }
+    }
+    // $PARITY_PLACE: a building (and variant) picked for placement,
+    // `id` or `id:variant`, as run.sh picks it in upstream.
+    if let Ok(spec) = std::env::var("PARITY_PLACE") {
+        let (id, variant) = spec.split_once(':').unwrap_or((&spec, "default"));
+        let meta = shapez_sim::building::MetaBuilding::from_id(id).expect("PARITY_PLACE building");
+        game.placer.set_current(Some(meta), &game.world);
+        game.hud.on_selection_changed(Some(meta));
+        game.placer
+            .set_variant(shapez_sim::building::Variant::from_name(variant).expect("variant"));
+    }
     // $PARITY_ZOOM: the camera's zoom level, as run.sh sets upstream's.
     if let Ok(z) = std::env::var("PARITY_ZOOM") {
         game.camera.zoom = z.parse().expect("PARITY_ZOOM");

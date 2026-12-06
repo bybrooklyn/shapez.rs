@@ -8,7 +8,9 @@
 # Scenes: fresh, factory (see crates/app/examples/parity_shot.rs).
 # $PARITY_SETTINGS (id=value,...) gives both games the same app settings;
 # $PARITY_OPEN (shop, statistics) opens that dialog in both; $PARITY_ZOOM
-# sets both cameras' zoom level.
+# sets both cameras' zoom level; $PARITY_PLACE (id or id:variant) picks a
+# building for placement in both; $PARITY_REWARDS (reward keys) grants
+# rewards in both.
 # README.md says how to build upstream for this.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
@@ -33,6 +35,16 @@ for scene in "${scenes[@]}"; do
         shop) setup="root.hud.parts.shop.show();$setup" ;;
         statistics) setup="root.hud.parts.statistics.show();$setup" ;;
     esac
+    for reward in ${PARITY_REWARDS:+${PARITY_REWARDS//,/ }}; do
+        setup="${setup}root.hubGoals.gainedRewards.add('$reward');"
+    done
+    if [ -n "${PARITY_PLACE:-}" ]; then
+        id=${PARITY_PLACE%%:*}
+        variant=default
+        [[ "$PARITY_PLACE" == *:* ]] && variant=${PARITY_PLACE#*:}
+        place="const p=root.hud.parts.buildingPlacer;p.startSelection(root.hud.parts.buildingsToolbar.buildingHandles['$id'].metaBuilding);p.setVariant('$variant');p.rerenderVariants();"
+        setup="$setup$place"
+    fi
     [ -n "${PARITY_ZOOM:-}" ] && setup="root.camera.zoomLevel=$PARITY_ZOOM;root.camera.desiredZoom=null;$setup"
     SETUP="$setup" node "$here/upstream_shot.mjs" "$cfg" "$out/$scene/upstream.png" > "$out/$scene/upstream.json"
     echo "== $scene"

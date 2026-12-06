@@ -25,8 +25,9 @@ use crate::map::{BaseMap, Layer};
 pub struct BuildingCode(pub u32);
 
 /// A building variant (`defaultBuildingVariant` = "default").
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum Variant {
+    #[default]
     Default,
     /// Miner.
     Chainable,

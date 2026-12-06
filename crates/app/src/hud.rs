@@ -13,11 +13,12 @@ use shapez_render::format::{format_big_number, js_to_fixed};
 use shapez_render::strings;
 use shapez_render::text::Align;
 use shapez_sim::World;
-use shapez_sim::building::MetaBuilding;
+use shapez_sim::building::{MetaBuilding, Variant};
 use shapez_sim::levels::{REGULAR_MODE_LEVELS, Reward, UpgradeId, upgrades};
 use shapez_sim::save::SaveExtras;
 use shapez_sim::shape::Shape;
 
+use crate::building_info;
 use crate::input::{Key, bindings};
 
 pub(crate) const S: Space = Space::Screen;
@@ -268,6 +269,8 @@ pub enum HudAction {
     OpenStatistics,
     /// A waypoint click: `moveToWaypoint` (world pixels, zoom level).
     MoveTo { center: [f32; 2], zoom: f32 },
+    /// A click on the variants panel: `setVariant(variant)`.
+    SetVariant(Variant),
 }
 
 /// Something the mouse can press.
@@ -284,6 +287,8 @@ enum Target {
     NextLevel,
     /// A row of the waypoint list (index into the save's waypoints).
     Waypoint(usize),
+    /// A box of the placer's variants panel.
+    Variant(Variant),
     /// A blocking overlay's background.
     Blocker,
 }
@@ -316,6 +321,10 @@ pub struct Hud {
     /// The dark theme (`html[data-theme="dark"]`): the HUD's
     /// `DarkThemeOverride` and `DarkThemeInvert` rules.
     pub dark: bool,
+    /// The `compactBuildingInfo` setting.
+    pub compact_building_info: bool,
+    /// Where the variants panel was last drawn (it follows the placer).
+    variant_rects: std::cell::RefCell<building_info::VariantRects>,
 }
 
 /// Viewport-derived sizes for one frame.
@@ -420,14 +429,15 @@ pub(crate) fn layout_rich_text(
     max_w: f32,
 ) -> Vec<Vec<RichFragment>> {
     // Words: runs of styled pieces with no whitespace between them, each
-    // with the style of the whitespace before it. `None` is a `<br>`.
-    type Word = (Vec<(String, bool)>, bool);
+    // with the style of the whitespace before it (`None` after a hyphen:
+    // no space, but a line may break there). `None` is a `<br>`.
+    type Word = (Vec<(String, bool)>, Option<bool>);
     let mut words: Vec<Option<Word>> = Vec::new();
     let mut bold = false;
     let mut word: Vec<(String, bool)> = Vec::new();
-    let mut space_bold = false;
+    let mut space_bold = Some(false);
     let mut rest = markup;
-    let flush = |word: &mut Vec<(String, bool)>, words: &mut Vec<_>, space_bold: bool| {
+    let flush = |word: &mut Vec<(String, bool)>, words: &mut Vec<_>, space_bold: Option<bool>| {
         if !word.is_empty() {
             words.push(Some((std::mem::take(word), space_bold)));
         }
@@ -442,17 +452,25 @@ pub(crate) fn layout_rich_text(
         } else if let Some(r) = rest.strip_prefix("<br>") {
             flush(&mut word, &mut words, space_bold);
             words.push(None);
+            space_bold = Some(false);
             rest = r;
         } else {
             let c = rest.chars().next().unwrap();
             rest = &rest[c.len_utf8()..];
             if c.is_whitespace() {
                 flush(&mut word, &mut words, space_bold);
-                space_bold = bold;
+                space_bold = Some(bold);
             } else {
                 match word.last_mut() {
                     Some((t, b)) if *b == bold => t.push(c),
                     _ => word.push((c.to_string(), bold)),
+                }
+                // A browser may break after a hyphen between letters.
+                let after_letter = word.iter().map(|(t, _)| t.chars().count()).sum::<usize>() > 1;
+                if c == '-' && after_letter && rest.chars().next().is_some_and(char::is_alphabetic)
+                {
+                    flush(&mut word, &mut words, space_bold);
+                    space_bold = None;
                 }
             }
         }
@@ -472,10 +490,9 @@ pub(crate) fn layout_rich_text(
             .map(|(t, b)| canvas.measure(S, t, size, DOM_BOLD && *b))
             .sum();
         let line_empty = lines.last().is_none_or(|l| l.is_empty());
-        let space = if line_empty {
-            0.0
-        } else {
-            canvas.measure(S, " ", size, DOM_BOLD && space_bold)
+        let space = match space_bold {
+            Some(b) if !line_empty => canvas.measure(S, " ", size, DOM_BOLD && b),
+            _ => 0.0,
         };
         if !line_empty && x + space + width > max_w {
             lines.push(Vec::new());
@@ -579,6 +596,8 @@ pub struct Placing {
     pub always_multiplace: bool,
     /// `anythingSelectedOnMap`: the mass selector holds buildings.
     pub anything_selected: bool,
+    /// The placer's current variant.
+    pub variant: Variant,
 }
 
 /// One cell of a keybinding row.
@@ -706,6 +725,8 @@ impl Hud {
             vignette: true,
             offer_hints: true,
             dark: false,
+            compact_building_info: false,
+            variant_rects: Default::default(),
         }
     }
 
@@ -1188,6 +1209,16 @@ impl Hud {
             }
             return Some(Target::Blocker);
         }
+        if !map_overview
+            && let Some((_, v)) = self
+                .variant_rects
+                .borrow()
+                .iter()
+                .find(|(r, _)| r.contains(x, y))
+            && !self.shop_open
+        {
+            return Some(Target::Variant(*v));
+        }
         if self.shop_open {
             let layout = Self::shop_layout(&ui, canvas, world);
             if layout.close.contains(x, y) {
@@ -1326,6 +1357,7 @@ impl Hud {
                 self.unlock = None;
                 None
             }
+            Target::Variant(v) => Some(HudAction::SetVariant(v)),
             Target::PinnedRow | Target::Blocker => None,
         }
     }
@@ -1398,6 +1430,22 @@ impl Hud {
         if self.vignette {
             Self::draw_vignette(canvas, &ui);
         }
+        // `HUDBuildingPlacer`'s info and variants panels (not in the map
+        // overview).
+        let rects = match current.filter(|_| !map_overview) {
+            Some(meta) => building_info::draw(
+                canvas,
+                &ui,
+                world,
+                meta,
+                placing.variant,
+                self.compact_building_info,
+                self.dark,
+                under_mouse,
+            ),
+            None => Vec::new(),
+        };
+        *self.variant_rects.borrow_mut() = rects;
         self.draw_pinned(canvas, &ui, world, extras);
         self.draw_menu(canvas, &ui, world, &under, now);
         Self::draw_keybindings(
@@ -2117,7 +2165,7 @@ impl Hud {
     }
 
     fn styled_button(canvas: &mut Canvas, ui: &Ui, rect: Rect, text: &str, bg: Rgba, opacity: f32) {
-        canvas.rounded_rect(S, rect, ui.r(0.48), bg.with_alpha(bg.0[3] * opacity));
+        canvas.rounded_rect(S, rect, ui.r(0.48), bg.with_alpha(opacity));
         text_line(
             canvas,
             &text.to_uppercase(),
