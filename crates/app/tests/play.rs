@@ -360,3 +360,160 @@ fn the_save_button_round_trips_the_game() {
     assert!((loaded.camera.center[1] - camera[1]).abs() < 1e-3);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The first level played the way a person would: a miner on a circle
+/// deposit and a dragged belt into the hub, both placed with keys and the
+/// mouse, then the game left running until the hub has its 30 circles. The
+/// level-complete screen comes up, the cutter (its reward) unlocks, and the
+/// hub moves on to the next goal.
+#[test]
+fn playing_the_first_level_to_the_end() {
+    let dir = temp_dir("level1");
+    let mut game = new_game(&dir);
+    frames(&mut game, 2);
+    let goal = game.world.hub_goals.current_goal;
+    assert_eq!(game.world.hub_goals.level, 1);
+    assert_eq!(goal.definition.to_short_key(), "CuCuCuCu");
+    assert_eq!(goal.required, 30.0);
+
+    // The cutter is locked: its key selects nothing.
+    press(&mut game, Key::ch('5'));
+    assert_eq!(game.placer.current(), None);
+
+    // The nearest circle deposit that is on screen.
+    let on_screen = |game: &Game, x: i32, y: i32| {
+        let (sx, sy) = game
+            .camera
+            .world_to_screen(x as f32 * 32.0 + 16.0, y as f32 * 32.0 + 16.0);
+        let [w, h] = game.camera.viewport;
+        sx > 40.0 && sy > 80.0 && sx < w - 40.0 && sy < h - 140.0
+    };
+    let mut best = None;
+    for x in -30..30 {
+        for y in -20..20 {
+            if (-3..3).contains(&x) && (-3..3).contains(&y) || !on_screen(&game, x, y) {
+                continue;
+            }
+            if let Some(MapResource::Shape(shape)) = game.world.map.lower_layer_content_xy(x, y)
+                && shape == goal.definition
+            {
+                let d = x.abs() + y.abs();
+                if best.is_none_or(|(_, _, bd)| d < bd) {
+                    best = Some((x, y, d));
+                }
+            }
+        }
+    }
+    let (mx, my, _) = best.expect("a circle deposit on screen");
+    // The way toward the hub (tiles -2..=1 on both axes) from a tile.
+    let facing = |x: i32, y: i32| {
+        if x < -2 {
+            Direction::Right
+        } else if x > 1 {
+            Direction::Left
+        } else if y < -2 {
+            Direction::Bottom
+        } else {
+            Direction::Top
+        }
+    };
+    let arrow = |d: Direction| match d {
+        Direction::Top => Key::ArrowUp,
+        Direction::Right => Key::ArrowRight,
+        Direction::Bottom => Key::ArrowDown,
+        Direction::Left => Key::ArrowLeft,
+    };
+
+    // '4' picks the miner; an arrow aims it; a click places it.
+    press(&mut game, Key::ch('4'));
+    assert_eq!(game.placer.current(), Some(MetaBuilding::Miner));
+    press(&mut game, arrow(facing(mx, my)));
+    let p = tile_pos(&game, mx, my);
+    click(&mut game, p, MouseButton::Left);
+    assert_eq!(
+        building_at(&game.world, mx, my).map(|b| b.0),
+        Some(MetaBuilding::Miner)
+    );
+
+    // '1' picks the belt; dragging along the way to the hub lays it.
+    let mut path = Vec::new();
+    let v = facing(mx, my).to_vector();
+    let (mut x, mut y) = (mx + v.x, my + v.y);
+    while !((-2..=1).contains(&x) && (-2..=1).contains(&y)) {
+        path.push((x, y));
+        let v = facing(x, y).to_vector();
+        x += v.x;
+        y += v.y;
+    }
+    press(&mut game, Key::ch('1'));
+    assert_eq!(game.placer.current(), Some(MetaBuilding::Belt));
+    let first = tile_pos(&game, path[0].0, path[0].1);
+    game.mouse_move(first);
+    game.mouse_down(first, MouseButton::Left);
+    frames(&mut game, 1);
+    for &(x, y) in &path[1..] {
+        game.mouse_move(tile_pos(&game, x, y));
+        frames(&mut game, 1);
+    }
+    let last = *path.last().expect("a belt");
+    let end = tile_pos(&game, last.0, last.1);
+    game.mouse_up(end, MouseButton::Left);
+    frames(&mut game, 1);
+    // Each belt carries toward the hub; the corner is a curve (a belt's
+    // rotation is where items come in, its rotation variant turns them).
+    for &(x, y) in &path {
+        let id = game
+            .world
+            .map
+            .layer_content_xy(x, y, Layer::Regular)
+            .expect("a belt");
+        let e = game.world.entities.get(id).expect("entity");
+        let data = shapez_sim::building::building_data(e.static_map.code);
+        assert_eq!(data.meta, MetaBuilding::Belt);
+        let out = match data.rotation_variant {
+            0 => e.static_map.rotation,
+            1 => e.static_map.rotation.plus(Rotation::R270),
+            _ => e.static_map.rotation.plus(Rotation::R90),
+        };
+        assert_eq!(out, facing(x, y).to_angle(), "belt at {x},{y}");
+    }
+    press(&mut game, Key::Escape);
+
+    // Left running, the hub counts circles until the level is done (well
+    // within five minutes of game time).
+    let mut seconds = 0;
+    while game.world.hub_goals.level == 1 {
+        assert!(seconds < 300, "level 1 not done after {seconds} s");
+        for _ in 0..60 {
+            game.frame(FRAME);
+        }
+        game.draw();
+        seconds += 1;
+    }
+    frames(&mut game, 1);
+    assert_eq!(game.world.hub_goals.level, 2);
+    let unlock = game.hud.unlock.as_ref().expect("the level-complete screen");
+    assert_eq!(unlock.level, 1);
+    assert!(
+        game.world
+            .hub_goals
+            .is_reward_unlocked(shapez_sim::levels::Reward::CutterAndTrash)
+    );
+    assert_eq!(
+        game.world.hub_goals.current_goal.definition.to_short_key(),
+        "----CuCu"
+    );
+
+    // Its button works after 1.5 seconds; then the cutter can be picked.
+    frames(&mut game, 100);
+    let rect = {
+        let mut list = DrawList::default();
+        let canvas = Canvas::new(&mut list, &mut game.assets, game.camera, game.dpr);
+        game.hud.unlock_button_rect(&canvas).expect("button")
+    };
+    click(&mut game, center(rect), MouseButton::Left);
+    assert!(game.hud.unlock.is_none());
+    press(&mut game, Key::ch('5'));
+    assert_eq!(game.placer.current(), Some(MetaBuilding::Cutter));
+    let _ = std::fs::remove_dir_all(&dir);
+}

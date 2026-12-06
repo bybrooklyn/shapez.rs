@@ -31,7 +31,7 @@ Verification columns: **Behavioral** = differential/property tested vs upstream;
 | Cutter/Rotator/Stacker/Painter/Mixer | `systems/item_processor.js`, `buildings/*` | `sim/item_processor.rs` | 🟡 | ✅ | ⬜ | all variants, charges, bonus time; quad painter verified only with no wires connected (wire networks not ported) |
 | Balancer (splitter/merger) | `buildings/balancer.js`, `item_processor.js` | `sim/building.rs`, `sim/item_processor.rs` | ✅ | ✅ | ⬜ | all 5 variants, every rotation; hub fixture |
 | Storage / Trash | `systems/storage.js`, `buildings/trash.js` | `sim/entity.rs`, `sim/item_processor.rs` | ✅ | ✅ | ⬜ | storage (machine fixture); trash from all four sides (hub fixture) |
-| Hub + goals + progression | `game/hub_goals.js`, `modes/regular.js`, `systems/hub.js` | `sim/hub_goals.rs`, `sim/levels.rs` | ✅ | ✅ | ⬜ | story played into freeplay; upgrades bought; level table, 292 upgrade tiers, 1,970 freeplay goals vs upstream |
+| Hub + goals + progression | `game/hub_goals.js`, `modes/regular.js`, `systems/hub.js` | `sim/hub_goals.rs`, `sim/levels.rs` | ✅ | ✅ | ✅ | story played into freeplay; level 1 played in the app with keys and mouse (a miner and a dragged belt, 83 s of game time to the level-complete screen, the cutter then unlocked: `tests/play.rs`); upgrades bought; level table, 292 upgrade tiers, 1,970 freeplay goals vs upstream |
 | Blueprints | `game/blueprint.ts` | — | ⬜ | ⬜ | ⬜ | — |
 | Wires + logic gates | `systems/wire.js`, `logic_gate.js`, etc. | — | ⬜ | ⬜ | ⬜ | — |
 | Displays / Readers / Filters | `systems/{display,belt_reader,filter}.js` | — | ⬜ | ⬜ | ⬜ | — |
