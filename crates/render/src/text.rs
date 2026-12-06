@@ -97,6 +97,90 @@ pub fn fake_bold_extra(px: f32) -> f32 {
 pub struct Font {
     font: fontdue::Font,
     fallback: fontdue::Font,
+    kerning: GposKerning,
+}
+
+/// The game font's pair kerning from its GPOS `kern` feature, as a
+/// browser's shaper applies it: Barlow has no legacy `kern` table, which
+/// is all fontdue reads.
+struct GposKerning {
+    face: ttf_parser::Face<'static>,
+    /// The pair-adjustment subtables of each `kern` lookup, lookups in
+    /// order.
+    lookups: Vec<Vec<ttf_parser::gpos::PairAdjustment<'static>>>,
+}
+
+impl GposKerning {
+    fn new(data: &'static [u8]) -> GposKerning {
+        let face = ttf_parser::Face::parse(data, 0).expect("game font");
+        let mut lookups = Vec::new();
+        if let Some(gpos) = face.tables().gpos {
+            let mut indices: Vec<u16> = gpos
+                .features
+                .into_iter()
+                .filter(|f| f.tag == ttf_parser::Tag::from_bytes(b"kern"))
+                .flat_map(|f| f.lookup_indices.into_iter())
+                .collect();
+            indices.sort_unstable();
+            indices.dedup();
+            for i in indices {
+                let Some(lookup) = gpos.lookups.get(i) else {
+                    continue;
+                };
+                let pairs = lookup
+                    .subtables
+                    .into_iter::<ttf_parser::gpos::PositioningSubtable>()
+                    .filter_map(|t| match t {
+                        ttf_parser::gpos::PositioningSubtable::Pair(p) => Some(p),
+                        _ => None,
+                    })
+                    .collect();
+                lookups.push(pairs);
+            }
+        }
+        GposKerning { face, lookups }
+    }
+
+    /// The advance adjustment between `a` and `b`, in font units: in each
+    /// lookup the first subtable that covers the pair applies, and the
+    /// lookups add up.
+    fn units(&self, a: char, b: char) -> i32 {
+        use ttf_parser::gpos::PairAdjustment;
+        let (Some(ga), Some(gb)) = (self.face.glyph_index(a), self.face.glyph_index(b)) else {
+            return 0;
+        };
+        let mut total = 0;
+        for lookup in &self.lookups {
+            for sub in lookup {
+                let found = match sub {
+                    PairAdjustment::Format1 { coverage, sets } => coverage
+                        .get(ga)
+                        .and_then(|i| sets.get(i))
+                        .and_then(|set| set.get(gb)),
+                    PairAdjustment::Format2 {
+                        coverage,
+                        classes,
+                        matrix,
+                    } => {
+                        if coverage.contains(ga) {
+                            matrix.get((classes.0.get(ga), classes.1.get(gb)))
+                        } else {
+                            None
+                        }
+                    }
+                };
+                if let Some((first, _)) = found {
+                    total += i32::from(first.x_advance);
+                    break;
+                }
+            }
+        }
+        total
+    }
+
+    fn kern(&self, a: char, b: char, px: f32) -> f32 {
+        self.units(a, b) as f32 * px / f32::from(self.face.units_per_em())
+    }
 }
 
 impl Default for Font {
@@ -112,6 +196,7 @@ impl Font {
                 .expect("game font"),
             fallback: fontdue::Font::from_bytes(FALLBACK_FONT, fontdue::FontSettings::default())
                 .expect("fallback font"),
+            kerning: GposKerning::new(GAME_FONT),
         }
     }
 
@@ -140,7 +225,7 @@ impl Font {
         if !std::ptr::eq(self.face(a), &self.font) || !std::ptr::eq(self.face(b), &self.font) {
             return 0.0;
         }
-        self.font.horizontal_kern(a, b, px).unwrap_or(0.0)
+        self.font.horizontal_kern(a, b, px).unwrap_or(0.0) + self.kerning.kern(a, b, px)
     }
 
     /// The advance of `c` at `px`.
@@ -253,6 +338,18 @@ mod tests {
         let g = font.rasterize_glyph('→', 20.0, false);
         assert!(g.advance > 5.0 && g.image.width > 5);
         assert_eq!(font.kern('x', '→', 20.0), 0.0);
+    }
+
+    #[test]
+    fn kerning_comes_from_gpos_as_in_a_browser() {
+        // Chrome's widths of upstream's settings sidebar buttons' labels
+        // (button width less its 1.4rem + 2px padding) at 19.152px.
+        let font = Font::new();
+        for (text, chrome) in [("ABOUT THIS GAME", 154.12), ("PRIVACY POLICY", 136.55)] {
+            let w = font.measure(text, 19.152, false);
+            assert!((w - chrome).abs() < 0.2, "{text}: {w} vs {chrome}");
+        }
+        assert!(font.kern('A', 'V', 20.0) < 0.0);
     }
 
     #[test]

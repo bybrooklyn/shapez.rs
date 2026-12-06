@@ -2046,6 +2046,7 @@ dependencies = [
  "resvg",
  "shapez-sim",
  "tiny-skia",
+ "ttf-parser",
  "wesl",
  "wgpu",
  "zune-jpeg",
