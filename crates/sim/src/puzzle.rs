@@ -7,7 +7,7 @@
 //! buildable zone, no hub, no resources, no wires, a fixed tick rate of 300
 //! and the throughput-independent speeds of `hubGoals.get*BaseSpeed`.
 
-use crate::building::{MetaBuilding, Variant};
+use crate::building::{MetaBuilding, Variant, building_data};
 use crate::color::Color;
 use crate::entity::EntityId;
 use crate::geometry::{Rotation, TileRect, TileVec};
@@ -407,6 +407,28 @@ impl World {
     pub fn take_puzzle_complete(&mut self) -> bool {
         std::mem::take(&mut self.puzzle_complete_signal)
     }
+
+    /// `HUDBaseToolbar.toggleBuildingLock` and the unlock in
+    /// `selectBuildingForPlacement`: locks or unlocks `building` on the
+    /// editor's toolbar. Locking destroys every one of it on the map.
+    pub fn set_building_locked(&mut self, building: MetaBuilding, locked: bool) {
+        if !locked {
+            self.mode.locked_buildings.retain(|&b| b != building);
+            return;
+        }
+        if !self.mode.locked_buildings.contains(&building) {
+            self.mode.locked_buildings.push(building);
+        }
+        let doomed: Vec<EntityId> = self
+            .entities
+            .iter()
+            .filter(|e| building_data(e.static_map.code).meta == building)
+            .map(|e| e.uid)
+            .collect();
+        for id in doomed {
+            self.destroy_building(id);
+        }
+    }
 }
 
 /// One building of a puzzle (`PuzzleGameData.buildings[]`).
@@ -727,6 +749,28 @@ mod tests {
                 Variant::Default,
             )
             .expect("fits");
+    }
+
+    #[test]
+    fn locking_a_building_destroys_every_copy() {
+        // toggleBuildingLock: lock -> all of that building go; unlock keeps
+        // the map as it is.
+        let mut world = World::new_puzzle(1, GameMode::puzzle_edit());
+        belt(&mut world, 0, 0);
+        belt(&mut world, 1, 0);
+        goal(&mut world, 2, 0, Rotation::R90);
+        world.set_building_locked(MetaBuilding::Belt, true);
+        assert!(world.mode.is_locked(MetaBuilding::Belt));
+        assert_eq!(world.entities.iter().count(), 1);
+        world.set_building_locked(MetaBuilding::Belt, true);
+        assert_eq!(world.mode.locked_buildings, vec![MetaBuilding::Belt]);
+        world.set_building_locked(MetaBuilding::Belt, false);
+        assert!(!world.mode.is_locked(MetaBuilding::Belt));
+        assert_eq!(world.entities.iter().count(), 1);
+        // Only the editor has locks.
+        let mut play = GameMode::puzzle_play(&[]);
+        play.locked_buildings.push(MetaBuilding::Belt);
+        assert!(!play.is_locked(MetaBuilding::Belt));
     }
 
     #[test]

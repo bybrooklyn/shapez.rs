@@ -302,15 +302,23 @@ impl World {
         if !self.can_delete_building(building) {
             return false;
         }
-        let (bounds, layer) = {
-            let e = self.entities.get(building).expect("checked above");
-            (e.static_map.tile_space_bounds(), e.layer)
+        self.destroy_building(building);
+        true
+    }
+
+    /// `map.removeStaticEntity` + `destroyEntity` + `processDestroyList`,
+    /// without the removability check.
+    pub fn destroy_building(&mut self, building: EntityId) {
+        let Some((bounds, layer)) = self
+            .entities
+            .get(building)
+            .map(|e| (e.static_map.tile_space_bounds(), e.layer))
+        else {
+            return;
         };
         self.map.remove_static_entity(bounds, layer);
-        // destroyEntity + processDestroyList
         let entity = self.entities.unregister(building).expect("checked above");
         self.on_entity_destroyed(&entity);
-        true
     }
 
     /// Calls `clear()` on every component of the building, as the mass

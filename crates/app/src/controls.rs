@@ -59,13 +59,48 @@ pub struct CameraControls {
     /// `desiredZoom`.
     pub desired_zoom: Option<f32>,
     pub prefs: ControlPrefs,
+    pub limits: CameraLimits,
 }
 
-fn clamp_zoom(z: f32) -> f32 {
-    z.clamp(MIN_ZOOM, MAX_ZOOM)
+/// The game mode's camera limits (`getMinimumZoom`, `getMaximumZoom`,
+/// `getCameraBounds`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CameraLimits {
+    pub min_zoom: f32,
+    pub max_zoom: f32,
+    /// x, y, w, h in world pixels the center stays inside, or `None`.
+    pub bounds: Option<[f32; 4]>,
+}
+
+impl Default for CameraLimits {
+    fn default() -> Self {
+        CameraLimits {
+            min_zoom: MIN_ZOOM,
+            max_zoom: MAX_ZOOM,
+            bounds: None,
+        }
+    }
 }
 
 impl CameraControls {
+    fn clamp_zoom(&self, z: f32) -> f32 {
+        z.clamp(self.limits.min_zoom, self.limits.max_zoom)
+    }
+
+    /// `clampZoomLevel`.
+    pub fn clamp_zoom_level(&mut self, camera: &mut Camera) {
+        camera.zoom = self.clamp_zoom(camera.zoom);
+        self.desired_zoom = self.desired_zoom.map(|z| self.clamp_zoom(z));
+    }
+
+    /// `clampToBounds`.
+    pub fn clamp_to_bounds(&self, camera: &mut Camera) {
+        if let Some([x, y, w, h]) = self.limits.bounds {
+            camera.center[0] = camera.center[0].clamp(x, x + w);
+            camera.center[1] = camera.center[1].clamp(y, y + h);
+        }
+    }
+
     /// `combinedSingleTouchStartHandler` after nobody else took the press.
     pub fn start_drag(&mut self, pos: [f32; 2]) {
         self.touch_post_move_velocity = [0.0, 0.0];
@@ -92,6 +127,9 @@ impl CameraControls {
         v[1] = v[1] * VELOCITY_SMOOTHING + delta[1] * (1.0 - VELOCITY_SMOOTHING);
         self.last_moving_position = Some(pos);
         self.desired_center = None;
+        // `onMouseMove` clamps everything afterwards.
+        self.clamp_zoom_level(camera);
+        self.clamp_to_bounds(camera);
     }
 
     /// `onTouchStart` with two touches: pinching instead of moving.
@@ -126,9 +164,7 @@ impl CameraControls {
             self.last_pinch_positions = Some(touches);
             self.desired_zoom = None;
         }
-        // `clampZoomLevel`.
-        camera.zoom = clamp_zoom(camera.zoom);
-        self.desired_zoom = self.desired_zoom.map(clamp_zoom);
+        self.clamp_zoom_level(camera);
     }
 
     /// `combinedSingleTouchStopHandler`.
@@ -148,7 +184,7 @@ impl CameraControls {
     pub fn wheel(&mut self, camera: &mut Camera, zoom_in: bool, mouse: Option<[f32; 2]>) {
         let prev = camera.zoom;
         let scale = 1.0 + 0.15 * self.prefs.scroll_wheel_sensitivity;
-        camera.zoom = clamp_zoom(if zoom_in {
+        camera.zoom = self.clamp_zoom(if zoom_in {
             camera.zoom * scale
         } else {
             camera.zoom / scale
@@ -176,7 +212,7 @@ impl CameraControls {
         } else {
             camera.zoom / 1.2
         };
-        self.desired_zoom = Some(clamp_zoom(z));
+        self.desired_zoom = Some(self.clamp_zoom(z));
     }
 
     /// `setDesiredCenter` plus `setDesiredZoom` (a waypoint click).
@@ -214,7 +250,7 @@ impl CameraControls {
             self.update_centering(camera, step);
             self.update_keyboard_force(camera, step, keys);
         }
-        camera.zoom = clamp_zoom(camera.zoom);
+        self.clamp_zoom_level(camera);
     }
 
     fn update_panning(&mut self, camera: &mut Camera, _dt: f32) {
@@ -242,7 +278,8 @@ impl CameraControls {
             }
             camera.center[0] += v[0] * VELOCITY_STRENGTH;
             camera.center[1] += v[1] * VELOCITY_STRENGTH;
-            // desiredPan is always zero outside the puzzle editor.
+            // Nothing upstream sets `desiredPan`, so it stays zero.
+            self.clamp_to_bounds(camera);
         }
     }
 
@@ -275,6 +312,7 @@ impl CameraControls {
         let f = 0.5 * dt / camera.zoom * self.prefs.movement_speed;
         camera.center[0] += pan[0] * f;
         camera.center[1] += pan[1] * f;
+        self.clamp_to_bounds(camera);
     }
 
     fn update_zooming(&mut self, camera: &mut Camera) {
@@ -330,12 +368,44 @@ impl CameraControls {
         let speed = self.prefs.movement_speed * if keys.faster { 4.0 } else { 1.0 };
         camera.center[0] += amount * fx * speed;
         camera.center[1] += amount * fy * speed;
+        self.clamp_to_bounds(camera);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn puzzle_limits_clamp_zoom_and_center() {
+        let mut cam = Camera::new([1280.0, 720.0]);
+        let mut c = CameraControls {
+            limits: CameraLimits {
+                min_zoom: 1.0,
+                max_zoom: 4.0,
+                bounds: Some([-448.0, -416.0, 896.0, 832.0]),
+            },
+            ..Default::default()
+        };
+        cam.zoom = 0.5;
+        c.start_drag([0.0, 0.0]);
+        c.drag(&mut cam, [-5000.0, 5000.0]);
+        assert_eq!(cam.zoom, 1.0);
+        assert_eq!(cam.center, [448.0, -416.0]);
+        for _ in 0..40 {
+            c.wheel(&mut cam, true, None);
+        }
+        assert!(cam.zoom <= 4.0);
+        c.stop_drag();
+        let keys = MoveKeys {
+            left: true,
+            ..Default::default()
+        };
+        for _ in 0..1800 {
+            c.update(&mut cam, 1000.0 / 60.0, keys, None, false);
+        }
+        assert_eq!(cam.center[0], -448.0);
+    }
 
     #[test]
     fn keyboard_moves_by_upstreams_rate() {

@@ -72,6 +72,10 @@ pub struct Theme {
     pub wires_preview: Rgba,
     /// `wires.highlightColor`: the network under the mouse.
     pub wires_highlight: Rgba,
+    /// `map.zone.borderSolid`: the puzzle zone's outline.
+    pub zone_border: Rgba,
+    /// `map.zone.outerColor`: the veil around the puzzle zone.
+    pub zone_outer: Rgba,
 }
 
 impl Theme {
@@ -91,6 +95,8 @@ impl Theme {
         wires_overlay: Rgba::from_rgba(97, 161, 152, 0.75),
         wires_preview: Rgba::from_rgba(97, 161, 152, 0.4),
         wires_highlight: Rgba::from_rgba(72, 137, 255, 1.0),
+        zone_border: Rgba::from_rgba(23, 192, 255, 1.0),
+        zone_outer: Rgba::from_rgba(240, 240, 255, 0.5),
     };
 
     /// `themes/dark.json`.
@@ -109,6 +115,8 @@ impl Theme {
         wires_overlay: Rgba::from_rgba(97, 161, 152, 0.75),
         wires_preview: Rgba::from_rgba(97, 161, 152, 0.5),
         wires_highlight: Rgba::from_rgba(0, 0, 255, 0.5),
+        zone_border: Rgba::from_rgba(23, 192, 255, 1.0),
+        zone_outer: Rgba::from_rgba(20, 20, 25, 0.5),
     };
 
     /// `getBackgroundColorAsResource()` for an item, if it has one.
@@ -492,6 +500,28 @@ impl Scene {
                     world.map.chunk_or_create(cx, cy);
                 }
             }
+            // `GoalAcceptorSystem.drawChunk` eases each drawn acceptor's
+            // `displayPercentage` toward its fill by a fifth per frame.
+            let mut goals = Vec::new();
+            for cx in x0..=x1 {
+                for cy in y0..=y1 {
+                    if let Some(chunk) = world.map.chunk(cx, cy) {
+                        goals.extend(chunk.contained_regular.iter().copied());
+                    }
+                }
+            }
+            for id in goals {
+                if let Some(goal) = world
+                    .entities
+                    .get_mut(id)
+                    .and_then(|e| e.goal_acceptor.as_mut())
+                {
+                    let fill = (goal.current_delivered_items as f64
+                        / shapez_sim::puzzle::GOAL_ACCEPTOR_ITEMS_REQUIRED as f64)
+                        .clamp(0.0, 1.0);
+                    goal.display_percentage += (fill - goal.display_percentage) * 0.2;
+                }
+            }
         }
         if self.overlay_alpha > 0.01 {
             let (x0, y0, x1, y1) = visible_chunk_range(camera, CHUNK_AGGREGATE_SIZE);
@@ -656,12 +686,17 @@ impl Frame<'_, '_, '_> {
         let v = self.visible;
         self.canvas
             .fill(Space::World, v, self.settings.theme.background);
-        // (Every regular game has resources, so only the setting counts.)
-        if self.settings.tile_grid {
+        // A game mode without resources (the puzzles) always has the grid.
+        let resources = self.world.mode.has_resources();
+        if self.settings.tile_grid || !resources {
             self.draw_grid();
         }
+        // `ZoneSystem.drawChunk` draws once per frame, in the first chunk.
+        self.draw_zone();
         for (cx, cy) in self.chunks(1) {
-            self.draw_map_resources(cx, cy);
+            if resources {
+                self.draw_map_resources(cx, cy);
+            }
             self.draw_belt_underlays(cx, cy, realtime);
             self.draw_belts(cx, cy, realtime);
         }
@@ -974,7 +1009,128 @@ impl Frame<'_, '_, '_> {
             self.draw_levers(cx, cy);
             self.draw_displays(cx, cy);
             self.draw_storage(cx, cy);
+            self.draw_constant_producers(cx, cy);
+            self.draw_goal_acceptors(cx, cy);
             self.draw_processor_overlays(cx, cy);
+        }
+    }
+
+    /// `ZoneSystem.drawChunk`: a 2px outline around the buildable zone and
+    /// a veil 40 tiles wide around it.
+    fn draw_zone(&mut self) {
+        let Some(zone) = self.world.mode.buildable_zone() else {
+            return;
+        };
+        let theme = self.settings.theme;
+        let (x, y) = (zone.x as f32 * TILE_SIZE, zone.y as f32 * TILE_SIZE);
+        let (w, h) = (zone.w as f32 * TILE_SIZE, zone.h as f32 * TILE_SIZE);
+        // `rect(x - 1, y - 1, w + 2, h + 2)` stroked 2 wide.
+        let b = theme.zone_border;
+        let (ox, oy, ow, oh) = (x - 2.0, y - 2.0, w + 4.0, h + 4.0);
+        self.canvas
+            .fill(Space::World, Rect::new(ox, oy, ow, 2.0), b);
+        self.canvas
+            .fill(Space::World, Rect::new(ox, y + h, ow, 2.0), b);
+        self.canvas
+            .fill(Space::World, Rect::new(ox, oy, 2.0, oh), b);
+        self.canvas
+            .fill(Space::World, Rect::new(x + w, oy, 2.0, oh), b);
+        let pad = 40.0 * TILE_SIZE;
+        let c = theme.zone_outer;
+        let wide = 2.0 * pad + w + 2.0 * TILE_SIZE;
+        for rect in [
+            Rect::new(x + w, y, pad, h),
+            Rect::new(x - pad, y, pad, h),
+            Rect::new(x - pad - TILE_SIZE, y - pad, wide, pad),
+            Rect::new(x - pad - TILE_SIZE, y + h, wide, pad),
+        ] {
+            self.canvas.fill(Space::World, rect, c);
+        }
+    }
+
+    /// `ConstantProducerSystem.drawChunk`: the produced item, a tile
+    /// toward the back.
+    fn draw_constant_producers(&mut self, cx: i32, cy: i32) {
+        let Some(chunk) = self.world.map.chunk(cx, cy) else {
+            return;
+        };
+        let mut draws = Vec::new();
+        for &id in &chunk.contained_regular {
+            let entity = live(self.world, id);
+            if !entity.item_producer {
+                continue;
+            }
+            let Some(Some(item)) = entity.constant_signal else {
+                continue;
+            };
+            let (x, y) = entity_center(entity);
+            let (dx, dy) = rotate_offset(0.0, 1.0, entity.static_map.rotation);
+            draws.push((item, x + dx, y + dy));
+        }
+        for (item, x, y) in draws {
+            self.canvas
+                .item(Space::World, &item, x, y, TILE_SIZE * 0.65, 1.0);
+        }
+    }
+
+    /// `GoalAcceptorSystem.drawChunk`: the wanted item at the back, the
+    /// progress arc and the LED (green once enough items came).
+    fn draw_goal_acceptors(&mut self, cx: i32, cy: i32) {
+        let Some(chunk) = self.world.map.chunk(cx, cy) else {
+            return;
+        };
+        let mut draws = Vec::new();
+        for &id in &chunk.contained_regular {
+            let entity = live(self.world, id);
+            let Some(goal) = &entity.goal_acceptor else {
+                continue;
+            };
+            draws.push((
+                goal.item,
+                goal.is_satisfied(),
+                goal.display_percentage,
+                entity_center(entity),
+                entity.static_map.rotation,
+            ));
+        }
+        let scale = (self.canvas.pixels_per_unit(Space::World).ceil() as u32).clamp(1, 8);
+        for (item, valid, percentage, (x, y), rotation) in draws {
+            if let Some(item) = item {
+                let (dx, dy) = rotate_offset(0.0, -1.8, rotation);
+                self.canvas
+                    .item(Space::World, &item, x + dx, y + dy, TILE_SIZE * 0.65, 1.0);
+            }
+            let angle = rotation.degrees() as f32 * PI / 180.0;
+            // The arc's picture covers its circle around (0.25, -1.5).
+            let q = (percentage.clamp(0.0, 1.0) * 512.0).round() as u32;
+            let key = format!("goal_arc/{q}/{scale}");
+            let region = self
+                .canvas
+                .assets
+                .cached(&key, || goal_arc_image(q as f32 / 512.0, scale));
+            let half = GOAL_ARC_HALF;
+            self.canvas.list.sprite_rotated(
+                Space::World,
+                &region,
+                Rect::new(x + 0.25 - half, y - 1.5 - half, 2.0 * half, 2.0 * half),
+                (x, y),
+                angle,
+                Rgba::WHITE,
+            );
+            let key = format!("goal_led/{valid}/{scale}");
+            let region = self
+                .canvas
+                .assets
+                .cached(&key, || goal_led_image(valid, scale));
+            let half = GOAL_LED_HALF;
+            self.canvas.list.sprite_rotated(
+                Space::World,
+                &region,
+                Rect::new(x + 10.0 - half, y + 11.8 - half, 2.0 * half, 2.0 * half),
+                (x, y),
+                angle,
+                Rgba::WHITE,
+            );
         }
     }
 
@@ -1917,6 +2073,121 @@ fn aggregate_overlay(
         }
     }
     image
+}
+
+/// The center of an entity's tile bounds in world pixels.
+fn entity_center(entity: &Entity) -> (f32, f32) {
+    let b = entity.static_map.tile_space_bounds();
+    (
+        (b.x as f32 + b.w as f32 / 2.0) * TILE_SIZE,
+        (b.y as f32 + b.h as f32 / 2.0) * TILE_SIZE,
+    )
+}
+
+/// `new Vector(x, y).rotateFastMultipleOf90(rotation)`: the puzzle
+/// systems' `localOffset`, which they add to the center in world pixels.
+fn rotate_offset(x: f32, y: f32, rotation: Rotation) -> (f32, f32) {
+    match rotation.degrees() {
+        90 => (-y, x),
+        180 => (-x, -y),
+        270 => (y, -x),
+        _ => (x, y),
+    }
+}
+
+/// Half the side of the goal acceptor's arc picture, in world pixels: the
+/// outer radius, half the stroke and a pixel to spare.
+const GOAL_ARC_HALF: f32 = 17.0;
+/// Half the side of its LED picture.
+const GOAL_LED_HALF: f32 = 6.5;
+
+/// A path's points along a canvas `arc(cx, cy, r, from, to)` (angles from
+/// +x toward +y, the way `to` lies), every two degrees or so.
+fn arc_points(
+    pb: &mut tiny_skia::PathBuilder,
+    c: (f32, f32),
+    r: f32,
+    from: f32,
+    to: f32,
+    first: bool,
+) {
+    let steps = (((to - from).abs() / (PI / 90.0)).ceil() as usize).max(1);
+    for i in 0..=steps {
+        let a = from + (to - from) * i as f32 / steps as f32;
+        let (px, py) = (c.0 + r * a.cos(), c.1 + r * a.sin());
+        if first && i == 0 {
+            pb.move_to(px, py);
+        } else {
+            pb.line_to(px, py);
+        }
+    }
+}
+
+/// The goal acceptor's progress arc at `percentage` (its
+/// `displayPercentage`): a ring piece from 0.595 pi over up to 1.82 pi
+/// between radii 11.6 and 15.5, filled #8de255 and stroked #64666e, drawn
+/// `scale` pixels per world pixel around the arc's center.
+fn goal_arc_image(percentage: f32, scale: u32) -> Image {
+    let side = (2.0 * GOAL_ARC_HALF * scale as f32) as u32;
+    let mut pixmap = tiny_skia::Pixmap::new(side, side).expect("arc pixmap");
+    let start = PI * 0.595;
+    let end = start + percentage * PI * 1.82;
+    let mut pb = tiny_skia::PathBuilder::new();
+    let c = (GOAL_ARC_HALF, GOAL_ARC_HALF);
+    arc_points(&mut pb, c, 11.6, start, end, true);
+    arc_points(&mut pb, c, 15.5, end, start, false);
+    pb.close();
+    let path = pb.finish().expect("arc path");
+    let t = tiny_skia::Transform::from_scale(scale as f32, scale as f32);
+    let mut paint = tiny_skia::Paint {
+        anti_alias: true,
+        ..Default::default()
+    };
+    paint.set_color_rgba8(0x8d, 0xe2, 0x55, 255);
+    pixmap.fill_path(&path, &paint, tiny_skia::FillRule::Winding, t, None);
+    paint.set_color_rgba8(0x64, 0x66, 0x6e, 255);
+    let stroke = tiny_skia::Stroke {
+        width: 1.0,
+        line_cap: tiny_skia::LineCap::Round,
+        ..Default::default()
+    };
+    pixmap.stroke_path(&path, &paint, &stroke, t, None);
+    Image {
+        width: side,
+        height: side,
+        data: pixmap.take(),
+    }
+}
+
+/// The goal acceptor's LED: a circle of radius 5, #8de255 when satisfied
+/// and #ff666a otherwise, stroked 1.2 wide in #64666e.
+fn goal_led_image(valid: bool, scale: u32) -> Image {
+    let side = (2.0 * GOAL_LED_HALF * scale as f32) as u32;
+    let mut pixmap = tiny_skia::Pixmap::new(side, side).expect("led pixmap");
+    let path =
+        tiny_skia::PathBuilder::from_circle(GOAL_LED_HALF, GOAL_LED_HALF, 5.0).expect("led path");
+    let t = tiny_skia::Transform::from_scale(scale as f32, scale as f32);
+    let mut paint = tiny_skia::Paint {
+        anti_alias: true,
+        ..Default::default()
+    };
+    if valid {
+        paint.set_color_rgba8(0x8d, 0xe2, 0x55, 255);
+    } else {
+        paint.set_color_rgba8(0xff, 0x66, 0x6a, 255);
+    }
+    pixmap.fill_path(&path, &paint, tiny_skia::FillRule::Winding, t, None);
+    paint.set_color_rgba8(0x64, 0x66, 0x6e, 255);
+    let stroke = tiny_skia::Stroke {
+        width: 1.2,
+        ..Default::default()
+    };
+    pixmap.stroke_path(&path, &paint, &stroke, t, None);
+    Image {
+        width: side,
+        height: side,
+        data: pixmap.take(),
+    }
 }
 
 #[cfg(test)]

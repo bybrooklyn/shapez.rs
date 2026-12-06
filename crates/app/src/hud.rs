@@ -16,7 +16,7 @@ use shapez_sim::building::{MetaBuilding, Variant};
 use shapez_sim::levels::{REGULAR_MODE_LEVELS, Reward, UpgradeId, upgrades};
 use shapez_sim::save::SaveExtras;
 use shapez_sim::shape::Shape;
-use shapez_sim::{Layer, World};
+use shapez_sim::{GameMode, Layer, World};
 
 use crate::audio::{self, Sound};
 use crate::building_info;
@@ -98,19 +98,22 @@ const TIER_COLORS: [Rgba; 7] = [
 
 // ---- the toolbar's buildings ---------------------------------------------
 
-/// `HUDBuildingsToolbar.primaryBuildings` without the buildings the regular
-/// mode hides (constant producer, goal acceptor, block, item producer).
-pub const PRIMARY: [MetaBuilding; 10] = [
+/// `HUDBuildingsToolbar.primaryBuildings`.
+pub const BUILDINGS_PRIMARY: [MetaBuilding; 14] = [
+    MetaBuilding::ConstantProducer,
+    MetaBuilding::GoalAcceptor,
     MetaBuilding::Belt,
     MetaBuilding::Balancer,
     MetaBuilding::UndergroundBelt,
     MetaBuilding::Miner,
+    MetaBuilding::Block,
     MetaBuilding::Cutter,
     MetaBuilding::Rotator,
     MetaBuilding::Stacker,
     MetaBuilding::Mixer,
     MetaBuilding::Painter,
     MetaBuilding::Trash,
+    MetaBuilding::ItemProducer,
 ];
 
 /// `HUDWiresToolbar.primaryBuildings`.
@@ -134,48 +137,67 @@ pub const SECONDARY: [MetaBuilding; 5] = [
     MetaBuilding::Display,
 ];
 
+/// `filterBuildings`: what the game mode doesn't exclude.
+fn filtered(mode: &GameMode, list: &[MetaBuilding]) -> Vec<MetaBuilding> {
+    list.iter()
+        .copied()
+        .filter(|&b| !mode.is_building_excluded(b))
+        .collect()
+}
+
 /// The primary row of the toolbar for `layer`: `HUDBuildingsToolbar`
 /// shows on the regular layer, `HUDWiresToolbar` on the wires layer.
-pub fn primary(layer: Layer) -> &'static [MetaBuilding] {
+pub fn primary(mode: &GameMode, layer: Layer) -> Vec<MetaBuilding> {
     match layer {
-        Layer::Regular => &PRIMARY,
-        Layer::Wires => &WIRES_PRIMARY,
+        Layer::Regular => filtered(mode, &BUILDINGS_PRIMARY),
+        Layer::Wires => filtered(mode, &WIRES_PRIMARY),
     }
 }
 
-/// Building `index` of the toolbar for `layer` (primary, then secondary).
-pub fn toolbar_entry(layer: Layer, index: usize) -> MetaBuilding {
-    let primary = primary(layer);
-    if index < primary.len() {
-        primary[index]
-    } else {
-        SECONDARY[index - primary.len()]
-    }
+/// The secondary row of the toolbar for `layer`.
+pub fn secondary(mode: &GameMode) -> Vec<MetaBuilding> {
+    filtered(mode, &SECONDARY)
+}
+
+/// Every building of the toolbar for `layer` (`allBuildings`: primary,
+/// then secondary).
+pub fn toolbar_buildings(mode: &GameMode, layer: Layer) -> Vec<MetaBuilding> {
+    let mut all = primary(mode, layer);
+    all.extend(secondary(mode));
+    all
+}
+
+/// Building `index` of the toolbar for `layer`.
+pub fn toolbar_entry(mode: &GameMode, layer: Layer, index: usize) -> MetaBuilding {
+    toolbar_buildings(mode, layer)[index]
 }
 
 /// The index of a building on the toolbar for `layer`.
-pub fn toolbar_index(layer: Layer, building: MetaBuilding) -> Option<usize> {
-    primary(layer)
+pub fn toolbar_index(mode: &GameMode, layer: Layer, building: MetaBuilding) -> Option<usize> {
+    toolbar_buildings(mode, layer)
         .iter()
-        .chain(SECONDARY.iter())
         .position(|&b| b == building)
 }
 
 /// The building a toolbar key selects on `layer` (`KEYMAPPINGS.buildings`,
 /// `{id}_{layer}` first, then `{id}`): only the shown toolbar acts.
-pub fn building_for_key(layer: Layer, key: Key) -> Option<MetaBuilding> {
+pub fn building_for_key(mode: &GameMode, layer: Layer, key: Key) -> Option<MetaBuilding> {
     let suffix = match layer {
         Layer::Regular => "regular",
         Layer::Wires => "wires",
     };
-    primary(layer)
-        .iter()
-        .chain(SECONDARY.iter())
-        .copied()
-        .find(|b| {
-            let layered = format!("{}_{suffix}", b.id());
-            bindings::building_key(&layered).or_else(|| bindings::building_key(b.id())) == Some(key)
-        })
+    toolbar_buildings(mode, layer).into_iter().find(|b| {
+        let layered = format!("{}_{suffix}", b.id());
+        bindings::building_key(&layered).or_else(|| bindings::building_key(b.id())) == Some(key)
+    })
+}
+
+/// `inRequiredBuildings`: the buildings the editor can't lock.
+pub fn in_required_buildings(building: MetaBuilding) -> bool {
+    matches!(
+        building,
+        MetaBuilding::ConstantProducer | MetaBuilding::GoalAcceptor | MetaBuilding::Block
+    )
 }
 
 /// `enumHubGoalRewardsToContentUnlocked`: the `building_tutorials` pictures
@@ -310,12 +332,30 @@ pub enum HudAction {
     /// The unlock screen's "next level" button: `requestClose`, which
     /// may follow up with an introduction dialog.
     LevelClosed,
+    /// The editor locks (`true`) or unlocks a building on the toolbar.
+    SetLocked(MetaBuilding, bool),
+}
+
+/// One building's cell on a toolbar.
+#[derive(Debug, Clone, Copy)]
+struct ToolbarCell {
+    index: usize,
+    building: MetaBuilding,
+    rect: Rect,
+    /// `.unlocked`: unlocked and not locked in the editor.
+    unlocked: bool,
+    /// Whether the icon takes clicks.
+    clickable: bool,
+    /// The editor's `.puzzle-lock` button above the cell, while it shows.
+    lock: Option<Rect>,
 }
 
 /// Something the mouse can press.
 #[derive(Debug, Clone, PartialEq)]
 enum Target {
     Toolbar(usize),
+    /// The editor's lock button above a toolbar cell.
+    ToolbarLock(usize),
     Menu(usize),
     Unpin(String),
     /// A pinned row that can be removed: takes the press, does nothing.
@@ -1044,19 +1084,17 @@ impl Hud {
         !map_overview && !self.blocking_overlay_open()
     }
 
-    /// The cells of the toolbar: (index, rect, unlocked). Secondary cells
-    /// only while any secondary building is unlocked.
-    fn toolbar_cells(&self, ui: &Ui, world: &World) -> (Vec<(usize, Rect, bool)>, Vec<Rect>) {
+    /// The cells of the toolbar. Secondary cells only while any secondary
+    /// building is unlocked.
+    fn toolbar_cells(&self, ui: &Ui, world: &World) -> (Vec<ToolbarCell>, Vec<Rect>) {
         Self::layer_toolbar_cells(ui, world, world.current_layer)
     }
 
     /// [`Hud::toolbar_cells`] of `layer`'s toolbar.
-    fn layer_toolbar_cells(
-        ui: &Ui,
-        world: &World,
-        layer: Layer,
-    ) -> (Vec<(usize, Rect, bool)>, Vec<Rect>) {
-        let n = primary(layer).len();
+    fn layer_toolbar_cells(ui: &Ui, world: &World, layer: Layer) -> (Vec<ToolbarCell>, Vec<Rect>) {
+        let all = toolbar_buildings(&world.mode, layer);
+        let n = primary(&world.mode, layer).len();
+        let editor = world.mode.is_editor();
         let mut cells = Vec::new();
         let mut rows = Vec::new();
         let gap = ui.r(0.2);
@@ -1064,7 +1102,9 @@ impl Hud {
         let mut layout_row = |range: std::ops::Range<usize>, size: f32, bottom: f32| {
             let widths: Vec<(usize, f32, bool)> = range
                 .map(|i| {
-                    let unlocked = toolbar_entry(layer, i).is_unlocked(&world.hub_goals);
+                    let b = all[i];
+                    // `!handle.puzzleLocked && getIsUnlocked`.
+                    let unlocked = !world.mode.is_locked(b) && b.is_unlocked(&world.hub_goals);
                     (i, if unlocked { size } else { ui.r(2.5) }, unlocked)
                 })
                 .collect();
@@ -1078,16 +1118,39 @@ impl Hud {
             );
             let mut x = outer.x + pad;
             for (i, w, unlocked) in widths {
-                cells.push((i, Rect::new(x, outer.y + pad, w, size), unlocked));
+                let rect = Rect::new(x, outer.y + pad, w, size);
+                let b = all[i];
+                let lockable = editor && !in_required_buildings(b);
+                // `.puzzle-lock`: 1.2rem, 1.5rem above the cell's top,
+                // centered; styled only on unlocked cells.
+                let lock = (lockable && unlocked).then(|| {
+                    let side = ui.r(1.2);
+                    Rect::new(
+                        rect.x + rect.w / 2.0 - side / 2.0,
+                        rect.y - ui.r(1.5),
+                        side,
+                        side,
+                    )
+                });
+                cells.push(ToolbarCell {
+                    index: i,
+                    building: b,
+                    rect,
+                    unlocked,
+                    // A locked `.editor` cell's icon still takes clicks.
+                    clickable: unlocked || lockable,
+                    lock,
+                });
                 x += w + gap;
             }
             rows.push(outer);
             outer.y
         };
         let primary_top = layout_row(0..n, ui.r(4.0), ui.h - ui.r(1.0));
-        let secondary_visible = SECONDARY.iter().any(|b| b.is_unlocked(&world.hub_goals));
+        let secondary = secondary(&world.mode);
+        let secondary_visible = secondary.iter().any(|b| b.is_unlocked(&world.hub_goals));
         if secondary_visible {
-            layout_row(n..n + SECONDARY.len(), ui.r(3.0), primary_top - ui.r(0.4));
+            layout_row(n..n + secondary.len(), ui.r(3.0), primary_top - ui.r(0.4));
         }
         (cells, rows)
     }
@@ -1109,6 +1172,11 @@ impl Hud {
             audio::play_ui(Sound::UiError);
             return None;
         }
+        // A building locked in the editor unlocks instead.
+        if world.mode.is_locked(building) {
+            audio::play_ui(Sound::UiClick);
+            return Some(HudAction::SetLocked(building, false));
+        }
         audio::play_ui(Sound::UiClick);
         if current == Some(building) {
             Some(HudAction::Select(None))
@@ -1117,11 +1185,33 @@ impl Hud {
         }
     }
 
+    /// `toggleBuildingLock`: the editor's lock button above a cell. The
+    /// three puzzle buildings can't be locked.
+    fn toggle_building_lock(
+        &self,
+        world: &World,
+        building: MetaBuilding,
+        map_overview: bool,
+    ) -> Option<HudAction> {
+        if !self.toolbar_visible(map_overview) {
+            return None;
+        }
+        if in_required_buildings(building) || !building.is_unlocked(&world.hub_goals) {
+            audio::play_ui(Sound::UiError);
+            return None;
+        }
+        audio::play_ui(Sound::UiClick);
+        Some(HudAction::SetLocked(
+            building,
+            !world.mode.is_locked(building),
+        ))
+    }
+
     /// `onSelectedPlacementBuildingChanged`: remembers the index for Tab.
-    pub fn on_selection_changed(&mut self, building: Option<MetaBuilding>) {
+    pub fn on_selection_changed(&mut self, mode: &GameMode, building: Option<MetaBuilding>) {
         // Both toolbars hear the signal.
         for (t, layer) in [Layer::Regular, Layer::Wires].into_iter().enumerate() {
-            if let Some(i) = building.and_then(|b| toolbar_index(layer, b)) {
+            if let Some(i) = building.and_then(|b| toolbar_index(mode, layer, b)) {
                 self.last_selected_index[t] = i;
             }
         }
@@ -1140,14 +1230,15 @@ impl Hud {
             return None;
         }
         let layer = world.current_layer;
-        let row = primary(layer);
+        let row = primary(&world.mode, layer);
         let n = row.len() as i64;
         let dir = if reverse { -1 } else { 1 };
         let mut index = self.last_selected_index[layer as usize] as i64;
         for _ in 0..=row.len() {
             index = (index + dir).rem_euclid(n);
             let b = row[index as usize];
-            if Some(b) != current && b.is_unlocked(&world.hub_goals) {
+            // `handle.unlocked` includes the editor's lock.
+            if Some(b) != current && !world.mode.is_locked(b) && b.is_unlocked(&world.hub_goals) {
                 return self.select_building(world, b, current, map_overview);
             }
         }
@@ -1498,9 +1589,12 @@ impl Hud {
         }
         if self.toolbar_visible(map_overview) {
             let (cells, _) = self.toolbar_cells(&ui, world);
-            for (i, rect, unlocked) in cells {
-                if unlocked && rect.contains(x, y) {
-                    return Some(Target::Toolbar(i));
+            for cell in cells {
+                if cell.lock.is_some_and(|r| r.contains(x, y)) {
+                    return Some(Target::ToolbarLock(cell.index));
+                }
+                if cell.clickable && cell.rect.contains(x, y) {
+                    return Some(Target::Toolbar(cell.index));
                 }
             }
         }
@@ -1556,7 +1650,11 @@ impl Hud {
         if target.as_ref().is_some_and(|t| {
             !matches!(
                 t,
-                Target::Toolbar(_) | Target::PinnedRow | Target::Blocker | Target::WaypointCompass
+                Target::Toolbar(_)
+                    | Target::ToolbarLock(_)
+                    | Target::PinnedRow
+                    | Target::Blocker
+                    | Target::WaypointCompass
             )
         }) {
             audio::play(Sound::UiClick);
@@ -1585,8 +1683,12 @@ impl Hud {
         }
         match here {
             Target::Toolbar(i) => {
-                let b = toolbar_entry(world.current_layer, i);
+                let b = toolbar_entry(&world.mode, world.current_layer, i);
                 self.select_building(world, b, current, map_overview)
+            }
+            Target::ToolbarLock(i) => {
+                let b = toolbar_entry(&world.mode, world.current_layer, i);
+                self.toggle_building_lock(world, b, map_overview)
             }
             Target::Menu(0) => {
                 self.open_shop();
@@ -1680,9 +1782,9 @@ impl Hud {
         if !self.toolbar_visible(map_overview) {
             return None;
         }
-        let index = toolbar_index(world.current_layer, building)?;
+        let index = toolbar_index(&world.mode, world.current_layer, building)?;
         let (cells, _) = self.toolbar_cells(&Ui::new(viewport), world);
-        cells.into_iter().find(|c| c.0 == index).map(|c| c.1)
+        cells.into_iter().find(|c| c.index == index).map(|c| c.rect)
     }
 
     /// Game menu button `index` (0 shop, 1 statistics, 2 save, 3 settings).
@@ -2029,9 +2131,9 @@ impl Hud {
             Some("2_2_place_trash") => Some(MetaBuilding::Trash),
             _ => None,
         };
-        for (i, rect, unlocked) in cells {
-            let e = toolbar_entry(layer, i);
-            if unlocked {
+        for cell in cells {
+            let (e, rect) = (cell.building, cell.rect);
+            if cell.unlocked {
                 let selected = Some(e) == current;
                 let is_pointed = !selected && Some(e) == pointed;
                 if is_pointed {
@@ -2049,6 +2151,21 @@ impl Hud {
                 let size = rect.w * 0.7;
                 let (cx, cy) = rect.center();
                 canvas.named_centered(S, &format!("icons/{}", e.id()), cx, cy, size, 1.0);
+                // The editor's `.puzzle-lock` (half opaque under the mouse).
+                if let Some(lock) = cell.lock {
+                    let alpha = if hover(&lock) { 0.5 } else { 1.0 };
+                    let (lx, ly) = lock.center();
+                    canvas.named_centered(S, "icons/locked", lx, ly, lock.w * 0.9, alpha);
+                }
+            } else if cell.clickable {
+                // A building locked in the editor: its own icon, faded,
+                // with a plain hover (`rgba(22, 30, 68, 0.1)`).
+                if hover(&rect) {
+                    canvas.rounded_rect(S, rect, 0.0, Rgba::from_rgba(22, 30, 68, 0.1));
+                }
+                let size = rect.w * 0.7;
+                let (cx, cy) = rect.center();
+                canvas.named_centered(S, &format!("icons/{}", e.id()), cx, cy, size, 0.15);
             } else {
                 let size = rect.w * 0.7;
                 let (cx, cy) = rect.center();
@@ -3104,6 +3221,38 @@ mod tests {
     }
 
     #[test]
+    fn toolbar_follows_the_modes_exclusions() {
+        use shapez_sim::puzzle::GameMode;
+        let regular = GameMode::regular();
+        let edit = GameMode::puzzle_edit();
+        let play = GameMode::puzzle_play(&[MetaBuilding::Cutter]);
+        let r = primary(&regular, Layer::Regular);
+        assert!(!r.contains(&MetaBuilding::GoalAcceptor));
+        assert_eq!(r[0], MetaBuilding::Belt);
+        let e = primary(&edit, Layer::Regular);
+        assert_eq!(
+            e[..3],
+            [
+                MetaBuilding::ConstantProducer,
+                MetaBuilding::GoalAcceptor,
+                MetaBuilding::Belt
+            ]
+        );
+        let p = toolbar_buildings(&play, Layer::Regular);
+        assert!(!p.contains(&MetaBuilding::Cutter));
+        assert!(!p.contains(&MetaBuilding::ConstantProducer));
+        assert!(in_required_buildings(MetaBuilding::Block));
+        assert!(!in_required_buildings(MetaBuilding::Belt));
+        // A building's key works only where the toolbar shows it.
+        let key = bindings::building_key("constant_producer").expect("bound");
+        assert_eq!(
+            building_for_key(&edit, Layer::Regular, key),
+            Some(MetaBuilding::ConstantProducer)
+        );
+        assert_eq!(building_for_key(&play, Layer::Regular, key), None);
+    }
+
+    #[test]
     fn rem_matches_upstream() {
         assert_eq!(rem_for([1280.0, 720.0]), 13.68);
         assert_eq!(rem_for([1920.0, 1080.0]), 20.52);
@@ -3180,7 +3329,7 @@ mod tests {
         // Level 1: belt and miner are the only unlocked primary buildings.
         let first = hud.cycle_buildings(&world, None, false, false);
         assert_eq!(first, Some(HudAction::Select(Some(MetaBuilding::Miner))));
-        hud.on_selection_changed(Some(MetaBuilding::Miner));
+        hud.on_selection_changed(&world.mode, Some(MetaBuilding::Miner));
         let next = hud.cycle_buildings(&world, Some(MetaBuilding::Miner), false, false);
         assert_eq!(next, Some(HudAction::Select(Some(MetaBuilding::Belt))));
         // Locked buildings can't be selected.

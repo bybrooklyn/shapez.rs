@@ -162,7 +162,7 @@ impl Game {
         camera.zoom = extras.camera.zoom_level as f32;
         let hud = Hud::new(&world);
         let realtime = extras.realtime_seconds;
-        Game {
+        let mut game = Game {
             world,
             extras,
             camera,
@@ -195,7 +195,30 @@ impl Game {
             meter: Meter::default(),
             export: None,
             marker_center: [0.0, 0.0],
-        }
+        };
+        game.refresh_camera_limits();
+        game
+    }
+
+    /// The camera's `getMinimumZoom`, `getMaximumZoom` and `getCameraBounds`
+    /// for this game's mode. Called again whenever the puzzle zone changes.
+    pub fn refresh_camera_limits(&mut self) {
+        let mode = &self.world.mode;
+        let t = shapez_render::camera::TILE_SIZE;
+        self.controls.limits = crate::controls::CameraLimits {
+            min_zoom: mode.minimum_zoom() as f32,
+            max_zoom: mode.maximum_zoom() as f32,
+            bounds: mode.camera_bounds().map(|r| {
+                [
+                    r.x as f32 * t,
+                    r.y as f32 * t,
+                    r.w as f32 * t,
+                    r.h as f32 * t,
+                ]
+            }),
+        };
+        self.controls.clamp_zoom_level(&mut self.camera);
+        self.controls.clamp_to_bounds(&mut self.camera);
     }
 
     /// `requestSaveMarker`: names a new marker at `center` (world pixels),
@@ -549,7 +572,7 @@ impl Game {
         match action {
             Some(HudAction::Select(building)) => {
                 self.placer.set_current(building, &self.world);
-                self.hud.on_selection_changed(building);
+                self.hud.on_selection_changed(&self.world.mode, building);
             }
             Some(HudAction::MoveTo {
                 center,
@@ -579,6 +602,15 @@ impl Game {
             Some(HudAction::Save) => {
                 if let Err(e) = self.save() {
                     eprintln!("saving failed: {e}");
+                }
+            }
+            Some(HudAction::SetLocked(building, locked)) => {
+                // `toggleBuildingLock`: locking destroys every placed copy
+                // and clears the placer if it holds that building.
+                self.world.set_building_locked(building, locked);
+                if locked && self.placer.current() == Some(building) {
+                    self.placer.set_current(None, &self.world);
+                    self.hud.on_selection_changed(&self.world.mode, None);
                 }
             }
             None => {}
@@ -783,7 +815,9 @@ impl Game {
                 self.placer.try_set_rotate(rotation);
             }
             _ => {
-                if let Some(building) = hud::building_for_key(self.world.current_layer, key) {
+                if let Some(building) =
+                    hud::building_for_key(&self.world.mode, self.world.current_layer, key)
+                {
                     let action = self.hud.select_building(
                         &self.world,
                         building,
@@ -1185,7 +1219,8 @@ impl Game {
             overlay,
         );
         self.on_manually_placed();
-        self.hud.on_selection_changed(self.placer.current());
+        self.hud
+            .on_selection_changed(&self.world.mode, self.placer.current());
         self.mass.on_building_selected(self.placer.current());
         self.blueprints.on_building_selected(self.placer.current());
         self.mass.prune(&self.world);

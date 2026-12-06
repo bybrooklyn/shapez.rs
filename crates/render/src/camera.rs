@@ -4,8 +4,8 @@
 /// Upstream `globalConfig.tileSize`.
 pub const TILE_SIZE: f32 = 32.0;
 
-/// `getMinimumZoom()` and `getMaximumZoom()` at a screen scale of 1.
-pub const MIN_ZOOM: f32 = 0.1;
+/// The regular game mode's `getMinimumZoom()` and `getMaximumZoom()`.
+pub const MIN_ZOOM: f32 = 0.06;
 pub const MAX_ZOOM: f32 = 3.5;
 
 #[derive(Debug, Clone, Copy, PartialEq)]

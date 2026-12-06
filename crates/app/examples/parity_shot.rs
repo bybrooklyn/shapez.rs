@@ -219,7 +219,7 @@ fn shot(dir: PathBuf, out: PathBuf, w: u32, h: u32) {
         let (id, variant) = spec.split_once(':').unwrap_or((&spec, "default"));
         let meta = shapez_sim::building::MetaBuilding::from_id(id).expect("PARITY_PLACE building");
         game.placer.set_current(Some(meta), &game.world);
-        game.hud.on_selection_changed(Some(meta));
+        game.hud.on_selection_changed(&game.world.mode, Some(meta));
         game.placer
             .set_variant(shapez_sim::building::Variant::from_name(variant).expect("variant"));
     }
