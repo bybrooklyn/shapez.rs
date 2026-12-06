@@ -14,7 +14,7 @@ use shapez_app::game::{Game, Savegame};
 use shapez_app::input::{Key, MouseButton};
 use shapez_app::shell::{Shell, ShellRequest, open_url};
 use shapez_render::assets::{ATLAS_MIPS, ATLAS_SIZE, Assets};
-use shapez_render::gpu::{Gpu, SpriteRenderer};
+use shapez_render::gpu::{Gpu, SpriteRenderer, render_offscreen_tiled};
 use shapez_render::resources::Resources;
 use shapez_save::store::SaveStore;
 use winit::application::ApplicationHandler;
@@ -326,6 +326,21 @@ impl Running {
         let camera = self.shell.camera();
         let uploads = self.shell.assets_mut().atlas.take_uploads();
         self.renderer.upload(&self.gpu, &uploads);
+        if let Some(export) = self.shell.take_export() {
+            let image = render_offscreen_tiled(
+                &self.gpu,
+                &mut self.renderer,
+                export.width,
+                export.height,
+                [0.0; 4],
+                &export.camera,
+                &export.list,
+            );
+            match shapez_app::screenshot::save(&image) {
+                Ok(path) => eprintln!("shapez: saved the base as {}", path.display()),
+                Err(e) => eprintln!("shapez: could not save the base: {e}"),
+            }
+        }
         self.frames += 1;
         if !self.surface_ok {
             return;

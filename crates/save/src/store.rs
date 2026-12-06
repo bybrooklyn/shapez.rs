@@ -61,6 +61,58 @@ fn app_data_dir() -> Option<PathBuf> {
     }
 }
 
+/// Where a browser saves downloads: the XDG download folder on Linux
+/// (`XDG_DOWNLOAD_DIR`, else `user-dirs.dirs`), else `~/Downloads`
+/// (`%USERPROFILE%\Downloads` on Windows).
+pub fn downloads_dir() -> Option<PathBuf> {
+    let env = |key| {
+        std::env::var_os(key)
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+    };
+    let home = if cfg!(windows) {
+        env("USERPROFILE")
+    } else {
+        env("HOME")
+    };
+    if cfg!(all(unix, not(target_os = "macos"))) {
+        if let Some(dir) = env("XDG_DOWNLOAD_DIR") {
+            return Some(dir);
+        }
+        let config = app_data_dir()?.join("user-dirs.dirs");
+        if let (Ok(text), Some(home)) = (std::fs::read_to_string(config), &home) {
+            for line in text.lines() {
+                if let Some(value) = line.trim().strip_prefix("XDG_DOWNLOAD_DIR=") {
+                    let value = value.trim_matches('"');
+                    let dir = match value.strip_prefix("$HOME") {
+                        Some(rest) => home.join(rest.trim_start_matches('/')),
+                        None => PathBuf::from(value),
+                    };
+                    return Some(dir);
+                }
+            }
+        }
+    }
+    home.map(|h| h.join("Downloads"))
+}
+
+/// Where a download called `name` goes in `dir`, as Chromium names it:
+/// `base.png`, then `base (1).png`, `base (2).png`, ...
+pub fn unique_download_path(dir: &Path, name: &str) -> PathBuf {
+    let path = dir.join(name);
+    if !path.exists() {
+        return path;
+    }
+    let (stem, ext) = match name.rfind('.') {
+        Some(i) if i > 0 => (&name[..i], &name[i..]),
+        _ => (name, ""),
+    };
+    (1..)
+        .map(|n| dir.join(format!("{stem} ({n}){ext}")))
+        .find(|p| !p.exists())
+        .expect("a free name")
+}
+
 /// shapez.rs's own savegame folder.
 pub fn default_saves_dir() -> Option<PathBuf> {
     app_data_dir().map(|d| d.join("shapez.rs").join("saves"))

@@ -22,12 +22,14 @@ use crate::blueprint_placer::BlueprintPlacer;
 use crate::color_blind;
 use crate::constant_signal;
 use crate::controls::{CameraControls, ControlPrefs, MoveKeys};
+use crate::debug_info::{DebugInfo, Meter};
 use crate::dialogs::{Answer, Dialogs, Purpose};
 use crate::hud::{self, Hud, HudAction, NotificationKind, Placing};
 use crate::input::{Key, MouseButton, bindings};
 use crate::layer_preview;
 use crate::mass_select::{MassAction, MassSelector};
 use crate::placer::{MAP_OVERVIEW_MIN_ZOOM, Mods, Placer};
+use crate::screenshot;
 use crate::settings_menu::{MenuButton, SettingsMenu};
 use crate::shape_tooltip;
 use crate::statistics::Statistics;
@@ -127,6 +129,12 @@ pub struct Game {
     pub copied: Option<String>,
     /// `HUDWaypoints`' markers on the map overview.
     pub markers: waypoints::Overlay,
+    /// `HUDDebugInfo` (F4).
+    pub debug_info: DebugInfo,
+    /// `DynamicTickrate`'s tick and frame timing.
+    pub meter: Meter,
+    /// A base screenshot (F3) for the window to render and save.
+    pub export: Option<screenshot::Export>,
     /// Where the marker being named goes (`requestSaveMarker`'s center).
     marker_center: [f32; 2],
 }
@@ -180,6 +188,9 @@ impl Game {
             clipboard: None,
             copied: None,
             markers: waypoints::Overlay::default(),
+            debug_info: DebugInfo::default(),
+            meter: Meter::default(),
+            export: None,
             marker_center: [0.0, 0.0],
         }
     }
@@ -346,11 +357,15 @@ impl Game {
         self.dpr = dpr;
     }
 
+    /// The placement modifiers held, each by its binding's key.
     fn mods(&self) -> Mods {
+        let held = |k: Key| self.pressed.contains(&k);
         Mods {
-            shift: self.pressed.contains(&Key::Shift),
-            ctrl: self.pressed.contains(&Key::Ctrl),
-            alt: self.pressed.contains(&Key::Alt),
+            lock_belt_direction: held(bindings::lock_belt_direction()),
+            place_multiple: held(bindings::place_multiple()),
+            rotate_inverse: held(bindings::rotate_inverse_modifier()),
+            disable_auto_orientation: held(bindings::placement_disable_auto_orientation()),
+            place_inverse: held(bindings::place_inverse()),
         }
     }
 
@@ -462,9 +477,10 @@ impl Game {
 
     /// A focused form text box's keys, with the clipboard (Ctrl+C, X, V);
     /// whether the key was one.
-    fn form_edit_key(&mut self, key: Key, mods: Mods) -> bool {
+    fn form_edit_key(&mut self, key: Key) -> bool {
         let now = self.realtime;
-        if mods.ctrl && matches!(key, Key::Char('C' | 'X' | 'V')) {
+        let ctrl = self.pressed.contains(&Key::Ctrl);
+        if ctrl && matches!(key, Key::Char('C' | 'X' | 'V')) {
             let Some(input) = self.dialogs.focused_input() else {
                 return false;
             };
@@ -489,7 +505,8 @@ impl Game {
             }
             return true;
         }
-        self.dialogs.input_key(key, mods.ctrl, mods.shift, now)
+        let shift = self.pressed.contains(&Key::Shift);
+        self.dialogs.input_key(key, ctrl, shift, now)
     }
 
     /// `HUDConstantSignalEdit.downPreHandler`: a left click on a constant
@@ -617,7 +634,7 @@ impl Game {
         // An open dialog's input receiver is on top: it takes every key.
         // A focused text box edits first (held keys repeat there).
         if self.dialogs.is_open() {
-            if self.form_edit_key(key, mods) {
+            if self.form_edit_key(key) {
                 return;
             }
             if !repeat && let Some(answer) = self.dialogs.key_down(key) {
@@ -729,7 +746,7 @@ impl Game {
                 let action = self.hud.cycle_buildings(
                     &self.world,
                     self.placer.current(),
-                    mods.shift,
+                    mods.rotate_inverse,
                     overview,
                 );
                 self.apply(action);
@@ -740,10 +757,36 @@ impl Game {
             }
             k if k == bindings::map_zoom_in() => self.controls.zoom_key(&self.camera, true),
             k if k == bindings::map_zoom_out() => self.controls.zoom_key(&self.camera, false),
-            Key::ArrowUp => self.placer.try_set_rotate(Rotation::R0),
-            Key::ArrowRight => self.placer.try_set_rotate(Rotation::R90),
-            Key::ArrowDown => self.placer.try_set_rotate(Rotation::R180),
-            Key::ArrowLeft => self.placer.try_set_rotate(Rotation::R270),
+            k if k == bindings::toggle_hud() => self.hud.ui_hidden = !self.hud.ui_hidden,
+            k if k == bindings::toggle_fps_info() => self.debug_info.cycle(),
+            k if k == bindings::export_screenshot() => self.dialogs.show_info_with(
+                Purpose::ExportScreenshot,
+                &t("dialogs.exportScreenshotWarning.title"),
+                &t("dialogs.exportScreenshotWarning.desc"),
+                &["cancel:good", "ok:bad"],
+                self.realtime,
+            ),
+            k if [
+                bindings::rotate_to_up(),
+                bindings::rotate_to_down(),
+                bindings::rotate_to_right(),
+                bindings::rotate_to_left(),
+            ]
+            .contains(&k) =>
+            {
+                // `trySetRotate`: the first of the four held, in this order.
+                let held = |b: Key| self.pressed.contains(&b);
+                let rotation = if held(bindings::rotate_to_up()) {
+                    Rotation::R0
+                } else if held(bindings::rotate_to_down()) {
+                    Rotation::R180
+                } else if held(bindings::rotate_to_right()) {
+                    Rotation::R90
+                } else {
+                    Rotation::R270
+                };
+                self.placer.try_set_rotate(rotation);
+            }
             _ => {
                 if let Some(building) = hud::building_for_key(self.world.current_layer, key) {
                     let action = self.hud.select_building(
@@ -760,8 +803,8 @@ impl Game {
 
     pub fn key_up(&mut self, key: Key) {
         self.pressed.remove(&key);
-        if key == Key::Shift {
-            self.placer.on_shift_released();
+        if key == bindings::lock_belt_direction() {
+            self.placer.on_direction_lock_released();
         }
     }
 
@@ -779,10 +822,10 @@ impl Game {
 
     /// The window lost focus: nothing stays held.
     pub fn release_all_keys(&mut self) {
-        let shift = self.pressed.contains(&Key::Shift);
+        let lock = self.pressed.contains(&bindings::lock_belt_direction());
         self.pressed.clear();
-        if shift {
-            self.placer.on_shift_released();
+        if lock {
+            self.placer.on_direction_lock_released();
         }
     }
 
@@ -876,6 +919,14 @@ impl Game {
                     self.realtime,
                 );
             }
+            (Purpose::ExportScreenshot, "ok") => {
+                self.export = Some(screenshot::build(
+                    &self.scene,
+                    &self.world,
+                    &mut self.assets,
+                    self.realtime,
+                ));
+            }
             (Purpose::EditMarker(i), "delete") if i < self.extras.waypoints.len() => {
                 self.extras.waypoints.remove(i);
             }
@@ -933,9 +984,14 @@ impl Game {
             || self
                 .placer
                 .mouse_down(&mut self.world, &self.camera, pos, button, mods)
-            || self
-                .mass
-                .mouse_down(&self.camera, pos, button, mods.ctrl, mods.shift)
+            || self.mass.mouse_down(
+                &self.camera,
+                pos,
+                button,
+                self.pressed.contains(&bindings::mass_select_start()),
+                self.pressed
+                    .contains(&bindings::mass_select_select_multiple()),
+            )
             || self.waypoint_mouse_down(pos, button)
             || self.lever_toggle(pos, button)
             || self.edit_constant_signal_at(pos, button);
@@ -1057,7 +1113,12 @@ impl Game {
         // canvas (`shouldPauseRendering`).
         let paused = self.settings_menu.visible;
         if !paused {
-            self.world.advance(dt_ms);
+            let meter = &mut self.meter;
+            self.world.advance_with(dt_ms, |world| {
+                let started = meter.begin_tick(world.tickrate.current_tick_rate);
+                world.update_logic();
+                meter.end_tick(started);
+            });
         }
         self.paused_render = match (paused, self.paused_render) {
             (true, None) => Some(self.realtime),
@@ -1095,6 +1156,15 @@ impl Game {
         self.mass.prune(&self.world);
         self.hud.update(&self.world, self.realtime);
         self.statistics.update(&self.world, &self.extras);
+        let mouse = self.mouse.unwrap_or([0.0, 0.0]);
+        let tile = |(x, y): (f32, f32)| ((x / 32.0).floor() as i32, (y / 32.0).floor() as i32);
+        self.debug_info.update(
+            &self.meter,
+            self.world.tickrate.current_tick_rate,
+            self.realtime,
+            tile(self.camera.screen_to_world(mouse[0], mouse[1])),
+            tile((self.camera.center[0], self.camera.center[1])),
+        );
 
         if self.savegame.is_some()
             && let Some(interval) = self.prefs.autosave_seconds
@@ -1111,6 +1181,7 @@ impl Game {
     pub fn draw(&mut self) -> &DrawList {
         self.list.clear();
         self.assets.begin_frame();
+        self.meter.on_frame_rendered();
         let mods = self.mods();
         let overview = self.map_overview();
         let mut canvas = Canvas::new(&mut self.list, &mut self.assets, self.camera, self.dpr);
@@ -1197,12 +1268,16 @@ impl Game {
             overview,
             self.realtime,
         );
-        if overview && self.hud.offer_hints {
-            let ui = hud::Ui::new(canvas.camera.viewport);
-            waypoints::draw_hint(&mut canvas, &ui, &bindings::create_marker().label());
-        }
-        if let Some((_, color)) = color_below {
-            color_blind::draw_label(&mut canvas, color, self.hud.dark);
+        let ui = hud::Ui::new(canvas.camera.viewport);
+        if !self.hud.ui_hidden {
+            if overview && self.hud.offer_hints {
+                waypoints::draw_hint(&mut canvas, &ui, &bindings::create_marker().label());
+            }
+            if let Some((_, color)) = color_below {
+                color_blind::draw_label(&mut canvas, color, self.hud.dark);
+            }
+            self.debug_info
+                .draw(&mut canvas, &ui, &crate::debug_info::version());
         }
         self.statistics.draw(
             &mut canvas,

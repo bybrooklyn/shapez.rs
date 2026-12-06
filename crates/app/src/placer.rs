@@ -41,14 +41,22 @@ impl Default for PlacerSettings {
     }
 }
 
-/// Which modifier keys are held. Shift is `lockBeltDirection`,
-/// `placeMultiple` and `rotateInverseModifier`; Ctrl is
-/// `placementDisableAutoOrientation`; Alt is `placeInverse`.
+/// Which placement modifiers are held, each by its own (rebindable) key:
+/// by default Shift is `lockBeltDirection`, `placeMultiple` and
+/// `rotateInverseModifier`, Ctrl `placementDisableAutoOrientation` and Alt
+/// `placeInverse`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Mods {
-    pub shift: bool,
-    pub ctrl: bool,
-    pub alt: bool,
+    /// `lockBeltDirection`.
+    pub lock_belt_direction: bool,
+    /// `placeMultiple`.
+    pub place_multiple: bool,
+    /// `rotateInverseModifier`.
+    pub rotate_inverse: bool,
+    /// `placementDisableAutoOrientation`.
+    pub disable_auto_orientation: bool,
+    /// `placeInverse`.
+    pub place_inverse: bool,
 }
 
 /// What the placer did, for sounds and tests.
@@ -177,7 +185,7 @@ impl Placer {
 
     /// `isDirectionLockActive`.
     pub fn is_direction_lock_active(&self, mods: Mods) -> bool {
-        self.current.is_some_and(|m| m.has_direction_lock()) && mods.shift
+        self.current.is_some_and(|m| m.has_direction_lock()) && mods.lock_belt_direction
     }
 
     /// `currentDirectionLockCorner`.
@@ -241,7 +249,7 @@ impl Placer {
     /// `tryRotate()`.
     pub fn try_rotate(&mut self, mods: Mods) {
         if self.current.is_some() {
-            let step = if mods.shift {
+            let step = if mods.rotate_inverse {
                 Rotation::R270
             } else {
                 Rotation::R90
@@ -268,7 +276,7 @@ impl Placer {
             .iter()
             .position(|&v| v == self.variant)
             .unwrap_or(0) as i64;
-        let dir = if mods.shift { -1 } else { 1 };
+        let dir = if mods.rotate_inverse { -1 } else { 1 };
         let new = available[(index + dir).rem_euclid(available.len() as i64) as usize];
         self.set_variant(new);
     }
@@ -286,8 +294,9 @@ impl Placer {
         self.direction_lock_side = 1 - self.direction_lock_side;
     }
 
-    /// `checkForDirectionLockSwitch`: releasing Shift aborts any drag.
-    pub fn on_shift_released(&mut self) {
+    /// `checkForDirectionLockSwitch`: releasing `lockBeltDirection` aborts
+    /// any drag.
+    pub fn on_direction_lock_released(&mut self) {
         self.abort_dragging();
     }
 
@@ -368,10 +377,13 @@ impl Placer {
         self.events.placed += 1;
         self.events.manually_placed.push(uid);
         // getFlipOrientationAfterPlacement: only tunnels.
-        if meta == MetaBuilding::UndergroundBelt && !mods.ctrl {
+        if meta == MetaBuilding::UndergroundBelt && !mods.disable_auto_orientation {
             self.set_base_rotation(self.base_rotation().plus(Rotation::R180));
         }
-        if !meta.stays_in_placement_mode() && !mods.shift && !self.settings.always_multiplace {
+        if !meta.stays_in_placement_mode()
+            && !mods.place_multiple
+            && !self.settings.always_multiplace
+        {
             self.set_current(None, world);
         }
         true
@@ -415,7 +427,7 @@ impl Placer {
             return Vec::new();
         };
         let mut end = mouse_tile;
-        if mods.alt {
+        if mods.place_inverse {
             std::mem::swap(&mut start, &mut end);
         }
         let corner = self
@@ -533,10 +545,10 @@ impl Placer {
             let meta = self.current;
             if let Some(meta) = meta
                 && meta.rotates_automatically_while_placing()
-                && !mods.ctrl
+                && !mods.disable_auto_orientation
             {
                 let mut r = rotation_of_delta((new.x - old.x) as f64, (new.y - old.y) as f64);
-                if mods.alt {
+                if mods.place_inverse {
                     r = r.plus(Rotation::R180);
                 }
                 self.set_base_rotation(r);

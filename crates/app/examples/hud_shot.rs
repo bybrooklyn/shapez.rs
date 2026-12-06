@@ -2,14 +2,16 @@
 //! `cargo run -p shapez-app --example hud_shot -- OUTDIR [WIDTH HEIGHT]`.
 //! Writes `hud.png` (playing, a belt selected), `shop.png`, `unlock.png`
 //! `notification.png`, and the markers: `marker-dialog.png`,
-//! `markers.png` (the list) and `markers-overview.png`.
+//! `markers.png` (the list) and `markers-overview.png`, the F4 overlay
+//! (`debug-info.png`, `debug-info-detailed.png`), F2's `hud-hidden.png`
+//! and F3's export, `base.png`.
 
 use std::path::PathBuf;
 
 use shapez_app::game::Game;
 use shapez_app::input::Key;
 use shapez_render::assets::{ATLAS_MIPS, ATLAS_SIZE, Assets};
-use shapez_render::gpu::{Gpu, SpriteRenderer, render_offscreen};
+use shapez_render::gpu::{Gpu, SpriteRenderer, render_offscreen, render_offscreen_tiled};
 use shapez_sim::building::{MetaBuilding, Variant};
 use shapez_sim::levels::upgrades;
 use shapez_sim::{Direction, MapResource, TileVec, UpgradeId, World};
@@ -117,10 +119,44 @@ fn main() {
     shot(&mut game, "markers-overview.png");
     game.camera.zoom = 1.0;
 
+    // F4: the debug info, regular then detailed; F2: the HUD hidden.
+    game.key_down(Key::Code(115));
+    game.key_up(Key::Code(115));
+    run(&mut game, 30);
+    shot(&mut game, "debug-info.png");
+    game.key_down(Key::Code(115));
+    game.key_up(Key::Code(115));
+    run(&mut game, 30);
+    shot(&mut game, "debug-info-detailed.png");
+    game.key_down(Key::Code(115));
+    game.key_up(Key::Code(115));
+    game.key_down(Key::F2);
+    game.key_up(Key::F2);
+    run(&mut game, 2);
+    shot(&mut game, "hud-hidden.png");
+    game.key_down(Key::F2);
+    game.key_up(Key::F2);
+
     // The level-complete screen, after its button unlocks.
     game.world.hub_goals.on_goal_completed(1234);
     run(&mut game, 120);
     shot(&mut game, "unlock.png");
+
+    // F3's export of the whole base, as the window renders it.
+    let export =
+        shapez_app::screenshot::build(&game.scene, &game.world, &mut game.assets, game.realtime);
+    renderer.upload(&gpu, &game.assets.atlas.take_uploads());
+    let image = render_offscreen_tiled(
+        &gpu,
+        &mut renderer,
+        export.width,
+        export.height,
+        [0.0; 4],
+        &export.camera,
+        &export.list,
+    );
+    std::fs::write(out.join("base.png"), image.to_png()).expect("write png");
+    println!("base.png: {}x{}", export.width, export.height);
 }
 
 fn run(game: &mut Game, frames: usize) {

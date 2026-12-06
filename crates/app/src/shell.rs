@@ -189,6 +189,14 @@ impl Shell {
         }
     }
 
+    /// A base screenshot the game asked for (F3), to render and save.
+    pub fn take_export(&mut self) -> Option<crate::screenshot::Export> {
+        match &mut self.screen {
+            Screen::Game(g) => g.export.take(),
+            _ => None,
+        }
+    }
+
     /// Whether a fade is under way (input waits for it).
     fn fading(&self) -> bool {
         self.leaving.is_some() || self.realtime - self.entered_at < FADE_SECONDS

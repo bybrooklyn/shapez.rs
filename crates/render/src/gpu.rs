@@ -748,3 +748,44 @@ pub fn render_offscreen(
     readback.unmap();
     image
 }
+
+/// [`render_offscreen`] at any size: in tiles as large as the device
+/// allows, each with the camera moved over its part, pasted together.
+/// The list must be in world space (no screen-space parts).
+pub fn render_offscreen_tiled(
+    gpu: &Gpu,
+    renderer: &mut SpriteRenderer,
+    width: u32,
+    height: u32,
+    clear: [f64; 4],
+    camera: &Camera,
+    list: &DrawList,
+) -> Image {
+    let max = gpu.max_texture_size().clamp(256, 8192);
+    if width <= max && height <= max {
+        return render_offscreen(gpu, renderer, width, height, clear, camera, list);
+    }
+    let mut image = Image::new(width, height);
+    let [left, top, _, _] = camera.visible_world();
+    for ty in (0..height).step_by(max as usize) {
+        for tx in (0..width).step_by(max as usize) {
+            let tw = max.min(width - tx);
+            let th = max.min(height - ty);
+            let part = Camera {
+                center: [
+                    left + (tx as f32 + tw as f32 / 2.0) / camera.zoom,
+                    top + (ty as f32 + th as f32 / 2.0) / camera.zoom,
+                ],
+                zoom: camera.zoom,
+                viewport: [tw as f32, th as f32],
+            };
+            let tile = render_offscreen(gpu, renderer, tw, th, clear, &part, list);
+            for y in 0..th {
+                let src = &tile.data[(y * tw * 4) as usize..][..(tw * 4) as usize];
+                let at = (((ty + y) * width + tx) * 4) as usize;
+                image.data[at..at + (tw * 4) as usize].copy_from_slice(src);
+            }
+        }
+    }
+    image
+}

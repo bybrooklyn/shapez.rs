@@ -984,3 +984,80 @@ fn markers_are_made_renamed_deleted_and_used_on_the_overview() {
             .any(|w| w.label.as_deref() == Some("far"))
     );
 }
+
+#[test]
+fn hud_toggle_fps_info_base_screenshot_and_rebound_keys() {
+    use shapez_app::debug_info::Mode;
+    use shapez_app::input::keymap;
+    let dir = temp_dir("keys");
+    let mut game = new_game(&dir);
+    frames(&mut game, 2);
+
+    // F2 hides the HUD: its buttons take no clicks (the click falls
+    // through to the map), keys still work. F2 again brings it back.
+    press(&mut game, Key::F2);
+    assert!(game.hud.ui_hidden);
+    let save = game.hud.menu_rect(VIEW, &game.world, 2);
+    click(&mut game, center(save), MouseButton::Left);
+    assert!(game.savegame.as_ref().unwrap().internal_id.is_none());
+    press(&mut game, Key::ch('1'));
+    assert_eq!(game.placer.current(), Some(MetaBuilding::Belt));
+    press(&mut game, Key::ch('1'));
+    press(&mut game, Key::F2);
+    assert!(!game.hud.ui_hidden);
+
+    // F4 cycles the debug info: regular, detailed, off.
+    press(&mut game, Key::Code(115));
+    assert_eq!(game.debug_info.mode, Mode::Regular);
+    press(&mut game, Key::Code(115));
+    assert_eq!(game.debug_info.mode, Mode::Detailed);
+    press(&mut game, Key::Code(115));
+    assert_eq!(game.debug_info.mode, Mode::Disabled);
+
+    // F3 warns first; cancel exports nothing, ok the hub's two chunks.
+    press(&mut game, Key::Code(114));
+    assert!(game.dialogs.is_open());
+    press(&mut game, Key::Escape);
+    let button = |game: &mut Game, i: usize| {
+        let mut list = DrawList::default();
+        let canvas = Canvas::new(&mut list, &mut game.assets, game.camera, game.dpr);
+        game.dialogs.button_rect(&canvas, i).expect("button")
+    };
+    if game.dialogs.is_open() {
+        let cancel = button(&mut game, 0);
+        click(&mut game, center(cancel), MouseButton::Left);
+    }
+    assert!(game.export.is_none());
+    press(&mut game, Key::Code(114));
+    let ok = button(&mut game, 1);
+    click(&mut game, center(ok), MouseButton::Left);
+    let export = game.export.take().expect("the export");
+    assert_eq!((export.width, export.height), (256, 256));
+    assert!(!export.list.is_empty());
+
+    // Rebound keys: rotate-to-up on I, mass select on J.
+    keymap::set_overrides(&[
+        ("rotateToUp".to_string(), 73.0),
+        ("massSelectStart".to_string(), 74.0),
+    ]);
+    press(&mut game, Key::ch('1'));
+    press(&mut game, Key::ArrowRight);
+    assert_eq!(game.placer.base_rotation(), Rotation::R90);
+    press(&mut game, Key::ArrowUp);
+    assert_eq!(
+        game.placer.base_rotation(),
+        Rotation::R90,
+        "no longer bound"
+    );
+    press(&mut game, Key::ch('I'));
+    assert_eq!(game.placer.base_rotation(), Rotation::R0);
+    press(&mut game, Key::ch('1'));
+    let p = tile_pos(&game, 6, 6);
+    game.key_down(Key::ch('J'));
+    game.mouse_move(p);
+    game.mouse_down(p, MouseButton::Left);
+    assert!(game.mass.is_dragging());
+    game.mouse_up(p, MouseButton::Left);
+    game.key_up(Key::ch('J'));
+    keymap::set_overrides(&[]);
+}

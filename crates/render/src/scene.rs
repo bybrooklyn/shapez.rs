@@ -480,6 +480,24 @@ impl Scene {
     }
 }
 
+impl Scene {
+    /// `HUDScreenshotExporter.doExport`'s drawing: `drawBackground` and
+    /// `drawForeground` only (no belt items, hub text or wires).
+    pub fn draw_export(&self, canvas: &mut Canvas, world: &World, realtime: f64) {
+        let view = WorldView::new(canvas, world);
+        let mut frame = Frame {
+            canvas,
+            world,
+            visible: view.visible,
+            drawn: HashSet::new(),
+            settings: self.settings,
+            hovered_path: None,
+        };
+        frame.draw_background(realtime);
+        frame.draw_foreground();
+    }
+}
+
 struct WorldView {
     visible: Rect,
 }

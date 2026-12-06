@@ -55,6 +55,8 @@ pub enum Purpose {
         entity: EntityId,
         delete_on_cancel: bool,
     },
+    /// `exportScreenshotWarning`: ok exports the base.
+    ExportScreenshot,
     /// `requestSaveMarker` for a new marker: `ok` adds it.
     CreateMarker,
     /// `requestSaveMarker` for waypoint `i`: `ok` renames it, `delete`
@@ -540,6 +542,19 @@ impl Dialogs {
     /// `showInfo(title, text, buttons = ["ok:good"])`.
     pub fn show_info(&mut self, purpose: Purpose, title: &str, text: &str, now: f64) {
         self.show(purpose, Kind::Info, title, text, &["ok:good"], now);
+        audio::play(Sound::DialogOk);
+    }
+
+    /// `showInfo(title, text, buttons)` with buttons of its own.
+    pub fn show_info_with(
+        &mut self,
+        purpose: Purpose,
+        title: &str,
+        text: &str,
+        buttons: &[&'static str],
+        now: f64,
+    ) {
+        self.show(purpose, Kind::Info, title, text, buttons, now);
         audio::play(Sound::DialogOk);
     }
 

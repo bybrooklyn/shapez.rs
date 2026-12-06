@@ -97,20 +97,22 @@ impl MassSelector {
         self.selected.retain(|&id| world.entities.get(id).is_some());
     }
 
-    /// `onMouseDown` (a down pre-handler): starts a selection when the
-    /// mass-select key (Ctrl) is held. Returns whether it took the click.
+    /// `onMouseDown` (a down pre-handler): starts a selection when
+    /// `massSelectStart` (Ctrl) is held, adding to the last one while
+    /// `massSelectSelectMultiple` (Shift) is. Returns whether it took the
+    /// click.
     pub fn mouse_down(
         &mut self,
         camera: &Camera,
         pos: [f32; 2],
         button: MouseButton,
-        ctrl: bool,
-        shift: bool,
+        start: bool,
+        select_multiple: bool,
     ) -> bool {
-        if !ctrl || button != MouseButton::Left {
+        if !start || button != MouseButton::Left {
             return false;
         }
-        if !shift {
+        if !select_multiple {
             // `massSelectSelectMultiple` not held: a new selection.
             self.selected.clear();
         }

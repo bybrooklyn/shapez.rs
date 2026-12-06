@@ -354,6 +354,8 @@ pub struct Hud {
     compass_opacity: std::cell::Cell<f32>,
     /// The `vignette` setting.
     pub vignette: bool,
+    /// `body.uiHidden`, toggled by `toggleHud` (F2).
+    pub ui_hidden: bool,
     /// The `offerHints` setting: the tutorial, the 1.5 s lock on the
     /// level-complete button, the shop and statistics hidden before level 3.
     pub offer_hints: bool,
@@ -813,6 +815,7 @@ impl Hud {
             compass_opacity: std::cell::Cell::new(0.0),
             vignette: true,
             offer_hints: true,
+            ui_hidden: false,
             dark: false,
             compact_building_info: false,
             variant_rects: Default::default(),
@@ -1308,6 +1311,9 @@ impl Hud {
             }
             return Some(Target::Blocker);
         }
+        if self.ui_hidden {
+            return None;
+        }
         if !map_overview
             && let Some((_, v)) = self
                 .variant_rects
@@ -1551,6 +1557,15 @@ impl Hud {
         let current = placing.current;
         let ui = Ui::new(canvas.camera.viewport);
         let hover = |rect: &Rect| mouse.is_some_and(|m| rect.contains(m[0], m[1]));
+        // `body.uiHidden` (F2) hides every part but the dialogs, the
+        // settings menu and the level-complete screen.
+        if self.ui_hidden {
+            self.variant_rects.borrow_mut().clear();
+            if let Some(screen) = &self.unlock {
+                self.draw_unlock(canvas, &ui, screen, &hover, now);
+            }
+            return;
+        }
         // Parts under an overlay stay drawn (upstream never hides them; the
         // overlay dims and blurs them) but the overlay takes the pointer.
         let blocked = self.blocking_overlay_open();

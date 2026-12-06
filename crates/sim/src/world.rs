@@ -435,12 +435,18 @@ impl World {
     /// `delta_ms` milliseconds to the time budget and runs every whole tick
     /// that fits. Returns the number of ticks run.
     pub fn advance(&mut self, delta_ms: f64) -> u64 {
+        self.advance_with(delta_ms, World::update_logic)
+    }
+
+    /// [`World::advance`] with `tick` run for each logic tick in place of
+    /// `update_logic` (which it must call), to time the ticks.
+    pub fn advance_with(&mut self, delta_ms: f64, mut tick: impl FnMut(&mut World)) -> u64 {
         self.time
             .add_delta_to_budget(delta_ms, false, &self.tickrate);
         let mut ticks = 0;
         while self.time.take_tick(&self.tickrate) {
             ticks += 1;
-            self.update_logic();
+            tick(self);
             self.time.advance_clock(&self.tickrate);
         }
         // GameCore.tick: productionAnalytics.update() after the ticks.
