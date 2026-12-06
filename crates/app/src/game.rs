@@ -17,18 +17,20 @@ use shapez_sim::map::Layer;
 use shapez_sim::save::SaveExtras;
 use shapez_sim::{Improvements, Rotation, World};
 
+use crate::api;
 use crate::audio::{self, Sound};
 use crate::blueprint_placer::BlueprintPlacer;
 use crate::color_blind;
 use crate::constant_signal;
 use crate::controls::{CameraControls, ControlPrefs, MoveKeys};
 use crate::debug_info::{DebugInfo, Meter};
-use crate::dialogs::{Answer, Dialogs, Purpose};
+use crate::dialogs::{Answer, Dialogs, Form, Purpose, Validator};
 use crate::hud::{self, Hud, HudAction, NotificationKind, Placing};
 use crate::input::{Key, MouseButton, bindings};
 use crate::layer_preview;
 use crate::mass_select::{MassAction, MassSelector};
 use crate::placer::{MAP_OVERVIEW_MIN_ZOOM, Mods, Placer};
+use crate::puzzle_hud::{AfterCompletion, PuzzleAction, PuzzleHud};
 use crate::screenshot;
 use crate::settings_menu::{MenuButton, SettingsMenu};
 use crate::shape_tooltip;
@@ -77,6 +79,9 @@ pub enum StateRequest {
     Menu,
     /// `goToKeybindings()` (the level 5 dialog's button).
     Keybindings,
+    /// `goBackToMenu()` from a puzzle: the puzzle menu, with the queue of
+    /// next puzzles to continue (`continueQueue`) or not.
+    PuzzleMenu { continue_queue: bool },
 }
 
 /// Where a game is kept.
@@ -140,6 +145,39 @@ pub struct Game {
     pub export: Option<screenshot::Export>,
     /// Where the marker being named goes (`requestSaveMarker`'s center).
     marker_center: [f32; 2],
+    /// The puzzle modes' HUD parts (`None` in the regular game).
+    pub puzzle: Option<PuzzleHud>,
+    /// A puzzle API call in flight (behind a loading dialog) and what
+    /// follows it.
+    api: Option<(ApiOp, api::Pending)>,
+    /// The review's `setTimeout(..., 750)`: when its simulation runs.
+    review_at: Option<f64>,
+    /// The submit form's title and short key, for its retry.
+    submit_retry: (String, String),
+}
+
+/// What a puzzle API call was for.
+#[derive(Debug, Clone)]
+enum ApiOp {
+    /// `doSubmitPuzzle(title, shortKey)`.
+    Submit { title: String, short_key: String },
+    /// `reportPuzzle()`'s `apiReportPuzzle`.
+    Report,
+    /// `trackCompleted(liked, time)`, then what the completion screen
+    /// asked for.
+    Complete(AfterCompletion),
+}
+
+/// `Math.random()`.
+fn math_random() -> f64 {
+    use std::hash::{BuildHasher, Hasher};
+    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+    h.write_u128(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos()),
+    );
+    (h.finish() >> 11) as f64 / (1u64 << 53) as f64
 }
 
 impl Game {
@@ -195,6 +233,10 @@ impl Game {
             meter: Meter::default(),
             export: None,
             marker_center: [0.0, 0.0],
+            puzzle: None,
+            api: None,
+            review_at: None,
+            submit_retry: (String::new(), String::new()),
         };
         game.refresh_camera_limits();
         game
@@ -323,7 +365,9 @@ impl Game {
             theme: if dark { Theme::DARK } else { Theme::LIGHT },
         };
         let fps = settings.desired_fps();
-        if self.world.tickrate.current_tick_rate != fps {
+        if self.world.mode.fixed_tickrate().is_none()
+            && self.world.tickrate.current_tick_rate != fps
+        {
             self.world.tickrate.set_tick_rate(fps);
         }
     }
@@ -336,6 +380,53 @@ impl Game {
         // that fits the window.
         extras.camera.zoom_level = Camera::initial_zoom(viewport) as f64;
         Game::new(world, extras, assets, viewport, dpr, None)
+    }
+
+    /// A new puzzle in the editor (`gameModeId: puzzleEdit`): an empty 8 by
+    /// 6 zone, the camera on its center.
+    pub fn new_puzzle_edit(assets: Assets, viewport: [f32; 2], dpr: f32) -> Game {
+        let world = World::new_puzzle(0, shapez_sim::GameMode::puzzle_edit());
+        Game::new_puzzle(world, None, Vec::new(), assets, viewport, dpr)
+    }
+
+    /// A downloaded puzzle to play (`gameModeId: puzzlePlay`), with the ids
+    /// of the puzzles queued after it. A puzzle that doesn't load hands the
+    /// assets back with upstream's error (`failed-to-place-goal`, ...).
+    pub fn new_puzzle_play(
+        puzzle: shapez_sim::puzzle::PuzzleFull,
+        next_puzzles: Vec<i64>,
+        assets: Assets,
+        viewport: [f32; 2],
+        dpr: f32,
+    ) -> Result<Game, Box<(Assets, String)>> {
+        let excluded = puzzle.game.excluded();
+        let mut world = World::new_puzzle(0, shapez_sim::GameMode::puzzle_play(&excluded));
+        if let Err(e) = puzzle.game.load_into(&mut world) {
+            return Err(Box::new((assets, e)));
+        }
+        Ok(Game::new_puzzle(
+            world,
+            Some(puzzle.meta),
+            next_puzzles,
+            assets,
+            viewport,
+            dpr,
+        ))
+    }
+
+    fn new_puzzle(
+        world: World,
+        meta: Option<shapez_sim::puzzle::PuzzleMeta>,
+        next_puzzles: Vec<i64>,
+        assets: Assets,
+        viewport: [f32; 2],
+        dpr: f32,
+    ) -> Game {
+        let mut extras = SaveExtras::default();
+        extras.camera.zoom_level = Camera::initial_zoom(viewport) as f64;
+        let mut game = Game::new(world, extras, assets, viewport, dpr, None);
+        game.puzzle = Some(PuzzleHud::new(meta, next_puzzles));
+        game
     }
 
     /// Opens the most recent savegame in `dir`, or starts a new game there.
@@ -685,8 +776,8 @@ impl Game {
             }
             return;
         }
-        // The level-complete screen takes all keys.
-        if self.hud.unlock.is_some() {
+        // The level-complete screens take all keys.
+        if self.hud.unlock.is_some() || self.puzzle.as_ref().is_some_and(PuzzleHud::blocking) {
             return;
         }
         if self.hud.shop_open {
@@ -703,6 +794,18 @@ impl Game {
             return;
         }
         let overview = self.map_overview();
+        // The regular mode's parts bind these; the puzzle modes have none.
+        let regular_only = [
+            bindings::menu_open_shop(),
+            bindings::menu_open_stats(),
+            bindings::switch_layers(),
+            bindings::copy_wire_value(),
+            bindings::create_marker(),
+            bindings::export_screenshot(),
+        ];
+        if self.puzzle.is_some() && regular_only.contains(&key) {
+            return;
+        }
         match key {
             k if k == bindings::menu_open_shop() => self.hud.open_shop(),
             k if k == bindings::switch_layers() => self.switch_layers(),
@@ -985,6 +1088,32 @@ impl Game {
             (Purpose::KeybindingsIntroduction, "showKeybindings") => {
                 self.request = Some(StateRequest::Keybindings);
             }
+            (Purpose::ReportPuzzle, "optionSelected") => {
+                let reason = ["profane", "unsolvable", "trolling"][answer.option.unwrap_or(0)];
+                if let Some(id) = self
+                    .puzzle
+                    .as_ref()
+                    .and_then(|p| p.meta.as_ref())
+                    .map(|m| m.id)
+                {
+                    self.dialogs.show_loading("", self.realtime);
+                    self.api = Some((ApiOp::Report, api::report_puzzle(id, reason)));
+                }
+            }
+            (Purpose::SubmitPuzzle, "ok") => {
+                let short_key = self.dialogs.answered_text.take().unwrap_or_default();
+                let title = self.dialogs.answered_before.take().unwrap_or_default();
+                self.submit_puzzle(title.trim().to_string(), short_key.trim().to_string());
+            }
+            (Purpose::PuzzleSubmitOk, "ok") => {
+                self.request = Some(StateRequest::PuzzleMenu {
+                    continue_queue: false,
+                });
+            }
+            (Purpose::PuzzleSubmitError, "retry") => {
+                let (title, short_key) = std::mem::take(&mut self.submit_retry);
+                self.start_puzzle_submit(title, short_key);
+            }
             (Purpose::EditMarker(i), "delete") if i < self.extras.waypoints.len() => {
                 self.extras.waypoints.remove(i);
             }
@@ -998,6 +1127,7 @@ impl Game {
             || self.settings_menu.visible
             || self.statistics.is_blocking()
             || self.hud.blocking_overlay_open()
+            || self.puzzle.as_ref().is_some_and(PuzzleHud::blocking)
     }
 
     /// A click on a settings menu button.
@@ -1023,6 +1153,12 @@ impl Game {
         {
             return;
         }
+        if let Some(p) = &mut self.puzzle
+            && !self.hud.ui_hidden | p.blocking()
+            && p.mouse_down(&canvas, &self.world, pos)
+        {
+            return;
+        }
         if self.hud.mouse_down(
             &canvas,
             pos,
@@ -1036,6 +1172,8 @@ impl Game {
         if self.hud.blocking_overlay_open() {
             return;
         }
+        let regular = self.puzzle.is_none();
+        let editor = self.world.mode.is_editor();
         let taken = self
             .blueprints
             .mouse_down(&mut self.world, &self.camera, pos, button)
@@ -1050,9 +1188,9 @@ impl Game {
                 self.pressed
                     .contains(&bindings::mass_select_select_multiple()),
             )
-            || self.waypoint_mouse_down(pos, button)
-            || self.lever_toggle(pos, button)
-            || self.edit_constant_signal_at(pos, button);
+            || (regular && self.waypoint_mouse_down(pos, button))
+            || (regular && self.lever_toggle(pos, button))
+            || ((regular || editor) && self.edit_constant_signal_at(pos, button));
         self.on_manually_placed();
         if !taken && button == MouseButton::Left {
             self.controls.start_drag(pos);
@@ -1133,6 +1271,10 @@ impl Game {
             self.controls.stop_drag();
             return;
         }
+        let puzzle_action = self
+            .puzzle
+            .as_mut()
+            .and_then(|p| p.mouse_up(&canvas, &self.world, pos, self.realtime));
         let action = self.hud.mouse_up(
             &canvas,
             pos,
@@ -1149,6 +1291,270 @@ impl Game {
         self.mass.mouse_up(&self.world, &self.camera);
         self.on_manually_placed();
         self.apply(action);
+        if let Some(a) = puzzle_action {
+            self.on_puzzle_action(a);
+        }
+    }
+
+    /// A click on one of the puzzle HUD's parts.
+    pub fn on_puzzle_action(&mut self, action: PuzzleAction) {
+        match action {
+            PuzzleAction::BackToMenu => {
+                self.request = Some(StateRequest::PuzzleMenu {
+                    continue_queue: false,
+                });
+            }
+            PuzzleAction::ModifyZone(dw, dh) => {
+                if self.world.modify_zone(dw, dh)
+                    == shapez_sim::puzzle::ZoneChange::BuildingsOutside
+                {
+                    self.dialogs.show_warning(
+                        Purpose::Info,
+                        &t("dialogs.puzzleResizeBadBuildings.title"),
+                        &t("dialogs.puzzleResizeBadBuildings.desc"),
+                        &["ok:good"],
+                        self.realtime,
+                    );
+                }
+                self.refresh_camera_limits();
+            }
+            PuzzleAction::Trim => {
+                self.world.trim_zone();
+                self.refresh_camera_limits();
+            }
+            PuzzleAction::ClearItems => self.world.clear_all_belts_and_items(),
+            PuzzleAction::ResetPuzzle => self.world.reset_puzzle(),
+            PuzzleAction::NextPuzzle => {
+                self.request = Some(StateRequest::PuzzleMenu {
+                    continue_queue: true,
+                });
+            }
+            PuzzleAction::Completed { liked, time, then } => {
+                // `trackCompleted(liked, time)` behind a loading dialog;
+                // its errors are ignored.
+                let Some(id) = self
+                    .puzzle
+                    .as_ref()
+                    .and_then(|p| p.meta.as_ref())
+                    .map(|m| m.id)
+                else {
+                    return;
+                };
+                self.dialogs.show_loading("", self.realtime);
+                self.api = Some((ApiOp::Complete(then), api::complete_puzzle(id, time, liked)));
+            }
+            PuzzleAction::Review | PuzzleAction::Share | PuzzleAction::Report => {
+                self.on_puzzle_dialog_action(action);
+            }
+        }
+    }
+
+    /// The puzzle parts that open dialogs: the editor's review, the
+    /// player's share and report.
+    fn on_puzzle_dialog_action(&mut self, action: PuzzleAction) {
+        let meta = self.puzzle.as_ref().and_then(|p| p.meta.clone());
+        match action {
+            PuzzleAction::Share => {
+                // `share()`: copies the short key and says so.
+                let Some(meta) = meta else { return };
+                self.copy_text(meta.short_key.clone());
+                self.dialogs.show_info(
+                    Purpose::Info,
+                    &t("dialogs.puzzleShare.title"),
+                    &t("dialogs.puzzleShare.desc").replace("<key>", &meta.short_key),
+                    self.realtime,
+                );
+            }
+            PuzzleAction::Report => {
+                // `reportPuzzle()`.
+                let options = ["profane", "unsolvable", "trolling"]
+                    .iter()
+                    .map(|o| t(&format!("dialogs.puzzleReport.options.{o}")))
+                    .collect();
+                self.dialogs.show_option_chooser(
+                    Purpose::ReportPuzzle,
+                    &t("dialogs.puzzleReport.title"),
+                    options,
+                    None,
+                    self.realtime,
+                );
+            }
+            PuzzleAction::Review => self.start_puzzle_review(),
+            _ => {}
+        }
+    }
+
+    /// `HUDPuzzleEditorReview.startReview()`: a problem shows at once;
+    /// otherwise 750 ms behind a loading dialog the review simulates.
+    fn start_puzzle_review(&mut self) {
+        if let Some(error) = self.world.validate_puzzle() {
+            self.dialogs.show_warning(
+                Purpose::Info,
+                &t("puzzleMenu.validation.title"),
+                &t(&format!("puzzleMenu.validation.{error}")),
+                &["ok:good"],
+                self.realtime,
+            );
+            return;
+        }
+        self.dialogs
+            .show_loading(&t("puzzleMenu.validatingPuzzle"), self.realtime);
+        self.review_at = Some(self.realtime + 0.75);
+    }
+
+    /// The review's timeout: the belts and items are cleared, then up to 30
+    /// seconds of ticks run until the puzzle validates (checked every 100
+    /// ticks). Too quick a solve, or none, is refused; else the submit
+    /// form opens.
+    fn run_puzzle_review(&mut self) {
+        self.world.clear_all_belts_and_items();
+        let max_ticks = (self.world.tickrate.current_tick_rate * 30.0).round() as u32;
+        let mut simulated = 0u32;
+        while simulated < max_ticks {
+            self.world.tick();
+            simulated += 1;
+            if simulated.is_multiple_of(100) && self.world.validate_puzzle().is_none() {
+                break;
+            }
+        }
+        self.dialogs.close_loading();
+        if simulated <= 500 {
+            self.dialogs.show_warning(
+                Purpose::Info,
+                &t("puzzleMenu.validation.title"),
+                &t("puzzleMenu.validation.autoComplete"),
+                &["ok:good"],
+                self.realtime,
+            );
+            return;
+        }
+        if let Some(error) = self.world.validate_puzzle()
+            && simulated == max_ticks
+        {
+            self.dialogs.show_warning(
+                Purpose::Info,
+                &t("puzzleMenu.validation.title"),
+                &t(&format!("puzzleMenu.validation.{error}")),
+                &["ok:good"],
+                self.realtime,
+            );
+            return;
+        }
+        self.start_puzzle_submit(String::new(), String::new());
+    }
+
+    /// `startSubmit(title, shortKey)`: the name, an icon picked from the
+    /// goals' shapes (and random freeplay ones up to 8) and its short key.
+    fn start_puzzle_submit(&mut self, title: String, short_key: String) {
+        use shapez_sim::item::Item;
+        let mut items: Vec<Item> = Vec::new();
+        for goal in self
+            .world
+            .entities
+            .iter()
+            .filter_map(|e| e.goal_acceptor.as_ref())
+        {
+            if let Some(item @ Item::Shape(_)) = goal.item
+                && !items.iter().any(|i| i.equals(&item))
+            {
+                items.push(item);
+            }
+        }
+        while items.len() < 8 {
+            let level = (10.0 + math_random() * 10000.0).round() as u64;
+            let shape = self
+                .world
+                .hub_goals
+                .compute_freeplay_shape(level, self.world.map.seed);
+            items.push(Item::Shape(shape));
+        }
+        let mut form = Form::new(
+            items,
+            "",
+            Some(constant_signal::SHAPE_VIEWER_URL),
+            &short_key,
+            Validator::ShortKey,
+            self.realtime,
+        );
+        form.placeholder = "CuCuCuCu".into();
+        form.choose_fills_input = true;
+        form.items_label = t("dialogs.submitPuzzle.descIcon");
+        form.before = Some(crate::dialogs::FormInput {
+            label: t("dialogs.submitPuzzle.descName"),
+            input: crate::dialogs::TextInput::new(&title, self.realtime),
+            validator: Validator::PuzzleName,
+            placeholder: t("dialogs.submitPuzzle.placeholderName"),
+        });
+        self.dialogs.show_form(
+            Purpose::SubmitPuzzle,
+            &t("dialogs.submitPuzzle.title"),
+            "<br>",
+            form,
+            &["ok:good:enter"],
+            true,
+            self.realtime,
+        );
+    }
+
+    /// The submit form's `ok`: `doSubmitPuzzle(title.trim(), shortKey.trim())`.
+    fn submit_puzzle(&mut self, title: String, short_key: String) {
+        let data = shapez_sim::puzzle::PuzzleGame::from_world(&self.world).to_value();
+        self.dialogs
+            .show_loading(&t("puzzleMenu.submittingPuzzle"), self.realtime);
+        let pending = api::submit_puzzle(&title, &short_key, &data);
+        self.api = Some((ApiOp::Submit { title, short_key }, pending));
+    }
+
+    /// A settled puzzle API call.
+    fn on_api_result(&mut self, op: ApiOp, result: Result<shapez_sim::save::Value, String>) {
+        self.dialogs.close_loading();
+        match (op, result) {
+            (ApiOp::Submit { .. }, Ok(_)) => self.dialogs.show_info(
+                Purpose::PuzzleSubmitOk,
+                &t("dialogs.puzzleSubmitOk.title"),
+                &t("dialogs.puzzleSubmitOk.desc"),
+                self.realtime,
+            ),
+            (ApiOp::Submit { title, short_key }, Err(err)) => {
+                self.submit_retry = (title, short_key);
+                self.dialogs.show_warning(
+                    Purpose::PuzzleSubmitError,
+                    &t("dialogs.puzzleSubmitError.title"),
+                    &format!("{} {err}", t("dialogs.puzzleSubmitError.desc")),
+                    &["cancel", "retry:good"],
+                    self.realtime,
+                );
+            }
+            (ApiOp::Report, Ok(_)) => self.dialogs.show_info(
+                Purpose::Info,
+                &t("dialogs.puzzleReportComplete.title"),
+                &t("dialogs.puzzleReportComplete.desc"),
+                self.realtime,
+            ),
+            (ApiOp::Report, Err(err)) => self.dialogs.show_info(
+                Purpose::Info,
+                &t("dialogs.puzzleReportError.title"),
+                &format!("{} {err}", t("dialogs.puzzleReportError.desc")),
+                self.realtime,
+            ),
+            (ApiOp::Complete(then), _) => match then {
+                AfterCompletion::KeepPlaying => {
+                    if let Some(p) = &mut self.puzzle {
+                        p.completion = None;
+                    }
+                }
+                AfterCompletion::Menu => {
+                    self.request = Some(StateRequest::PuzzleMenu {
+                        continue_queue: false,
+                    });
+                }
+                AfterCompletion::NextPuzzle => {
+                    self.request = Some(StateRequest::PuzzleMenu {
+                        continue_queue: true,
+                    });
+                }
+            },
+        }
     }
 
     pub fn mouse_left(&mut self) {
@@ -1189,6 +1595,14 @@ impl Game {
                 meter.end_tick(started);
             });
         }
+        if self.review_at.is_some_and(|at| self.realtime >= at) {
+            self.review_at = None;
+            self.run_puzzle_review();
+        }
+        if let Some(result) = self.api.as_ref().and_then(|(_, p)| p.poll()) {
+            let (op, _) = self.api.take().expect("polled");
+            self.on_api_result(op, result);
+        }
         self.paused_render = match (paused, self.paused_render) {
             (true, None) => Some(self.realtime),
             (true, at) => at,
@@ -1225,6 +1639,13 @@ impl Game {
         self.blueprints.on_building_selected(self.placer.current());
         self.mass.prune(&self.world);
         self.hud.update(&self.world, self.realtime);
+        // `signals.puzzleComplete`: the player's completion screen.
+        if self.world.take_puzzle_complete()
+            && !self.world.mode.is_editor()
+            && let Some(p) = &mut self.puzzle
+        {
+            p.show_completion(self.world.time.now(), self.realtime);
+        }
         self.statistics.update(&self.world, &self.extras);
         let mouse = self.mouse.unwrap_or([0.0, 0.0]);
         let tile = |(x, y): (f32, f32)| ((x / 32.0).floor() as i32, (y / 32.0).floor() as i32);
@@ -1290,15 +1711,18 @@ impl Game {
         if let Some((tile, _)) = color_below {
             color_blind::draw_tile(&mut canvas, tile, self.hud.dark);
         }
+        let regular = self.puzzle.is_none();
         // `minerHighlight`, between the color helper and the tooltip.
-        miner_highlight::draw(
-            &mut canvas,
-            &self.world,
-            &self.camera,
-            self.mouse,
-            overview,
-            hud::effective_ui_scale(self.camera.viewport),
-        );
+        if regular {
+            miner_highlight::draw(
+                &mut canvas,
+                &self.world,
+                &self.camera,
+                self.mouse,
+                overview,
+                hud::effective_ui_scale(self.camera.viewport),
+            );
+        }
         // `shapeTooltip`: not while placing or selecting.
         let tooltip = (self.prefs.shape_tooltip_always_on
             || self.pressed.contains(&bindings::show_shape_tooltip()))
@@ -1315,27 +1739,29 @@ impl Game {
             shape_tooltip::draw(&mut canvas, &self.world, &self.camera, id);
         }
         // `interactiveTutorial` (only with hints on) draws last on the map.
-        tutorial_overlay::draw(
-            &mut canvas,
-            &self.world,
-            shapez_sim::tutorial::current_hint(&self.world).filter(|_| self.hud.offer_hints),
-            self.placer.current(),
-            self.world.time.now(),
-            self.realtime,
-            self.hud.dark,
-        );
-        // `hud.drawOverlays`: screen space, under the HUD's DOM parts, in
-        // the parts' order (waypoints before wire info).
-        self.markers
-            .draw(&mut canvas, &self.extras.waypoints, self.mouse, overview);
-        wire_info::draw(
-            &mut canvas,
-            &self.world,
-            &self.camera,
-            &self.scene.settings.theme,
-            self.mouse,
-            overview,
-        );
+        if regular {
+            tutorial_overlay::draw(
+                &mut canvas,
+                &self.world,
+                shapez_sim::tutorial::current_hint(&self.world).filter(|_| self.hud.offer_hints),
+                self.placer.current(),
+                self.world.time.now(),
+                self.realtime,
+                self.hud.dark,
+            );
+            // `hud.drawOverlays`: screen space, under the HUD's DOM parts, in
+            // the parts' order (waypoints before wire info).
+            self.markers
+                .draw(&mut canvas, &self.extras.waypoints, self.mouse, overview);
+            wire_info::draw(
+                &mut canvas,
+                &self.world,
+                &self.camera,
+                &self.scene.settings.theme,
+                self.mouse,
+                overview,
+            );
+        }
         self.hud.draw(
             &mut canvas,
             &self.world,
@@ -1357,9 +1783,20 @@ impl Game {
             overview,
             self.realtime,
         );
+        if let Some(p) = &mut self.puzzle {
+            p.dark = self.hud.dark;
+            p.draw(
+                &mut canvas,
+                &self.world,
+                self.mouse
+                    .filter(|_| !self.dialogs.is_open() && !self.settings_menu.visible),
+                self.hud.ui_hidden,
+                self.realtime,
+            );
+        }
         let ui = hud::Ui::new(canvas.camera.viewport);
         if !self.hud.ui_hidden {
-            if overview && self.hud.offer_hints {
+            if regular && overview && self.hud.offer_hints {
                 waypoints::draw_hint(&mut canvas, &ui, &bindings::create_marker().label());
             }
             if let Some((_, color)) = color_below {

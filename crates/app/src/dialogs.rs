@@ -72,6 +72,14 @@ pub enum Purpose {
     /// `keybindingsIntroduction` after level 5: `showKeybindings` goes to
     /// the keybindings page.
     KeybindingsIntroduction,
+    /// `reportPuzzle()`'s option chooser: the option is the reason.
+    ReportPuzzle,
+    /// `startSubmit`'s form: `ok` submits.
+    SubmitPuzzle,
+    /// `puzzleSubmitOk`: `ok` goes to the puzzle menu.
+    PuzzleSubmitOk,
+    /// `puzzleSubmitError`: `retry` opens the form again.
+    PuzzleSubmitError,
 }
 
 /// `info` or `warning` (`showInfo`, `showWarning`). The type only adds a
@@ -154,12 +162,20 @@ pub enum Validator {
     MarkerName,
     /// A savegame's name: `/^[a-zA-Z0-9_\- ]{1,20}$/`, not only spaces.
     SavegameName,
+    /// A puzzle's title: `/^[a-zA-Z0-9_\- ]{4,20}$/` on the trimmed text.
+    PuzzleName,
+    /// `ShapeDefinition.isValidShortKey(value.trim())`.
+    ShortKey,
 }
 
 impl Validator {
     fn parse(self, value: &str) -> Option<Item> {
         match self {
-            Validator::None | Validator::MarkerName | Validator::SavegameName => None,
+            Validator::None
+            | Validator::MarkerName
+            | Validator::SavegameName
+            | Validator::PuzzleName
+            | Validator::ShortKey => None,
             Validator::SignalCode { wired } => {
                 crate::constant_signal::parse_signal_code(value, wired)
             }
@@ -183,6 +199,13 @@ impl Validator {
                         .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | ' '))
                     && !value.trim().is_empty()
             }
+            Validator::PuzzleName => {
+                let v = value.trim();
+                (4..=20).contains(&v.chars().count())
+                    && v.chars()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | ' '))
+            }
+            Validator::ShortKey => shapez_sim::shape::Shape::is_valid_short_key(value.trim()),
         }
     }
 }
@@ -246,6 +269,13 @@ impl TextInput {
         self.anchor = 0;
         self.caret = self.len();
         self.moved_at = now;
+    }
+
+    /// `element.value = value`: the caret goes to the end.
+    pub fn set_value(&mut self, value: &str) {
+        self.value = value.chars().take(INPUT_MAX_LENGTH).collect();
+        self.caret = self.len();
+        self.anchor = self.caret;
     }
 
     fn set_caret(&mut self, index: usize, extend: bool, now: f64) {
@@ -393,17 +423,37 @@ impl TextInput {
     }
 }
 
-/// `DialogWithForm`'s elements, as the one form upstream has (the
-/// constant signal's): an item chooser, then a labeled text box.
+/// A `FormElementInput` before the item chooser (the puzzle submit
+/// dialog's name box).
+#[derive(Debug, Clone, PartialEq)]
+pub struct FormInput {
+    pub label: String,
+    pub input: TextInput,
+    pub validator: Validator,
+    pub placeholder: String,
+}
+
+/// `DialogWithForm`'s elements: maybe a labeled text box, an item chooser
+/// (maybe labeled), then a text box (maybe labeled). The constant
+/// signal's form is a chooser and a labeled text box; the puzzle submit
+/// form has all of them.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Form {
+    /// A text box before the chooser.
+    pub before: Option<FormInput>,
+    /// The chooser's `<label>` (rich text whose `<link>` opens `link`).
+    pub items_label: String,
     /// `FormElementItemChooser.items`.
     pub items: Vec<Item>,
+    /// A chosen item writes its short key into the last text box and the
+    /// dialog stays (the submit form), instead of `valueChosen` closing it.
+    pub choose_fills_input: bool,
     /// The text box's `<label>`: rich text whose `<link>` opens `link`.
     pub label: String,
     pub link: Option<&'static str>,
     pub input: TextInput,
     pub validator: Validator,
+    pub placeholder: String,
 }
 
 impl Form {
@@ -420,17 +470,36 @@ impl Form {
         let mut input = TextInput::new(default, now);
         input.focus_and_select(now);
         Form {
+            before: None,
+            items_label: String::new(),
             items,
+            choose_fills_input: false,
             label: label.to_string(),
             link,
             input,
             validator,
+            placeholder: String::new(),
         }
     }
 
     /// `hasAnyInvalid()` negated.
     pub fn is_valid(&self) -> bool {
         self.validator.accepts(&self.input.value)
+            && self
+                .before
+                .as_ref()
+                .is_none_or(|b| b.validator.accepts(&b.input.value))
+    }
+
+    /// The text box with the focus, if one has it.
+    fn focused_input_mut(&mut self) -> Option<&mut TextInput> {
+        if let Some(b) = &mut self.before
+            && b.input.focused
+        {
+            return Some(&mut b.input);
+        }
+        let input = &mut self.input;
+        input.focused.then_some(input)
     }
 }
 
@@ -471,6 +540,11 @@ struct Layout {
     label_top: f32,
     label_lines: Vec<Vec<crate::hud::RichFragment>>,
     input: Option<Rect>,
+    /// The text box before the chooser: its label's top and lines, and
+    /// its box.
+    before: Option<(f32, Vec<Vec<RichFragment>>, Rect)>,
+    items_label_top: f32,
+    items_label_lines: Vec<Vec<RichFragment>>,
     links: Vec<Rect>,
 }
 
@@ -505,6 +579,8 @@ pub struct Dialogs {
     selecting: bool,
     /// The text box's value when its form was confirmed (`getValue()`).
     pub answered_text: Option<String>,
+    /// The first text box's, for a form with two.
+    pub answered_before: Option<String>,
 }
 
 impl Dialogs {
@@ -649,8 +725,7 @@ impl Dialogs {
 
     /// The top dialog's form text box, while it has the focus.
     pub fn focused_input(&mut self) -> Option<&mut TextInput> {
-        let input = &mut self.stack.last_mut()?.form.as_mut()?.input;
-        input.focused.then_some(input)
+        self.stack.last_mut()?.form.as_mut()?.focused_input_mut()
     }
 
     /// Text typed into the focused text box; whether there was one.
@@ -733,6 +808,7 @@ impl Dialogs {
             }
             item = form.validator.parse(&form.input.value);
             self.answered_text = Some(form.input.value.clone());
+            self.answered_before = form.before.as_ref().map(|b| b.input.value.clone());
         }
         let dialog = self.stack.pop()?;
         self.pressed = None;
@@ -792,6 +868,15 @@ impl Dialogs {
         if index >= first_item + items {
             // A link in the form's label: the page opens, the dialog stays.
             self.open_url = dialog.form.as_ref().and_then(|f| f.link);
+            return None;
+        }
+        if index >= first_item && dialog.form.as_ref().is_some_and(|f| f.choose_fills_input) {
+            // The submit form: `shapeKeyInput.setValue(definition.getHash())`
+            // and the dialog stays.
+            let form = self.stack.last_mut()?.form.as_mut()?;
+            if let Item::Shape(shape) = form.items[index - first_item] {
+                form.input.set_value(&shape.to_short_key());
+            }
             return None;
         }
         let dialog = self.stack.pop()?;
@@ -859,22 +944,55 @@ impl Dialogs {
         // last margin counts.
         let text_h = line_tops(ui, &lines).1;
         // A form without items has no chooser, one with a `null` label no
-        // `<label>` (the marker's).
+        // `<label>` (the marker's). Each element's 1rem margins collapse
+        // with the one before unless a label stands between.
+        struct FormTops {
+            before: Option<(f32, Vec<Vec<RichFragment>>, f32)>,
+            items_label: (f32, Vec<Vec<RichFragment>>),
+            chooser_top: f32,
+            label: (f32, Vec<Vec<RichFragment>>),
+            input_top: f32,
+            bottom: f32,
+        }
         let form = dialog.form.as_ref().map(|form| {
+            let (mut y, mut pending) = (text_h, 0.0f32);
+            let mut place = |label_h: f32, el_h: f32| {
+                let label_top = y + pending;
+                if label_h > 0.0 {
+                    y = label_top + label_h;
+                    pending = 0.0;
+                }
+                let el_top = y + pending.max(r(1.0));
+                y = el_top + el_h;
+                pending = r(1.0);
+                (label_top, el_top)
+            };
+            let before = form.before.as_ref().map(|b| {
+                let lines = rich_text(canvas, ui, &b.label, content_w);
+                let (label_top, input_top) = place(line_tops(ui, &lines).1, r(4.3));
+                (label_top, lines, input_top)
+            });
             let rows = form.items.len().div_ceil(10);
-            let chooser_top = text_h + r(1.0);
-            let chooser_h = rows as f32 * r(2.5) + rows.saturating_sub(1) as f32 * r(0.5);
-            let label_top = if rows == 0 {
-                text_h
+            let items_lines = rich_text(canvas, ui, &form.items_label, content_w);
+            let (items_label_top, chooser_top) = if rows == 0 {
+                (0.0, 0.0)
             } else {
-                chooser_top + chooser_h + r(1.0)
+                let chooser_h = rows as f32 * r(2.5) + rows.saturating_sub(1) as f32 * r(0.5);
+                place(line_tops(ui, &items_lines).1, chooser_h)
             };
             let label_lines = rich_text(canvas, ui, &form.label, content_w);
-            let input_top = label_top + line_tops(ui, &label_lines).1 + r(1.0);
-            (chooser_top, label_top, label_lines, input_top)
+            let (label_top, input_top) = place(line_tops(ui, &label_lines).1, r(4.3));
+            FormTops {
+                before,
+                items_label: (items_label_top, items_lines),
+                chooser_top,
+                label: (label_top, label_lines),
+                input_top,
+                bottom: y + pending,
+            }
         });
-        let content_h = if let Some((_, _, _, input_top)) = &form {
-            input_top + r(4.3) + r(1.0)
+        let content_h = if let Some(tops) = &form {
+            tops.bottom
         } else if dialog.options.is_empty() {
             text_h
         } else {
@@ -933,46 +1051,55 @@ impl Dialogs {
         let mut label_top = content_top;
         let mut label_lines = Vec::new();
         let mut input = None;
+        let mut before = None;
+        let mut items_label_top = content_top;
+        let mut items_label_lines = Vec::new();
         let mut links = Vec::new();
-        // Links in the text (`fillInLinkIntoTranslation`), then the label's.
-        let tops = line_tops(ui, &lines).0;
-        for (line, top) in lines.iter().zip(&tops) {
-            for frag in line.iter().filter(|f| f.link) {
-                links.push(Rect::new(
-                    x0 + frag.x,
-                    content_top + top,
-                    canvas.measure(S, &frag.text, r(1.3), false),
-                    r(1.7),
-                ));
-            }
-        }
-        if let (Some(f), Some((chooser_top, label_rel, label_lines_, input_rel))) =
-            (&dialog.form, form)
-        {
-            let lines = label_lines_;
-            let gap = r(0.3);
-            let cell_w = (content_w - 9.0 * gap) / 10.0;
-            items = (0..f.items.len())
-                .map(|i| {
-                    let cx = x0 + (i % 10) as f32 * (cell_w + gap) + cell_w / 2.0;
-                    let y = content_top + chooser_top + (i / 10) as f32 * (r(2.5) + r(0.5));
-                    Rect::new(cx - r(2.5) / 2.0, y, r(2.5), r(2.5))
-                })
-                .collect();
-            label_top = content_top + label_rel;
-            let tops = line_tops(ui, &lines).0;
+        let mut add_links = |lines: &[Vec<RichFragment>], top0: f32| {
+            let tops = line_tops(ui, lines).0;
             for (line, top) in lines.iter().zip(&tops) {
                 for frag in line.iter().filter(|f| f.link) {
                     links.push(Rect::new(
                         x0 + frag.x,
-                        label_top + top,
+                        top0 + top,
                         canvas.measure(S, &frag.text, r(1.3), false),
                         r(1.7),
                     ));
                 }
             }
-            label_lines = lines;
-            input = Some(Rect::new(x0, content_top + input_rel, content_w, r(4.3)));
+        };
+        // Links in the text (`fillInLinkIntoTranslation`), then the labels'.
+        add_links(&lines, content_top);
+        if let (Some(f), Some(tops)) = (&dialog.form, form) {
+            if let Some((top, lines, input_top)) = tops.before {
+                add_links(&lines, content_top + top);
+                before = Some((
+                    content_top + top,
+                    lines,
+                    Rect::new(x0, content_top + input_top, content_w, r(4.3)),
+                ));
+            }
+            let gap = r(0.3);
+            let cell_w = (content_w - 9.0 * gap) / 10.0;
+            items = (0..f.items.len())
+                .map(|i| {
+                    let cx = x0 + (i % 10) as f32 * (cell_w + gap) + cell_w / 2.0;
+                    let y = content_top + tops.chooser_top + (i / 10) as f32 * (r(2.5) + r(0.5));
+                    Rect::new(cx - r(2.5) / 2.0, y, r(2.5), r(2.5))
+                })
+                .collect();
+            items_label_top = content_top + tops.items_label.0;
+            add_links(&tops.items_label.1, items_label_top);
+            items_label_lines = tops.items_label.1;
+            label_top = content_top + tops.label.0;
+            add_links(&tops.label.1, label_top);
+            label_lines = tops.label.1;
+            input = Some(Rect::new(
+                x0,
+                content_top + tops.input_top,
+                content_w,
+                r(4.3),
+            ));
         }
         Layout {
             inner,
@@ -986,6 +1113,9 @@ impl Dialogs {
             label_top,
             label_lines,
             input,
+            before,
+            items_label_top,
+            items_label_lines,
             links,
         }
     }
@@ -1025,14 +1155,25 @@ impl Dialogs {
         // The focus follows the press: the text box takes it, with the
         // caret at the press; anything else in the dialog takes it away.
         if let Some(form) = self.stack.last_mut().and_then(|d| d.form.as_mut()) {
-            match layout.input {
-                Some(rect) if rect.contains(pos[0], pos[1]) => {
-                    let index = Self::input_index(canvas, &ui, &form.input, rect, pos[0]);
-                    form.input.focused = true;
-                    form.input.set_caret(index, false, now);
-                    self.selecting = true;
+            let before_rect = layout.before.as_ref().map(|b| b.2);
+            form.input.focused = false;
+            if let Some(b) = &mut form.before {
+                b.input.focused = false;
+            }
+            let hit = match (layout.input, before_rect, &mut form.before) {
+                (Some(rect), _, _) if rect.contains(pos[0], pos[1]) => {
+                    Some((&mut form.input, rect))
                 }
-                _ => form.input.focused = false,
+                (_, Some(rect), Some(b)) if rect.contains(pos[0], pos[1]) => {
+                    Some((&mut b.input, rect))
+                }
+                _ => None,
+            };
+            if let Some((input, rect)) = hit {
+                let index = Self::input_index(canvas, &ui, input, rect, pos[0]);
+                input.focused = true;
+                input.set_caret(index, false, now);
+                self.selecting = true;
             }
         }
         true
@@ -1055,12 +1196,18 @@ impl Dialogs {
             return;
         };
         let ui = Ui::new(canvas.camera.viewport);
-        let Some(rect) = Self::layout(canvas, &ui, dialog).input else {
+        let layout = Self::layout(canvas, &ui, dialog);
+        let Some(form) = self.stack.last_mut().and_then(|d| d.form.as_mut()) else {
             return;
         };
-        if let Some(form) = self.stack.last_mut().and_then(|d| d.form.as_mut()) {
-            let index = Self::input_index(canvas, &ui, &form.input, rect, pos[0]);
-            form.input.set_caret(index, true, now);
+        let rect = if form.before.as_ref().is_some_and(|b| b.input.focused) {
+            layout.before.map(|b| b.2)
+        } else {
+            layout.input
+        };
+        if let (Some(rect), Some(input)) = (rect, form.focused_input_mut()) {
+            let index = Self::input_index(canvas, &ui, input, rect, pos[0]);
+            input.set_caret(index, true, now);
         }
     }
 
@@ -1316,7 +1463,30 @@ impl Dialogs {
         opacity: f32,
         text: Rgba,
     ) {
-        let r = |v: f32| ui.r(v);
+        let x0 = layout.inner.x + ui.r(1.2);
+        if let (Some(b), Some((label_top, lines, b_rect))) = (&form.before, &layout.before) {
+            draw_rich_lines(canvas, ui, lines, x0, *label_top, text, opacity);
+            let valid = b.validator.accepts(&b.input.value);
+            draw_input(
+                canvas,
+                ui,
+                &b.input,
+                valid,
+                &b.placeholder,
+                *b_rect,
+                now,
+                opacity,
+            );
+        }
+        draw_rich_lines(
+            canvas,
+            ui,
+            &layout.items_label_lines,
+            x0,
+            layout.items_label_top,
+            text,
+            opacity,
+        );
         // `drawFullSizeOnCanvas` into a 128px canvas shown at 2.5rem:
         // everything fills its box (colors too); 0.9 opacity on hover.
         for (item, b) in form.items.iter().zip(&layout.items) {
@@ -1332,7 +1502,6 @@ impl Dialogs {
             }
         }
         // The `<label>`.
-        let x0 = layout.inner.x + r(1.2);
         draw_rich_lines(
             canvas,
             ui,
@@ -1342,63 +1511,17 @@ impl Dialogs {
             text,
             opacity,
         );
-        // The text box: red while its value is invalid (`errored`).
-        let bg = if form.is_valid() {
-            INPUT_BG
-        } else {
-            INPUT_ERRORED
-        };
-        canvas.rounded_rect(S, rect, r(0.6), bg.with_alpha(opacity));
-        let input = &form.input;
-        let size = r(1.6);
-        let left = rect.x + r(1.2);
-        let top = rect.y + r(1.1);
-        let width = rect.w - 2.0 * r(1.2);
-        let scroll = input.scroll(canvas, size, width);
-        // Each caret position's x, scrolled.
-        let mut xs = vec![-scroll];
-        let mut prefix = String::new();
-        for c in input.value.chars() {
-            prefix.push(c);
-            xs.push(canvas.measure(S, &prefix, size, false) - scroll);
-        }
-        let (asc, desc) = canvas.assets.font.line_metrics(size);
-        let glyph_top = top + (r(2.1) - (asc + desc)) / 2.0;
-        let (a, b) = input.selection();
-        if input.focused && a != b {
-            let xa = xs[a].clamp(0.0, width);
-            let xb = xs[b].clamp(0.0, width);
-            canvas.fill(
-                S,
-                Rect::new(left + xa, glyph_top, xb - xa, asc + desc),
-                SELECTION.with_alpha(opacity),
-            );
-        }
-        // The characters inside the box (the box clips the rest).
-        let first = xs.iter().position(|x| *x >= -0.01).unwrap_or(0);
-        let last = xs.iter().rposition(|x| *x <= width + 0.01).unwrap_or(0);
-        if last > first {
-            let visible: String = input.value.chars().skip(first).take(last - first).collect();
-            text_line(
-                canvas,
-                &visible,
-                left + xs[first],
-                top,
-                r(2.1),
-                size,
-                false,
-                INPUT_TEXT.with_alpha(opacity),
-                Align::Left,
-            );
-        }
-        let blink = ((now - input.moved_at) / CARET_BLINK_SECONDS) as i64;
-        if input.focused && a == b && blink % 2 == 0 {
-            canvas.fill(
-                S,
-                Rect::new(left + xs[input.caret], glyph_top, 1.0, asc + desc),
-                INPUT_TEXT.with_alpha(opacity),
-            );
-        }
+        let valid = form.validator.accepts(&form.input.value);
+        draw_input(
+            canvas,
+            ui,
+            &form.input,
+            valid,
+            &form.placeholder,
+            rect,
+            now,
+            opacity,
+        );
     }
 
     /// The rectangle of the top dialog's `index`th button (for tests and
@@ -1443,6 +1566,13 @@ impl Dialogs {
         Self::layout(canvas, &ui, dialog).input
     }
 
+    /// The top dialog's form text box before its chooser.
+    pub fn before_input_rect(&self, canvas: &Canvas) -> Option<Rect> {
+        let dialog = self.stack.last()?;
+        let ui = Ui::new(canvas.camera.viewport);
+        Self::layout(canvas, &ui, dialog).before.map(|b| b.2)
+    }
+
     /// The top dialog's form label link.
     pub fn link_rect(&self, canvas: &Canvas) -> Option<Rect> {
         let dialog = self.stack.last()?;
@@ -1455,6 +1585,90 @@ impl Dialogs {
         let dialog = self.stack.last()?;
         let ui = Ui::new(canvas.camera.viewport);
         Some(Self::layout(canvas, &ui, dialog).inner)
+    }
+}
+
+/// A form's text box: red while its value is invalid (`errored`), its
+/// placeholder while empty, the selection and the blinking caret while
+/// focused.
+#[allow(clippy::too_many_arguments)]
+fn draw_input(
+    canvas: &mut Canvas,
+    ui: &Ui,
+    input: &TextInput,
+    valid: bool,
+    placeholder: &str,
+    rect: Rect,
+    now: f64,
+    opacity: f32,
+) {
+    let r = |v: f32| ui.r(v);
+    // The text box: red while its value is invalid (`errored`).
+    let bg = if valid { INPUT_BG } else { INPUT_ERRORED };
+    canvas.rounded_rect(S, rect, r(0.6), bg.with_alpha(opacity));
+    let size = r(1.6);
+    let left = rect.x + r(1.2);
+    let top = rect.y + r(1.1);
+    let width = rect.w - 2.0 * r(1.2);
+    let scroll = input.scroll(canvas, size, width);
+    // Each caret position's x, scrolled.
+    let mut xs = vec![-scroll];
+    let mut prefix = String::new();
+    for c in input.value.chars() {
+        prefix.push(c);
+        xs.push(canvas.measure(S, &prefix, size, false) - scroll);
+    }
+    let (asc, desc) = canvas.assets.font.line_metrics(size);
+    let glyph_top = top + (r(2.1) - (asc + desc)) / 2.0;
+    let (a, b) = input.selection();
+    if input.focused && a != b {
+        let xa = xs[a].clamp(0.0, width);
+        let xb = xs[b].clamp(0.0, width);
+        canvas.fill(
+            S,
+            Rect::new(left + xa, glyph_top, xb - xa, asc + desc),
+            SELECTION.with_alpha(opacity),
+        );
+    }
+    // The characters inside the box (the box clips the rest).
+    if input.value.is_empty() && !placeholder.is_empty() {
+        // `::placeholder`: #fff at 0.4 (common.scss), 0.8 when errored.
+        let a = if valid { 0.4 } else { 0.8 };
+        text_line(
+            canvas,
+            placeholder,
+            left,
+            top,
+            r(2.1),
+            size,
+            false,
+            Rgba::WHITE.with_alpha(a * opacity),
+            Align::Left,
+        );
+    }
+    let first = xs.iter().position(|x| *x >= -0.01).unwrap_or(0);
+    let last = xs.iter().rposition(|x| *x <= width + 0.01).unwrap_or(0);
+    if last > first {
+        let visible: String = input.value.chars().skip(first).take(last - first).collect();
+        text_line(
+            canvas,
+            &visible,
+            left + xs[first],
+            top,
+            r(2.1),
+            size,
+            false,
+            INPUT_TEXT.with_alpha(opacity),
+            Align::Left,
+        );
+    }
+    let blink = ((now - input.moved_at) / CARET_BLINK_SECONDS) as i64;
+    if input.focused && a == b && blink % 2 == 0 {
+        canvas.fill(
+            S,
+            Rect::new(left + xs[input.caret], glyph_top, 1.0, asc + desc),
+            INPUT_TEXT.with_alpha(opacity),
+        );
     }
 }
 
@@ -1713,5 +1927,65 @@ mod tests {
         // An info dialog's OK has no key.
         assert_eq!(d.key_down(Key::Escape), None);
         assert_eq!(d.key_down(Key::Enter), None);
+    }
+
+    #[test]
+    fn the_puzzle_submit_form_takes_a_name_an_icon_and_its_key() {
+        use shapez_sim::shape::Shape;
+        let mut assets = shapez_render::assets::Assets::load_default().expect("assets");
+        let mut list = shapez_render::draw::DrawList::default();
+        let camera = shapez_render::camera::Camera::new([1280.0, 720.0]);
+        let canvas = Canvas::new(&mut list, &mut assets, camera, 1.0);
+        let shape = Shape::parse("CuCuCuCu").unwrap();
+        let mut form = Form::new(
+            vec![Item::Shape(shape); 8],
+            "",
+            Some("https://viewer.shapez.io"),
+            "",
+            Validator::ShortKey,
+            0.0,
+        );
+        form.choose_fills_input = true;
+        form.items_label = "pick an <link>icon</link>".into();
+        form.before = Some(FormInput {
+            label: "name".into(),
+            input: TextInput::new("", 0.0),
+            validator: Validator::PuzzleName,
+            placeholder: "name".into(),
+        });
+        let mut d = Dialogs::default();
+        d.show_form(
+            Purpose::SubmitPuzzle,
+            "t",
+            "<br>",
+            form,
+            &["ok:good:enter"],
+            true,
+            0.0,
+        );
+        let name = d.before_input_rect(&canvas).unwrap();
+        let item = d.item_rect(&canvas, 0).unwrap();
+        let key = d.input_rect(&canvas).unwrap();
+        assert!(name.y + name.h < item.y && item.y + item.h < key.y);
+        assert!(
+            d.link_rect(&canvas)
+                .is_some_and(|l| l.y > name.y && l.y < item.y)
+        );
+        // An icon fills the key and the form stays.
+        let c = [item.x + 1.0, item.y + 1.0];
+        assert!(d.mouse_down(&canvas, c, 1.0));
+        assert_eq!(d.mouse_up(&canvas, c, 1.0), None);
+        assert!(d.is_open());
+        assert_eq!(d.stack[0].form.as_ref().unwrap().input.value, "CuCuCuCu");
+        // The name is still too short.
+        assert_eq!(d.key_down(Key::Enter), None);
+        assert!(d.is_open() && d.error);
+        let c = [name.x + 5.0, name.y + 5.0];
+        d.mouse_down(&canvas, c, 2.0);
+        d.mouse_up(&canvas, c, 2.0);
+        assert!(d.text_input(" my puzzle ", 2.0));
+        assert_eq!(d.key_down(Key::Enter).map(|a| a.button), Some("ok"));
+        assert_eq!(d.answered_before.as_deref(), Some(" my puzzle "));
+        assert_eq!(d.answered_text.as_deref(), Some("CuCuCuCu"));
     }
 }

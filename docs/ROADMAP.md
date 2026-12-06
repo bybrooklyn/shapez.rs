@@ -275,8 +275,9 @@ continue. What upstream has that this build lacks is listed in `PARITY.md`.
 
 ### Known open questions / to investigate
 
-- Puzzle mode: the simulation is ported (`sim/puzzle.rs`); its menus and
-  HUD are next. Not needed: the demo-end check (always false in this build, as upstream's
+- Puzzle mode: the simulation (`sim/puzzle.rs`), the editor and play HUD
+  (`app/puzzle_hud.rs`) and the API client (`app/api.rs`) are ported; the
+  login and puzzle menu states are next. Not needed: the demo-end check (always false in this build, as upstream's
   standalone CE). Done since this list was written: the acceptors'
   consumption animations, ejector `lastItem`, the pause menu, the chunk
   aggregates of the map overview. Render bookkeeping with no visible

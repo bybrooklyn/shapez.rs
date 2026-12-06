@@ -29,3 +29,5 @@ rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
 rodio = { version = "0.21", default-features = false, features = ["playback", "wav", "mp3"] }
 # `navigator.languages`: the system's preferred languages.
 sys-locale = "0.3"
+# `fetch` for the puzzle API (`ClientAPI`), on background threads.
+ureq = { version = "3", default-features = false, features = ["rustls"] }

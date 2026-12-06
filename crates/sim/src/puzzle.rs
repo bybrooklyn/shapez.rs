@@ -408,6 +408,176 @@ impl World {
         std::mem::take(&mut self.puzzle_complete_signal)
     }
 
+    /// `HUDPuzzleEditorReview.validatePuzzle()`: the first problem, as a
+    /// `puzzleMenu.validation` translation key, or `None` when the puzzle
+    /// can be submitted.
+    pub fn validate_puzzle(&self) -> Option<&'static str> {
+        if !self.entities.iter().any(|e| e.constant_signal.is_some()) {
+            return Some("noProducers");
+        }
+        let mut acceptors = self
+            .entities
+            .iter()
+            .filter_map(|e| e.goal_acceptor.as_ref())
+            .peekable();
+        if acceptors.peek().is_none() {
+            return Some("noGoalAcceptors");
+        }
+        for goal in acceptors {
+            if goal.item.is_none() {
+                return Some("goalAcceptorNoItem");
+            }
+            if goal.current_delivered_items < GOAL_ACCEPTOR_ITEMS_REQUIRED {
+                return Some("goalAcceptorRateNotMet");
+            }
+        }
+        if self
+            .entities
+            .iter()
+            .any(|e| self.zone_blocks_placement(&e.static_map.tile_space_bounds()))
+        {
+            return Some("buildingOutOfBounds");
+        }
+        None
+    }
+
+    /// `GameLogic.clearAllBeltsAndItems()`: `clear()` on every component of
+    /// every building (storage keeps its contents).
+    pub fn clear_all_belts_and_items(&mut self) {
+        let ids: Vec<EntityId> = self.entities.iter().map(|e| e.uid).collect();
+        for id in ids {
+            self.clear_building_contents(id);
+        }
+    }
+
+    /// `HUDPuzzleEditorSettings.anyBuildingOutsideZone(width, height)`.
+    pub fn any_building_outside_zone(&self, width: i32, height: i32) -> bool {
+        if width.min(height) < PUZZLE_MIN_BOUNDS_SIZE {
+            return true;
+        }
+        let zone = centered(width, height);
+        self.entities
+            .iter()
+            .any(|e| !intersects_fully(&zone, &e.static_map.tile_space_bounds()))
+    }
+
+    /// `modifyZone(deltaW, deltaH)`: grows or shrinks the editor's zone.
+    pub fn modify_zone(&mut self, delta_w: i32, delta_h: i32) -> ZoneChange {
+        let w = self.mode.zone_width + delta_w;
+        let h = self.mode.zone_height + delta_h;
+        if w.min(h) < PUZZLE_MIN_BOUNDS_SIZE || w.max(h) > PUZZLE_MAX_BOUNDS_SIZE {
+            return ZoneChange::Ignored;
+        }
+        if self.any_building_outside_zone(w, h) {
+            return ZoneChange::BuildingsOutside;
+        }
+        self.mode.zone_width = w;
+        self.mode.zone_height = h;
+        ZoneChange::Changed
+    }
+
+    /// `trim()`: centers the buildings in the zone (re-placing them all
+    /// when their bounds aren't centered), then shrinks the zone around
+    /// them, width first.
+    pub fn trim_zone(&mut self) {
+        let buildings: Vec<EntityId> = self.entities.iter().map(|e| e.uid).collect();
+        let Some(min_rect) = buildings
+            .iter()
+            .map(|&id| {
+                self.entities
+                    .get(id)
+                    .expect("listed")
+                    .static_map
+                    .tile_space_bounds()
+            })
+            .reduce(|a, b| a.union(&b))
+        else {
+            return;
+        };
+        // `getCenter().round()`: `Math.round` rounds halves up.
+        let round = |v: f64| (v + 0.5).floor() as i32;
+        let dx = round(min_rect.x as f64 + min_rect.w as f64 / 2.0);
+        let dy = round(min_rect.y as f64 + min_rect.h as f64 / 2.0);
+        if dx != 0 || dy != 0 {
+            self.mode.zone_width = PUZZLE_MAX_BOUNDS_SIZE;
+            self.mode.zone_height = PUZZLE_MAX_BOUNDS_SIZE;
+            self.clear_all_belts_and_items();
+            let old: Vec<crate::entity::Entity> = buildings
+                .iter()
+                .map(|&id| self.entities.get(id).expect("listed").clone())
+                .collect();
+            for &id in &buildings {
+                assert!(
+                    self.try_delete_building(id),
+                    "Failed to remove building in trim"
+                );
+            }
+            for e in old {
+                let data = building_data(e.static_map.code);
+                let origin = TileVec::new(e.static_map.origin.x - dx, e.static_map.origin.y - dy);
+                let uid = self
+                    .try_place_building(
+                        data.meta,
+                        origin,
+                        e.static_map.rotation,
+                        data.rotation_variant,
+                        e.static_map.original_rotation,
+                        data.variant,
+                    )
+                    .expect("Failed to re-place building in trim");
+                // `copyAdditionalStateTo`: constant signals, goal items and
+                // levers keep their state.
+                let placed = self.entities.get_mut(uid).expect("just placed");
+                if e.constant_signal.is_some() && placed.constant_signal.is_some() {
+                    placed.constant_signal = e.constant_signal;
+                }
+                if let (Some(from), Some(to)) = (&e.goal_acceptor, placed.goal_acceptor.as_mut()) {
+                    to.item = from.item;
+                }
+                if e.lever.is_some() && placed.lever.is_some() {
+                    placed.lever = e.lever;
+                }
+            }
+        }
+        let (mut w, mut h) = (self.mode.zone_width, self.mode.zone_height);
+        while !self.any_building_outside_zone(w - 1, h) {
+            w -= 1;
+        }
+        while !self.any_building_outside_zone(w, h - 1) {
+            h -= 1;
+        }
+        self.mode.zone_width = w;
+        self.mode.zone_height = h;
+    }
+
+    /// The editor's and the player's `resetPuzzle()`: every goal forgets its
+    /// deliveries; the editor removes everything but goals, producers and
+    /// blocks, the player everything removable.
+    pub fn reset_puzzle(&mut self) {
+        let editor = self.mode.is_editor();
+        let ids: Vec<EntityId> = self.entities.iter().map(|e| e.uid).collect();
+        for id in ids {
+            let e = self.entities.get_mut(id).expect("listed");
+            if let Some(goal) = e.goal_acceptor.as_mut() {
+                goal.clear();
+            }
+            let meta = building_data(e.static_map.code).meta;
+            let keep = if editor {
+                matches!(
+                    meta,
+                    MetaBuilding::GoalAcceptor
+                        | MetaBuilding::ConstantProducer
+                        | MetaBuilding::Block
+                )
+            } else {
+                !meta.is_removable(false)
+            };
+            if !keep {
+                self.destroy_building(id);
+            }
+        }
+    }
+
     /// `HUDBaseToolbar.toggleBuildingLock` and the unlock in
     /// `selectBuildingForPlacement`: locks or unlocks `building` on the
     /// editor's toolbar. Locking destroys every one of it on the map.
@@ -429,6 +599,16 @@ impl World {
             self.destroy_building(id);
         }
     }
+}
+
+/// What [`World::modify_zone`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ZoneChange {
+    /// Out of the 2 to 20 range: nothing happens.
+    Ignored,
+    /// A building would end up outside (`puzzleResizeBadBuildings`).
+    BuildingsOutside,
+    Changed,
 }
 
 /// One building of a puzzle (`PuzzleGameData.buildings[]`).
@@ -695,6 +875,65 @@ impl PuzzleGame {
     }
 }
 
+/// `PuzzleMetadata`: a puzzle as the server lists it.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct PuzzleMeta {
+    pub id: i64,
+    pub short_key: String,
+    pub likes: f64,
+    pub downloads: f64,
+    pub completions: f64,
+    /// 0 to 1, `None` while too few have played it.
+    pub difficulty: Option<f64>,
+    /// Seconds, `None` while too few have played it.
+    pub average_time: Option<f64>,
+    pub title: String,
+    pub author: String,
+    pub completed: bool,
+}
+
+impl PuzzleMeta {
+    pub fn from_value(value: &Value) -> Result<PuzzleMeta, String> {
+        let o = value.as_object().ok_or("not an object")?;
+        let num = |k: &str| o.get(k).and_then(Value::as_number);
+        let text = |k: &str| {
+            o.get(k)
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string()
+        };
+        Ok(PuzzleMeta {
+            id: num("id").ok_or("missing id")? as i64,
+            short_key: text("shortKey"),
+            likes: num("likes").unwrap_or(0.0),
+            downloads: num("downloads").unwrap_or(0.0),
+            completions: num("completions").unwrap_or(0.0),
+            difficulty: num("difficulty"),
+            average_time: num("averageTime"),
+            title: text("title"),
+            author: text("author"),
+            completed: matches!(o.get("completed"), Some(Value::Bool(true))),
+        })
+    }
+}
+
+/// `PuzzleFullData`: what `/v1/puzzles/download/...` returns.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PuzzleFull {
+    pub meta: PuzzleMeta,
+    pub game: PuzzleGame,
+}
+
+impl PuzzleFull {
+    pub fn from_value(value: &Value) -> Result<PuzzleFull, String> {
+        let o = value.as_object().ok_or("not an object")?;
+        Ok(PuzzleFull {
+            meta: PuzzleMeta::from_value(o.get("meta").ok_or("missing meta")?)?,
+            game: PuzzleGame::from_value(o.get("game").ok_or("missing game")?)?,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -752,6 +991,19 @@ mod tests {
     }
 
     #[test]
+    fn full_puzzles_parse_from_the_servers_json() {
+        let text = r#"{"meta":{"id":7,"shortKey":"ABC","likes":3,"downloads":10,"completions":2,"difficulty":null,"averageTime":91.5,"title":"t","author":"a","completed":false},"game":{"version":1,"bounds":{"w":5,"h":4},"buildings":[{"type":"block","pos":{"x":0,"y":0,"r":0}}],"excludedBuildings":["cutter"]}}"#;
+        let full = PuzzleFull::from_value(&crate::save::json::parse(text).unwrap()).unwrap();
+        assert_eq!(full.meta.id, 7);
+        assert_eq!(full.meta.difficulty, None);
+        assert_eq!(full.meta.average_time, Some(91.5));
+        assert_eq!(full.game.bounds, (5, 4));
+        assert_eq!(full.game.excluded(), vec![MetaBuilding::Cutter]);
+        let back = crate::save::json::stringify(&full.game.to_value());
+        assert!(back.starts_with(r#"{"version":1,"#), "{back}");
+    }
+
+    #[test]
     fn locking_a_building_destroys_every_copy() {
         // toggleBuildingLock: lock -> all of that building go; unlock keeps
         // the map as it is.
@@ -771,6 +1023,72 @@ mod tests {
         let mut play = GameMode::puzzle_play(&[]);
         play.locked_buildings.push(MetaBuilding::Belt);
         assert!(!play.is_locked(MetaBuilding::Belt));
+    }
+
+    #[test]
+    fn the_editor_resizes_trims_and_resets_its_zone() {
+        let mut world = World::new_puzzle(1, GameMode::puzzle_edit());
+        // Zone 8x6 is x -4..4, y -3..3.
+        let red = Item::Color(Color::Red);
+        producer(&mut world, 2, 1, Rotation::R90, Some(red));
+        belt(&mut world, 3, 1);
+        goal(&mut world, 3, 2, Rotation::R90);
+        assert_eq!(world.modify_zone(-7, 0), ZoneChange::Ignored);
+        assert_eq!(world.modify_zone(13, 0), ZoneChange::Ignored);
+        // Shrinking to 6 wide would leave x 3 outside.
+        assert_eq!(world.modify_zone(-2, 0), ZoneChange::BuildingsOutside);
+        assert_eq!(world.modify_zone(2, 0), ZoneChange::Changed);
+        assert_eq!(world.mode.zone_width, 10);
+        // Trim: bounds x 2..4, y 1..3, center (3, 2) -> everything moves by
+        // (-3, -2), then the zone shrinks to 2x2.
+        world.trim_zone();
+        assert_eq!((world.mode.zone_width, world.mode.zone_height), (2, 2));
+        let origins: Vec<(i32, i32)> = world
+            .entities
+            .iter()
+            .map(|e| (e.static_map.origin.x, e.static_map.origin.y))
+            .collect();
+        assert_eq!(origins, vec![(-1, -1), (0, -1), (0, 0)]);
+        // The producer kept its item.
+        assert!(
+            world
+                .entities
+                .iter()
+                .any(|e| e.constant_signal == Some(Some(red)))
+        );
+        // Trimming again changes nothing.
+        world.trim_zone();
+        assert_eq!((world.mode.zone_width, world.mode.zone_height), (2, 2));
+        // Reset keeps the producer and the goal.
+        world.reset_puzzle();
+        assert_eq!(world.entities.iter().count(), 2);
+        // The player's reset removes what's removable: the belt.
+        let mut play = World::new_puzzle(1, GameMode::puzzle_play(&[]));
+        producer(&mut play, 0, 0, Rotation::R90, Some(red));
+        belt(&mut play, 1, 0);
+        play.reset_puzzle();
+        assert_eq!(play.entities.iter().count(), 1);
+    }
+
+    #[test]
+    fn the_review_validates_like_upstream() {
+        let mut world = World::new_puzzle(1, GameMode::puzzle_edit());
+        assert_eq!(world.validate_puzzle(), Some("noProducers"));
+        producer(&mut world, 0, 2, Rotation::R0, Some(shape("CuCuCuCu")));
+        assert_eq!(world.validate_puzzle(), Some("noGoalAcceptors"));
+        belt(&mut world, 0, 1);
+        goal(&mut world, 0, 0, Rotation::R0);
+        assert_eq!(world.validate_puzzle(), Some("goalAcceptorNoItem"));
+        // The review's loop: cleared, then ticks until it validates.
+        world.clear_all_belts_and_items();
+        let mut ticks = 0;
+        while world.validate_puzzle().is_some() && ticks < 9000 {
+            world.tick();
+            ticks += 1;
+        }
+        // Past the review's 500-tick "solves itself" limit.
+        assert!(ticks > 500 && ticks < 9000, "{ticks}");
+        assert_eq!(world.validate_puzzle(), None);
     }
 
     #[test]

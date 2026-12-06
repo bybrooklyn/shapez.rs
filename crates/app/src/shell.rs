@@ -895,6 +895,9 @@ impl Shell {
                     StateRequest::Menu => self.leave(Change::Menu),
                     StateRequest::Settings => self.leave(Change::Settings),
                     StateRequest::Keybindings => self.leave(Change::Open(Page::Keybindings)),
+                    // Until the puzzle menu exists, puzzles leave to the
+                    // main menu.
+                    StateRequest::PuzzleMenu { .. } => self.leave(Change::Menu),
                 }
             }
         }

@@ -39,13 +39,17 @@ pub const BUILDING_SPRITES: &[&str] = &[
     "belt_left",
     "belt_right",
     "belt_top",
+    "block",
     "comparator",
+    "constant_producer",
     "constant_signal",
     "cutter",
     "cutter-quad",
     "display",
     "filter",
+    "goal_acceptor",
     "hub",
+    "item_producer",
     "lever",
     "logic_gate",
     "logic_gate-not",
@@ -116,6 +120,11 @@ pub const BUILDING_ICONS: &[&str] = &[
     "analyzer",
     "comparator",
     "transistor",
+    // The puzzle modes' and the sandbox's.
+    "constant_producer",
+    "goal_acceptor",
+    "block",
+    "item_producer",
 ];
 
 /// `sprites/wires/*.png` drawn at a tile's size (192 px upstream), packed

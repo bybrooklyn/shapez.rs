@@ -14,6 +14,7 @@
 //! crate, which needs no simulation.
 
 mod dump;
+pub mod json;
 pub mod msgpack;
 pub mod value;
 

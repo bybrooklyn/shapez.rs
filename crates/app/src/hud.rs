@@ -387,6 +387,11 @@ enum Target {
 /// The HUD's state.
 #[derive(Debug, Clone)]
 pub struct Hud {
+    /// The regular game mode's parts (`RegularGameMode.additionalHudParts`:
+    /// the shop, statistics, waypoints, pinned shapes, notifications, the
+    /// game menu, the unlock screen, the keybinding overlay and the
+    /// tutorial). The puzzle modes have none of them.
+    pub regular: bool,
     pub shop_open: bool,
     /// When the shop last showed (its entrance) and last rendered its rows
     /// (`show()`, `rerenderFull()` after a purchase), which restarts their
@@ -686,12 +691,12 @@ pub(crate) fn layout_rich_text_kbd(
 }
 
 /// Upstream's `ease-in-out` for keyframe segments.
-fn ease(t: f32) -> f32 {
+pub(crate) fn ease(t: f32) -> f32 {
     crate::dialogs::ease_in_out(t)
 }
 
 /// Samples keyframes `(at, value)` (at in 0..1) with easing per segment.
-fn keyframes(frames: &[(f32, f32)], t: f32) -> f32 {
+pub(crate) fn keyframes(frames: &[(f32, f32)], t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
     for pair in frames.windows(2) {
         let (a, b) = (pair[0], pair[1]);
@@ -936,6 +941,7 @@ fn keybinding_rows(
 impl Hud {
     pub fn new(world: &World) -> Hud {
         Hud {
+            regular: !world.mode.is_puzzle(),
             shop_open: false,
             shop_shown_at: Default::default(),
             shop_rendered_at: Default::default(),
@@ -1014,6 +1020,9 @@ impl Hud {
     /// notification and expiring notifications. `now` is real time in
     /// seconds.
     pub fn update(&mut self, world: &World, now: f64) {
+        if !self.regular {
+            return;
+        }
         // storyGoalCompleted(level, reward) for each level just finished.
         let level = world.hub_goals.level;
         while self.last_level < level {
@@ -1582,6 +1591,20 @@ impl Hud {
         if self.ui_hidden {
             return None;
         }
+        if !self.regular {
+            if self.toolbar_visible(map_overview) {
+                let (cells, _) = self.toolbar_cells(&ui, world);
+                for cell in cells {
+                    if cell.lock.is_some_and(|r| r.contains(x, y)) {
+                        return Some(Target::ToolbarLock(cell.index));
+                    }
+                    if cell.clickable && cell.rect.contains(x, y) {
+                        return Some(Target::Toolbar(cell.index));
+                    }
+                }
+            }
+            return None;
+        }
         for (i, (rect, visible)) in self.menu_buttons(&ui, world).iter().enumerate() {
             if *visible && rect.contains(x, y) {
                 return Some(Target::Menu(i));
@@ -1912,6 +1935,12 @@ impl Hud {
             None => Vec::new(),
         };
         *self.variant_rects.borrow_mut() = rects;
+        if let Some(cost) = placing.blueprint_cost.filter(|_| !self.regular) {
+            crate::blueprint_placer::draw_cost(canvas, &ui, cost);
+        }
+        if !self.regular {
+            return;
+        }
         self.draw_pinned(canvas, &ui, world, extras, &under);
         self.draw_menu(canvas, &ui, world, &under, now);
         Self::draw_keybindings(
@@ -2675,7 +2704,37 @@ impl Hud {
         }
     }
 
-    fn styled_button(canvas: &mut Canvas, ui: &Ui, rect: Rect, text: &str, bg: Rgba, opacity: f32) {
+    /// A full-screen `background: <color> dialog_bg_pattern.png top left /
+    /// 1rem repeat`.
+    pub(crate) fn draw_dialog_pattern(canvas: &mut Canvas, ui: &Ui, color: Rgba) {
+        canvas.fill(S, Rect::new(0.0, 0.0, ui.w, ui.h), color);
+        let tile = (ui.r(1.0) * canvas.dpr).round().max(1.0) as u32;
+        const TILES: u32 = 16;
+        if let Some(pattern) = canvas
+            .assets
+            .ui_image_tiled("dialog_bg_pattern.png", tile, TILES)
+        {
+            let step = tile as f32 / canvas.dpr * TILES as f32;
+            let mut y = 0.0;
+            while y < ui.h {
+                let mut x = 0.0;
+                while x < ui.w {
+                    canvas.sprite(S, &pattern, Rect::new(x, y, step, step), Rgba::WHITE);
+                    x += step;
+                }
+                y += step;
+            }
+        }
+    }
+
+    pub(crate) fn styled_button(
+        canvas: &mut Canvas,
+        ui: &Ui,
+        rect: Rect,
+        text: &str,
+        bg: Rgba,
+        opacity: f32,
+    ) {
         canvas.rounded_rect(S, rect, ui.r(0.48), bg.with_alpha(opacity));
         text_line(
             canvas,
@@ -2981,28 +3040,7 @@ impl Hud {
         let all_start = canvas.list.len();
         // `background: rgba(#333538, 0.98) dialog_bg_pattern.png top left /
         // 1rem repeat`: the pattern over the color.
-        canvas.fill(
-            S,
-            Rect::new(0.0, 0.0, ui.w, ui.h),
-            Rgba::from_rgba(0x33, 0x35, 0x38, 0.98),
-        );
-        let tile = (r(1.0) * canvas.dpr).round().max(1.0) as u32;
-        const TILES: u32 = 16;
-        if let Some(pattern) = canvas
-            .assets
-            .ui_image_tiled("dialog_bg_pattern.png", tile, TILES)
-        {
-            let step = tile as f32 / canvas.dpr * TILES as f32;
-            let mut y = 0.0;
-            while y < ui.h {
-                let mut x = 0.0;
-                while x < ui.w {
-                    canvas.sprite(S, &pattern, Rect::new(x, y, step, step), Rgba::WHITE);
-                    x += step;
-                }
-                y += step;
-            }
-        }
+        Self::draw_dialog_pattern(canvas, ui, Rgba::from_rgba(0x33, 0x35, 0x38, 0.98));
         let layout = Self::unlock_layout(ui, canvas, screen);
         let dialog_start = canvas.list.len();
         let cx = ui.w / 2.0;

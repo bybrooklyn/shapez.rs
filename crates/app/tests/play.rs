@@ -1387,3 +1387,110 @@ fn items_slide_into_the_building_that_takes_them() {
     assert!(seen.contains(&direct), "from the miner's ejector");
     assert!(seen.contains(&via_belt), "from the belt");
 }
+
+#[test]
+fn reviewing_a_puzzle_opens_the_submit_form_and_retries_after_an_error() {
+    let assets = Assets::load_default().expect("assets");
+    let mut game = Game::new_puzzle_edit(assets, VIEW, 1.0);
+    frames(&mut game, 2);
+    // Reviewing an empty puzzle says what's missing.
+    let review = {
+        let mut list = DrawList::default();
+        let canvas = Canvas::new(&mut list, &mut game.assets, game.camera, game.dpr);
+        game.puzzle
+            .as_ref()
+            .unwrap()
+            .rect_of(&canvas, &game.world, "review")
+            .expect("the editor's review button")
+    };
+    click(&mut game, center(review), MouseButton::Left);
+    assert_eq!(
+        game.dialogs.stack.last().map(|d| d.content.clone()),
+        Some(t("puzzleMenu.validation.noProducers"))
+    );
+    // Its OK has no key: Enter leaves it up.
+    press(&mut game, Key::Enter);
+    let ok = {
+        let mut list = DrawList::default();
+        let canvas = Canvas::new(&mut list, &mut game.assets, game.camera, game.dpr);
+        game.dialogs.button_rect(&canvas, 0).unwrap()
+    };
+    click(&mut game, center(ok), MouseButton::Left);
+    assert!(!game.dialogs.is_open());
+    // A producer feeding a goal acceptor down a belt.
+    let item = shapez_sim::item::Item::Shape(shapez_sim::shape::Shape::parse("CuCuCuCu").unwrap());
+    let place = |world: &mut World, meta, y| {
+        world
+            .try_place_building(
+                meta,
+                TileVec::new(0, y),
+                Rotation::R0,
+                0,
+                Rotation::R0,
+                Variant::Default,
+            )
+            .expect("fits")
+    };
+    let p = place(&mut game.world, MetaBuilding::ConstantProducer, 2);
+    game.world.entities.get_mut(p).unwrap().constant_signal = Some(Some(item));
+    place(&mut game.world, MetaBuilding::Belt, 1);
+    place(&mut game.world, MetaBuilding::GoalAcceptor, 0);
+    // The goal only takes its item while playing: run until it is green.
+    frames(&mut game, 240);
+    assert_eq!(game.world.validate_puzzle(), None);
+    click(&mut game, center(review), MouseButton::Left);
+    let top = game.dialogs.stack.last().map(|d| d.content.clone());
+    assert_eq!(
+        top.as_deref(),
+        Some(t("puzzleMenu.validatingPuzzle").as_str()),
+        "{:?}",
+        game.world.validate_puzzle()
+    );
+    // 750 ms later the review has simulated and the form is up.
+    frames(&mut game, 50);
+    let form = game
+        .dialogs
+        .stack
+        .last()
+        .and_then(|d| d.form.clone())
+        .expect("the submit form");
+    assert_eq!(
+        game.dialogs.stack.last().unwrap().purpose,
+        Purpose::SubmitPuzzle
+    );
+    assert_eq!(form.items.len(), 8);
+    assert!(form.items[0].equals(&item));
+    // Pick the goal's shape as the icon, name it and submit.
+    let (icon, name) = {
+        let mut list = DrawList::default();
+        let canvas = Canvas::new(&mut list, &mut game.assets, game.camera, game.dpr);
+        (
+            game.dialogs.item_rect(&canvas, 0).unwrap(),
+            game.dialogs.before_input_rect(&canvas).unwrap(),
+        )
+    };
+    click(&mut game, center(icon), MouseButton::Left);
+    click(&mut game, center(name), MouseButton::Left);
+    game.text_input("square one");
+    shapez_app::api::set_token(None);
+    press(&mut game, Key::Enter);
+    // Not logged in: the submit fails and offers a retry.
+    frames(&mut game, 2);
+    let d = game.dialogs.stack.last().expect("the error");
+    assert_eq!(d.purpose, Purpose::PuzzleSubmitError);
+    assert!(d.content.ends_with(" not-logged-in"), "{}", d.content);
+    let retry = {
+        let mut list = DrawList::default();
+        let canvas = Canvas::new(&mut list, &mut game.assets, game.camera, game.dpr);
+        game.dialogs.button_rect(&canvas, 1).unwrap()
+    };
+    click(&mut game, center(retry), MouseButton::Left);
+    let form = game
+        .dialogs
+        .stack
+        .last()
+        .and_then(|d| d.form.clone())
+        .expect("the form again");
+    assert_eq!(form.before.unwrap().input.value, "square one");
+    assert_eq!(form.input.value, "CuCuCuCu");
+}

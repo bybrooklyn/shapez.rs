@@ -346,6 +346,11 @@ impl Placer {
             self.set_current(None, world);
             return;
         }
+        // Excluded buildings (the puzzle modes' hidden ones) can't be picked.
+        if world.mode.is_building_excluded(data.meta) {
+            self.set_current(None, world);
+            return;
+        }
         if self.current == Some(data.meta) && data.variant == self.variant {
             self.set_current(None, world);
             return;

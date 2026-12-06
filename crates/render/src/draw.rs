@@ -36,6 +36,7 @@ pub struct Rgba(pub [f32; 4]);
 
 impl Rgba {
     pub const WHITE: Rgba = Rgba([1.0, 1.0, 1.0, 1.0]);
+    pub const BLACK: Rgba = Rgba([0.0, 0.0, 0.0, 1.0]);
 
     /// `#rrggbb`.
     pub const fn hex(rgb: u32) -> Rgba {
@@ -187,6 +188,21 @@ impl DrawList {
         for instance in &mut self.instances[start..] {
             instance.center[0] += dx;
             instance.center[1] += dy;
+        }
+    }
+
+    /// CSS `transform: scale(k)` about `(cx, cy)`: grows or shrinks every
+    /// instance drawn since `start`.
+    pub fn scale_from(&mut self, start: usize, cx: f32, cy: f32, k: f32) {
+        if k == 1.0 {
+            return;
+        }
+        for inst in &mut self.instances[start..] {
+            inst.center = [
+                cx + (inst.center[0] - cx) * k,
+                cy + (inst.center[1] - cy) * k,
+            ];
+            inst.half_size = [inst.half_size[0] * k, inst.half_size[1] * k];
         }
     }
 

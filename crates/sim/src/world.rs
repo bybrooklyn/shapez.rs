@@ -356,6 +356,9 @@ impl World {
             f.pending_items_to_leave_through.clear();
             f.pending_items_to_reject.clear();
         }
+        if let Some(g) = e.goal_acceptor.as_mut() {
+            g.clear();
+        }
         if let Some(r) = e.belt_reader.as_mut() {
             r.last_item_times.clear();
             r.last_item = None;

@@ -2,6 +2,7 @@
 //! camera controls, the building placer, the HUD and the game loop. The
 //! window lives in `main.rs`; everything here can be driven by a test script.
 
+pub mod api;
 pub mod audio;
 pub mod blueprint_placer;
 pub mod building_info;
@@ -19,6 +20,7 @@ pub mod main_menu;
 pub mod mass_select;
 pub mod miner_highlight;
 pub mod placer;
+pub mod puzzle_hud;
 pub mod screenshot;
 pub mod settings_menu;
 pub mod settings_screen;
