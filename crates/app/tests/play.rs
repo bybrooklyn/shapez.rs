@@ -1,0 +1,362 @@
+//! Plays the game the way a person would: keys and mouse in, then checks
+//! what happened in the world, the HUD and the savegame. Runs headless (no
+//! window, no GPU): the draw list is built but not rendered.
+
+use std::path::{Path, PathBuf};
+
+use shapez_app::game::Game;
+use shapez_app::hud::Hud;
+use shapez_app::input::{Key, MouseButton};
+use shapez_render::assets::Assets;
+use shapez_render::canvas::Canvas;
+use shapez_render::draw::{DrawList, Rect};
+use shapez_sim::building::{MetaBuilding, Variant};
+use shapez_sim::levels::upgrades;
+use shapez_sim::{Direction, Layer, MapResource, Rotation, TileVec, UpgradeId, World};
+
+const SEED: i64 = 1234;
+const VIEW: [f32; 2] = [1280.0, 720.0];
+const FRAME: f64 = 1000.0 / 60.0;
+
+fn temp_dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "shapez-play-{name}-{}-{}",
+        std::process::id(),
+        shapez_save::store::now_ms() as u64
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    dir
+}
+
+fn new_game(dir: &Path) -> Game {
+    let assets = Assets::load_default().expect("assets");
+    Game::open_latest(dir.to_path_buf(), assets, VIEW, 1.0, SEED).expect("open")
+}
+
+fn frames(game: &mut Game, n: usize) {
+    for _ in 0..n {
+        game.frame(FRAME);
+        game.draw();
+    }
+}
+
+/// The screen position of a tile's center.
+fn tile_pos(game: &Game, x: i32, y: i32) -> [f32; 2] {
+    let (sx, sy) = game
+        .camera
+        .world_to_screen(x as f32 * 32.0 + 16.0, y as f32 * 32.0 + 16.0);
+    let [w, h] = game.camera.viewport;
+    assert!(
+        sx > 0.0 && sy > 0.0 && sx < w && sy < h - 100.0,
+        "tile {x},{y} is off screen or under the toolbar: {sx},{sy}"
+    );
+    [sx, sy]
+}
+
+fn center(r: Rect) -> [f32; 2] {
+    [r.x + r.w / 2.0, r.y + r.h / 2.0]
+}
+
+fn click(game: &mut Game, pos: [f32; 2], button: MouseButton) {
+    game.mouse_move(pos);
+    game.mouse_down(pos, button);
+    game.mouse_up(pos, button);
+    frames(game, 1);
+}
+
+fn press(game: &mut Game, key: Key) {
+    game.key_down(key);
+    game.key_up(key);
+    frames(game, 1);
+}
+
+fn building_at(world: &World, x: i32, y: i32) -> Option<(MetaBuilding, Rotation)> {
+    let id = world.map.layer_content_xy(x, y, Layer::Regular)?;
+    let e = world.entities.get(id)?;
+    let data = shapez_sim::building::building_data(e.static_map.code);
+    Some((data.meta, e.static_map.rotation))
+}
+
+fn with_canvas<R>(game: &mut Game, f: impl FnOnce(&Canvas, &World) -> R) -> R {
+    let mut list = DrawList::default();
+    let canvas = Canvas::new(&mut list, &mut game.assets, game.camera, game.dpr);
+    f(&canvas, &game.world)
+}
+
+#[test]
+fn placing_and_deleting_belts_with_keys_and_mouse() {
+    let dir = temp_dir("place");
+    let mut game = new_game(&dir);
+    frames(&mut game, 2);
+
+    // '1' picks the belt; dragging right lays belts facing right.
+    press(&mut game, Key::ch('1'));
+    assert_eq!(game.placer.current(), Some(MetaBuilding::Belt));
+    let from = tile_pos(&game, 5, 6);
+    let to = tile_pos(&game, 9, 6);
+    game.mouse_move(from);
+    game.mouse_down(from, MouseButton::Left);
+    for i in 1..=8 {
+        let t = i as f32 / 8.0;
+        game.mouse_move([from[0] + (to[0] - from[0]) * t, from[1]]);
+        frames(&mut game, 1);
+    }
+    game.mouse_up(to, MouseButton::Left);
+    frames(&mut game, 1);
+    for x in 5..=9 {
+        assert_eq!(
+            building_at(&game.world, x, 6),
+            Some((MetaBuilding::Belt, Rotation::R90)),
+            "belt at {x},6"
+        );
+    }
+
+    // Clicking the miner's toolbar cell selects it and places nothing.
+    let entities = game.world.entities.len();
+    let cell = game
+        .hud
+        .toolbar_rect(VIEW, &game.world, MetaBuilding::Miner, false)
+        .expect("miner cell");
+    click(&mut game, center(cell), MouseButton::Left);
+    assert_eq!(game.placer.current(), Some(MetaBuilding::Miner));
+    assert_eq!(game.world.entities.len(), entities);
+
+    // A locked cell lets the click through to the map: with the miner
+    // selected that places one under the cursor, and (without shift) ends
+    // placement, as upstream does for buildings that don't stay selected.
+    let locked = game
+        .hud
+        .toolbar_rect(VIEW, &game.world, MetaBuilding::Painter, false)
+        .expect("painter cell");
+    let locked_tile = game
+        .camera
+        .screen_to_tile(center(locked)[0], center(locked)[1]);
+    click(&mut game, center(locked), MouseButton::Left);
+    assert_eq!(game.placer.current(), None);
+    assert!(
+        building_at(&game.world, locked_tile.0, locked_tile.1).is_some(),
+        "the click went through to the map"
+    );
+
+    // Escape deselects; a right click then deletes the belt under it.
+    press(&mut game, Key::ch('4'));
+    assert_eq!(game.placer.current(), Some(MetaBuilding::Miner));
+    press(&mut game, Key::Escape);
+    assert_eq!(game.placer.current(), None);
+    let p = tile_pos(&game, 7, 6);
+    click(&mut game, p, MouseButton::Right);
+    assert_eq!(building_at(&game.world, 7, 6), None);
+    assert!(building_at(&game.world, 6, 6).is_some());
+
+    // Filling the gap curves the new belt onto the line (auto-orientation
+    // takes the left neighbour's ejector).
+    press(&mut game, Key::ch('1'));
+    press(&mut game, Key::ArrowDown);
+    let p = tile_pos(&game, 7, 6);
+    click(&mut game, p, MouseButton::Left);
+    assert_eq!(
+        building_at(&game.world, 7, 6),
+        Some((MetaBuilding::Belt, Rotation::R90))
+    );
+
+    // R and the arrows rotate the next building, away from other belts.
+    let p = tile_pos(&game, 7, -4);
+    click(&mut game, p, MouseButton::Left);
+    assert_eq!(
+        building_at(&game.world, 7, -4),
+        Some((MetaBuilding::Belt, Rotation::R180))
+    );
+    press(&mut game, Key::ch('R'));
+    let p = tile_pos(&game, 9, -4);
+    click(&mut game, p, MouseButton::Left);
+    assert_eq!(
+        building_at(&game.world, 9, -4),
+        Some((MetaBuilding::Belt, Rotation::R270))
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn wasd_and_dragging_move_the_camera() {
+    let dir = temp_dir("camera");
+    let mut game = new_game(&dir);
+    let start = game.camera.center;
+    game.key_down(Key::ch('D'));
+    frames(&mut game, 30);
+    game.key_up(Key::ch('D'));
+    assert!(game.camera.center[0] > start[0] + 10.0);
+
+    // Dragging empty map with nothing selected pans it.
+    let before = game.camera.center;
+    game.mouse_move([600.0, 300.0]);
+    game.mouse_down([600.0, 300.0], MouseButton::Left);
+    game.mouse_move([500.0, 300.0]);
+    game.mouse_up([500.0, 300.0], MouseButton::Left);
+    let moved = game.camera.center[0] - before[0];
+    assert!((moved - 100.0 / game.camera.zoom).abs() < 1e-3, "{moved}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A miner on the first goal's shape and a belt into the hub.
+fn build_demo_factory(world: &mut World) {
+    let goal = world.hub_goals.current_goal.definition;
+    let mut best = None;
+    for x in -24..24 {
+        for y in -24..24 {
+            if (-4..4).contains(&x) && (-4..4).contains(&y) {
+                continue;
+            }
+            if let Some(MapResource::Shape(shape)) = world.map.lower_layer_content_xy(x, y)
+                && shape == goal
+            {
+                let d = x.abs() + y.abs();
+                if best.is_none_or(|(_, _, bd)| d < bd) {
+                    best = Some((x, y, d));
+                }
+            }
+        }
+    }
+    let (mx, my, _) = best.expect("a deposit near the hub");
+    let facing = |x: i32, y: i32| {
+        if x < -2 {
+            Direction::Right
+        } else if x > 1 {
+            Direction::Left
+        } else if y < -2 {
+            Direction::Bottom
+        } else {
+            Direction::Top
+        }
+    };
+    let first = facing(mx, my);
+    world
+        .place_building_like_player(
+            MetaBuilding::Miner,
+            TileVec::new(mx, my),
+            first.to_angle(),
+            Variant::Default,
+        )
+        .expect("miner");
+    let step = first.to_vector();
+    let (mut x, mut y) = (mx + step.x, my + step.y);
+    while !((-2..=1).contains(&x) && (-2..=1).contains(&y)) {
+        let dir = facing(x, y);
+        world
+            .place_building_like_player(
+                MetaBuilding::Belt,
+                TileVec::new(x, y),
+                dir.to_angle(),
+                Variant::Default,
+            )
+            .expect("belt");
+        let v = dir.to_vector();
+        x += v.x;
+        y += v.y;
+    }
+}
+
+#[test]
+fn delivering_buying_an_upgrade_and_finishing_a_level() {
+    let dir = temp_dir("goals");
+    let mut game = new_game(&dir);
+    build_demo_factory(&mut game.world);
+    let goal = game.world.hub_goals.current_goal.definition;
+    frames(&mut game, 60 * 20);
+    let count = game
+        .world
+        .hub_goals
+        .current_goal_delivered(&game.world.analytics);
+    assert!(count > 0.0, "the hub received {goal:?}");
+
+    // Enough shapes for the first belt upgrade; F opens the shop (its button
+    // is hidden before level 3) and the buy button buys it.
+    for r in &upgrades()[UpgradeId::Belt.index()][0].required {
+        game.world
+            .hub_goals
+            .stored_shapes
+            .add(r.shape, r.amount as i64);
+    }
+    press(&mut game, Key::ch('F'));
+    assert!(game.hud.shop_open);
+    let buy = with_canvas(&mut game, |c, w| Hud::shop_buy_rect(c, w, UpgradeId::Belt));
+    click(&mut game, center(buy), MouseButton::Left);
+    assert_eq!(game.world.hub_goals.upgrade_level(UpgradeId::Belt), 1);
+    // While the shop is open the map takes no clicks or keys.
+    let entities = game.world.entities.len();
+    press(&mut game, Key::ch('1'));
+    assert_eq!(game.placer.current(), None);
+    press(&mut game, Key::Escape);
+    assert!(!game.hud.shop_open);
+    assert_eq!(game.world.entities.len(), entities);
+
+    // Finishing the level shows the unlock screen; its button only works
+    // after 1.5 seconds, and keys are ignored meanwhile.
+    game.world.hub_goals.on_goal_completed(SEED);
+    frames(&mut game, 1);
+    assert!(game.hud.unlock.is_some());
+    let rect = {
+        let mut list = DrawList::default();
+        let canvas = Canvas::new(&mut list, &mut game.assets, game.camera, game.dpr);
+        game.hud.unlock_button_rect(&canvas).expect("button")
+    };
+    click(&mut game, center(rect), MouseButton::Left);
+    press(&mut game, Key::Escape);
+    assert!(game.hud.unlock.is_some(), "button still locked");
+    frames(&mut game, 100);
+    click(&mut game, center(rect), MouseButton::Left);
+    assert!(game.hud.unlock.is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_save_button_round_trips_the_game() {
+    let dir = temp_dir("save");
+    let mut game = new_game(&dir);
+    press(&mut game, Key::ch('1'));
+    let p = tile_pos(&game, 4, 4);
+    click(&mut game, p, MouseButton::Left);
+    press(&mut game, Key::Escape);
+    let goal = game.world.hub_goals.current_goal.definition.to_short_key();
+    Hud::pin_shape(&game.world, &mut game.extras, "RuRuRuRu");
+    game.key_down(Key::ch('W'));
+    frames(&mut game, 20);
+    game.key_up(Key::ch('W'));
+    frames(&mut game, 60);
+    for r in &upgrades()[UpgradeId::Miner.index()][0].required {
+        game.world
+            .hub_goals
+            .stored_shapes
+            .add(r.shape, r.amount as i64);
+    }
+    assert!(game.world.try_unlock_upgrade(UpgradeId::Miner));
+
+    // The save button is the third game-menu button.
+    let save = game.hud.menu_rect(VIEW, &game.world, 2);
+    click(&mut game, center(save), MouseButton::Left);
+    assert!(game.savegame.as_ref().unwrap().internal_id.is_some());
+    let camera = game.camera.center;
+    let entities = game.world.entities.len();
+    drop(game);
+
+    let loaded = new_game(&dir);
+    assert_eq!(loaded.world.entities.len(), entities);
+    assert_eq!(
+        building_at(&loaded.world, 4, 4),
+        Some((MetaBuilding::Belt, Rotation::R0))
+    );
+    assert_eq!(loaded.world.hub_goals.upgrade_level(UpgradeId::Miner), 1);
+    assert!(
+        loaded.world.improvements.get(UpgradeId::Miner) > 1.0,
+        "the upgrade applies again after loading"
+    );
+    assert!(
+        loaded
+            .extras
+            .pinned_shapes
+            .contains(&"RuRuRuRu".to_string())
+    );
+    assert!(!loaded.extras.pinned_shapes.contains(&goal));
+    assert!((loaded.camera.center[0] - camera[0]).abs() < 1e-3);
+    assert!((loaded.camera.center[1] - camera[1]).abs() < 1e-3);
+    let _ = std::fs::remove_dir_all(&dir);
+}

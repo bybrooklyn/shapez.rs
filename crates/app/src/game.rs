@@ -1,0 +1,447 @@
+//! The game loop around one savegame: input in, a draw list out. The window
+//! (`main.rs`) and the scripted play tests drive it the same way.
+
+use std::collections::HashSet;
+use std::path::PathBuf;
+
+use shapez_render::assets::Assets;
+use shapez_render::camera::Camera;
+use shapez_render::canvas::Canvas;
+use shapez_render::draw::DrawList;
+use shapez_render::scene::Scene;
+use shapez_save::SaveStore;
+use shapez_sim::building::MetaBuilding;
+use shapez_sim::geometry::Vec2;
+use shapez_sim::save::SaveExtras;
+use shapez_sim::{Improvements, Rotation, World};
+
+use crate::controls::{CameraControls, MoveKeys};
+use crate::hud::{self, Hud, HudAction};
+use crate::input::{Key, MouseButton, bindings};
+use crate::placer::{MAP_OVERVIEW_MIN_ZOOM, Mods, Placer};
+
+/// The simulation's tick rate (`globalConfig.defaultUpdateRate` at 60 Hz).
+pub const TICK_RATE: f64 = 60.0;
+
+/// `autosaveInterval` "two_minutes" (the default), in seconds.
+pub const AUTOSAVE_SECONDS: f64 = 120.0;
+
+/// Where a game is kept.
+pub struct Savegame {
+    pub store: SaveStore,
+    /// `None` until the first save creates the file.
+    pub internal_id: Option<String>,
+}
+
+/// One running game.
+pub struct Game {
+    pub world: World,
+    pub extras: SaveExtras,
+    pub camera: Camera,
+    pub controls: CameraControls,
+    pub placer: Placer,
+    pub hud: Hud,
+    pub scene: Scene,
+    pub assets: Assets,
+    pub list: DrawList,
+    /// A list for canvases that only measure (HUD hit tests).
+    scratch: DrawList,
+    pub savegame: Option<Savegame>,
+    /// Physical pixels per logical pixel.
+    pub dpr: f32,
+    pub mouse: Option<[f32; 2]>,
+    /// Whether the window has focus (screen-edge panning).
+    pub focused: bool,
+    pressed: HashSet<Key>,
+    /// Real time since the game started, in seconds (`time.realtimeNow()`).
+    pub realtime: f64,
+    last_save: f64,
+}
+
+impl Game {
+    /// A new game with `seed`, or `world` and `extras` from a savegame.
+    pub fn new(
+        world: World,
+        extras: SaveExtras,
+        assets: Assets,
+        viewport: [f32; 2],
+        dpr: f32,
+        savegame: Option<Savegame>,
+    ) -> Game {
+        let mut camera = Camera::new(viewport);
+        camera.center = [extras.camera.center.x as f32, extras.camera.center.y as f32];
+        camera.zoom = extras.camera.zoom_level as f32;
+        let hud = Hud::new(&world);
+        let realtime = extras.realtime_seconds;
+        Game {
+            world,
+            extras,
+            camera,
+            controls: CameraControls::default(),
+            placer: Placer::new(),
+            hud,
+            scene: Scene::new(),
+            assets,
+            list: DrawList::default(),
+            scratch: DrawList::default(),
+            savegame,
+            dpr,
+            mouse: None,
+            focused: true,
+            pressed: HashSet::new(),
+            realtime,
+            last_save: realtime,
+        }
+    }
+
+    /// A fresh game (`World::new_game` with upstream's starting state).
+    pub fn new_game(seed: i64, assets: Assets, viewport: [f32; 2], dpr: f32) -> Game {
+        let world = World::new_game(seed, TICK_RATE, Improvements::default());
+        let mut extras = SaveExtras::default();
+        // Upstream centers a new game's camera on the hub area at the zoom
+        // that fits the window.
+        extras.camera.zoom_level = Camera::initial_zoom(viewport) as f64;
+        Game::new(world, extras, assets, viewport, dpr, None)
+    }
+
+    /// Opens the most recent savegame in `dir`, or starts a new game there.
+    pub fn open_latest(
+        dir: PathBuf,
+        assets: Assets,
+        viewport: [f32; 2],
+        dpr: f32,
+        seed: i64,
+    ) -> Result<Game, String> {
+        let store = SaveStore::open(dir).map_err(|e| e.to_string())?;
+        let latest = store
+            .savegames()
+            .iter()
+            .max_by(|a, b| a.last_update.total_cmp(&b.last_update))
+            .map(|m| m.internal_id.clone());
+        let Some(id) = latest else {
+            let mut game = Game::new_game(seed, assets, viewport, dpr);
+            game.savegame = Some(Savegame {
+                store,
+                internal_id: None,
+            });
+            return Ok(game);
+        };
+        let (world, extras) = store.load(&id, TICK_RATE).map_err(|e| e.to_string())?;
+        Ok(Game::new(
+            world,
+            extras,
+            assets,
+            viewport,
+            dpr,
+            Some(Savegame {
+                store,
+                internal_id: Some(id),
+            }),
+        ))
+    }
+
+    pub fn resize(&mut self, viewport: [f32; 2], dpr: f32) {
+        self.camera.viewport = viewport;
+        self.dpr = dpr;
+    }
+
+    fn mods(&self) -> Mods {
+        Mods {
+            shift: self.pressed.contains(&Key::Shift),
+            ctrl: self.pressed.contains(&Key::Ctrl),
+            alt: self.pressed.contains(&Key::Alt),
+        }
+    }
+
+    fn map_overview(&self) -> bool {
+        self.camera.zoom < MAP_OVERVIEW_MIN_ZOOM
+    }
+
+    fn camera_animating(&self) -> bool {
+        self.controls.desired_center.is_some() || self.controls.desired_zoom.is_some()
+    }
+
+    fn apply(&mut self, action: Option<HudAction>) {
+        match action {
+            Some(HudAction::Select(building)) => {
+                self.placer.set_current(building, &self.world);
+                self.hud.on_selection_changed(building);
+            }
+            Some(HudAction::Save) => {
+                if let Err(e) = self.save() {
+                    eprintln!("saving failed: {e}");
+                }
+            }
+            None => {}
+        }
+    }
+
+    /// `doSave()`: writes the savegame (creating it the first time).
+    pub fn save(&mut self) -> Result<(), String> {
+        self.extras.camera.center =
+            Vec2::new(self.camera.center[0] as f64, self.camera.center[1] as f64);
+        self.extras.camera.zoom_level = self.camera.zoom as f64;
+        self.extras.realtime_seconds = self.realtime;
+        let Some(sg) = &mut self.savegame else {
+            return Err("this game has no savegame folder".into());
+        };
+        match &sg.internal_id {
+            Some(id) => sg
+                .store
+                .save(id, &self.world, &self.extras)
+                .map_err(|e| e.to_string())?,
+            None => {
+                let id = sg
+                    .store
+                    .create(&self.world, &self.extras)
+                    .map_err(|e| e.to_string())?;
+                sg.internal_id = Some(id);
+            }
+        }
+        self.last_save = self.realtime;
+        self.hud.on_game_saved(self.realtime);
+        Ok(())
+    }
+
+    // ---- keyboard --------------------------------------------------------
+
+    /// A key went down (repeats included).
+    pub fn key_down(&mut self, key: Key) {
+        let repeat = !self.pressed.insert(key);
+        let mods = self.mods();
+        // The level-complete screen takes all keys.
+        if self.hud.unlock.is_some() {
+            return;
+        }
+        if self.hud.shop_open {
+            if !repeat
+                && (key == bindings::BACK
+                    || key == bindings::MENU_CLOSE
+                    || key == bindings::MENU_OPEN_SHOP)
+            {
+                self.hud.close_shop();
+            }
+            return;
+        }
+        if repeat {
+            return;
+        }
+        let overview = self.map_overview();
+        match key {
+            k if k == bindings::MENU_OPEN_SHOP => self.hud.open_shop(),
+            k if k == bindings::BACK => {
+                self.placer.abort_placement(&self.world);
+            }
+            k if k == bindings::PIPETTE => {
+                self.placer
+                    .pipette(&mut self.world, &self.camera, self.mouse);
+            }
+            k if k == bindings::ROTATE_WHILE_PLACING => {
+                // Bound twice upstream: rotate, and switch the lock side.
+                self.placer.try_rotate(mods);
+                self.placer.switch_direction_lock_side();
+            }
+            k if k == bindings::CYCLE_BUILDING_VARIANTS => {
+                self.placer.cycle_variants(&self.world, mods);
+            }
+            k if k == bindings::CYCLE_BUILDINGS => {
+                let action = self.hud.cycle_buildings(
+                    &self.world,
+                    self.placer.current(),
+                    mods.shift,
+                    overview,
+                );
+                self.apply(action);
+            }
+            k if k == bindings::CENTER_MAP => self.controls.center_on_map(),
+            k if k == bindings::MAP_ZOOM_IN => self.controls.zoom_key(&self.camera, true),
+            k if k == bindings::MAP_ZOOM_OUT => self.controls.zoom_key(&self.camera, false),
+            Key::ArrowUp => self.placer.try_set_rotate(Rotation::R0),
+            Key::ArrowRight => self.placer.try_set_rotate(Rotation::R90),
+            Key::ArrowDown => self.placer.try_set_rotate(Rotation::R180),
+            Key::ArrowLeft => self.placer.try_set_rotate(Rotation::R270),
+            _ => {
+                if let Some(building) = building_for_key(key) {
+                    let action = self.hud.select_building(
+                        &self.world,
+                        building,
+                        self.placer.current(),
+                        overview,
+                    );
+                    self.apply(action);
+                }
+            }
+        }
+    }
+
+    pub fn key_up(&mut self, key: Key) {
+        self.pressed.remove(&key);
+        if key == Key::Shift {
+            self.placer.on_shift_released();
+        }
+    }
+
+    /// The window lost focus: nothing stays held.
+    pub fn release_all_keys(&mut self) {
+        let shift = self.pressed.contains(&Key::Shift);
+        self.pressed.clear();
+        if shift {
+            self.placer.on_shift_released();
+        }
+    }
+
+    // ---- mouse -----------------------------------------------------------
+
+    pub fn mouse_down(&mut self, pos: [f32; 2], button: MouseButton) {
+        self.mouse = Some(pos);
+        let mods = self.mods();
+        let overview = self.map_overview();
+        let canvas = Canvas::new(&mut self.scratch, &mut self.assets, self.camera, self.dpr);
+        if self.hud.mouse_down(
+            &canvas,
+            pos,
+            &self.world,
+            &self.extras,
+            overview,
+            self.realtime,
+        ) {
+            return;
+        }
+        if self.hud.blocking_overlay_open() {
+            return;
+        }
+        let taken = self
+            .placer
+            .mouse_down(&mut self.world, &self.camera, pos, button, mods);
+        if !taken && button == MouseButton::Left {
+            self.controls.start_drag(pos);
+        }
+    }
+
+    pub fn mouse_move(&mut self, pos: [f32; 2]) {
+        self.mouse = Some(pos);
+        if self.hud.blocking_overlay_open() {
+            return;
+        }
+        let mods = self.mods();
+        let animating = self.camera_animating();
+        let taken = self
+            .placer
+            .mouse_move(&mut self.world, &self.camera, pos, mods, animating);
+        if !taken {
+            self.controls.drag(&mut self.camera, pos);
+        }
+    }
+
+    pub fn mouse_up(&mut self, pos: [f32; 2], _button: MouseButton) {
+        self.mouse = Some(pos);
+        let mods = self.mods();
+        let overview = self.map_overview();
+        let current = self.placer.current();
+        let canvas = Canvas::new(&mut self.scratch, &mut self.assets, self.camera, self.dpr);
+        let action = self.hud.mouse_up(
+            &canvas,
+            pos,
+            &mut self.world,
+            &mut self.extras,
+            current,
+            overview,
+            self.realtime,
+        );
+        self.controls.stop_drag();
+        self.placer
+            .mouse_up(&mut self.world, &self.camera, self.mouse, mods);
+        self.apply(action);
+    }
+
+    pub fn mouse_left(&mut self) {
+        self.mouse = None;
+    }
+
+    /// The wheel: `zoom_in` for `deltaY < 0`.
+    pub fn wheel(&mut self, zoom_in: bool) {
+        if self.hud.blocking_overlay_open() {
+            return;
+        }
+        self.controls.wheel(&mut self.camera, zoom_in, self.mouse);
+    }
+
+    // ---- frames ----------------------------------------------------------
+
+    /// Advances the game by `dt_ms` of real time.
+    pub fn frame(&mut self, dt_ms: f64) {
+        let dt_ms = dt_ms.clamp(0.0, 1000.0);
+        self.realtime += dt_ms / 1000.0;
+        self.world.advance(dt_ms);
+
+        let overlay = self.hud.blocking_overlay_open();
+        let held = |k| !overlay && self.pressed.contains(&k);
+        let keys = MoveKeys {
+            up: held(bindings::MAP_MOVE_UP),
+            down: held(bindings::MAP_MOVE_DOWN),
+            left: held(bindings::MAP_MOVE_LEFT),
+            right: held(bindings::MAP_MOVE_RIGHT),
+            faster: held(bindings::MAP_MOVE_FASTER),
+        };
+        let edge_pan = self.focused && !overlay;
+        self.controls
+            .update(&mut self.camera, dt_ms as f32, keys, self.mouse, edge_pan);
+
+        let mods = self.mods();
+        let animating = self.camera_animating();
+        self.placer.update(
+            &mut self.world,
+            &self.camera,
+            self.mouse,
+            mods,
+            animating,
+            overlay,
+        );
+        self.hud.on_selection_changed(self.placer.current());
+        self.hud.update(&self.world, self.realtime);
+
+        if self.savegame.is_some()
+            && self.realtime - self.last_save >= AUTOSAVE_SECONDS
+            && let Err(e) = self.save()
+        {
+            eprintln!("autosave failed: {e}");
+            self.last_save = self.realtime;
+        }
+        self.scene.prepare(&mut self.world, &self.camera);
+    }
+
+    /// Builds this frame's draw list.
+    pub fn draw(&mut self) -> &DrawList {
+        self.list.clear();
+        self.assets.begin_frame();
+        let mods = self.mods();
+        let overview = self.map_overview();
+        let mut canvas = Canvas::new(&mut self.list, &mut self.assets, self.camera, self.dpr);
+        self.scene.draw(&mut canvas, &self.world, self.realtime);
+        self.placer
+            .draw(&mut canvas, &self.world, self.mouse, mods, self.realtime);
+        self.hud.draw(
+            &mut canvas,
+            &self.world,
+            &self.extras,
+            self.placer.current(),
+            self.mouse,
+            overview,
+            self.realtime,
+        );
+        &self.list
+    }
+}
+
+/// The building a toolbar key selects (`KEYMAPPINGS.buildings`).
+pub fn building_for_key(key: Key) -> Option<MetaBuilding> {
+    hud::PRIMARY
+        .iter()
+        .chain(hud::SECONDARY.iter())
+        .find_map(|e| match e {
+            hud::ToolbarEntry::Building(b) if bindings::building_key(b.id()) == Some(key) => {
+                Some(*b)
+            }
+            _ => None,
+        })
+}

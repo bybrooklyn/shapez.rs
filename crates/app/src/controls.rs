@@ -1,0 +1,308 @@
+//! Moving the camera: dragging with inertia, the mouse wheel, the keyboard,
+//! screen-edge panning, and animated zoom and centering (`camera.js`).
+
+use shapez_render::camera::{Camera, MAX_ZOOM, MIN_ZOOM};
+
+const VELOCITY_SMOOTHING: f32 = 0.5;
+const VELOCITY_FADE: f32 = 0.98;
+const VELOCITY_STRENGTH: f32 = 0.4;
+const VELOCITY_MAX: f32 = 20.0;
+const TICKS_BEFORE_ERASING_VELOCITY: u32 = 10;
+
+/// `scrollWheelSensitivities` "regular" and `movementSpeeds` "regular".
+const SCROLL_WHEEL_SENSITIVITY: f32 = 1.0;
+const MOVEMENT_SPEED: f32 = 1.0;
+
+/// Which movement keys are held.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct MoveKeys {
+    pub up: bool,
+    pub down: bool,
+    pub left: bool,
+    pub right: bool,
+    pub faster: bool,
+}
+
+/// The camera's input state (the parts of upstream's `Camera` that aren't
+/// the view itself).
+#[derive(Debug, Clone, Default)]
+pub struct CameraControls {
+    pub currently_moving: bool,
+    last_moving_position: Option<[f32; 2]>,
+    last_moving_position_last_tick: Option<[f32; 2]>,
+    num_ticks_standing_still: u32,
+    update_time_bucket: f32,
+    touch_post_move_velocity: [f32; 2],
+    /// `desiredCenter`: where an animation is taking the camera.
+    pub desired_center: Option<[f32; 2]>,
+    /// `desiredZoom`.
+    pub desired_zoom: Option<f32>,
+}
+
+fn clamp_zoom(z: f32) -> f32 {
+    z.clamp(MIN_ZOOM, MAX_ZOOM)
+}
+
+impl CameraControls {
+    /// `combinedSingleTouchStartHandler` after nobody else took the press.
+    pub fn start_drag(&mut self, pos: [f32; 2]) {
+        self.touch_post_move_velocity = [0.0, 0.0];
+        self.currently_moving = true;
+        self.last_moving_position = Some(pos);
+        self.last_moving_position_last_tick = None;
+        self.num_ticks_standing_still = 0;
+    }
+
+    /// `combinedSingleTouchMoveHandler` after nobody else took the move.
+    pub fn drag(&mut self, camera: &mut Camera, pos: [f32; 2]) {
+        if !self.currently_moving {
+            return;
+        }
+        let last = self.last_moving_position.unwrap_or(pos);
+        let delta = [
+            (last[0] - pos[0]) / camera.zoom,
+            (last[1] - pos[1]) / camera.zoom,
+        ];
+        camera.center[0] += delta[0];
+        camera.center[1] += delta[1];
+        let v = &mut self.touch_post_move_velocity;
+        v[0] = v[0] * VELOCITY_SMOOTHING + delta[0] * (1.0 - VELOCITY_SMOOTHING);
+        v[1] = v[1] * VELOCITY_SMOOTHING + delta[1] * (1.0 - VELOCITY_SMOOTHING);
+        self.last_moving_position = Some(pos);
+        self.desired_center = None;
+    }
+
+    /// `combinedSingleTouchStopHandler`.
+    pub fn stop_drag(&mut self) {
+        if self.currently_moving {
+            self.currently_moving = false;
+            self.last_moving_position = None;
+            self.last_moving_position_last_tick = None;
+            self.num_ticks_standing_still = 0;
+        }
+    }
+
+    /// `onMouseWheel`: zooms towards the cursor (`zoomToCursor` is on by
+    /// default). `zoom_in` is `deltaY < 0`.
+    pub fn wheel(&mut self, camera: &mut Camera, zoom_in: bool, mouse: Option<[f32; 2]>) {
+        let prev = camera.zoom;
+        let scale = 1.0 + 0.15 * SCROLL_WHEEL_SENSITIVITY;
+        camera.zoom = clamp_zoom(if zoom_in {
+            camera.zoom * scale
+        } else {
+            camera.zoom / scale
+        });
+        self.desired_zoom = None;
+        if let Some(m) = mouse {
+            let (wx, wy) = camera.screen_to_world(m[0], m[1]);
+            let actual = camera.zoom / prev - 1.0;
+            camera.center[0] += (wx - camera.center[0]) * actual;
+            camera.center[1] += (wy - camera.center[1]) * actual;
+            self.desired_center = None;
+        }
+    }
+
+    /// `mapZoomIn` / `mapZoomOut`.
+    pub fn zoom_key(&mut self, camera: &Camera, zoom_in: bool) {
+        let z = if zoom_in {
+            camera.zoom * 1.2
+        } else {
+            camera.zoom / 1.2
+        };
+        self.desired_zoom = Some(clamp_zoom(z));
+    }
+
+    /// `centerOnMap`.
+    pub fn center_on_map(&mut self) {
+        self.desired_center = Some([0.0, 0.0]);
+    }
+
+    /// `update(dt)`: runs the camera physics at 240 steps per second.
+    /// `edge_pan` is whether screen-edge panning may run this frame (window
+    /// focused, no dialog open).
+    pub fn update(
+        &mut self,
+        camera: &mut Camera,
+        dt_ms: f32,
+        keys: MoveKeys,
+        mouse: Option<[f32; 2]>,
+        edge_pan: bool,
+    ) {
+        self.update_time_bucket += dt_ms.min(33.0);
+        let step = 1000.0 / (60.0 * 4.0);
+        while self.update_time_bucket > step {
+            self.update_time_bucket -= step;
+            self.update_panning(camera, step);
+            if edge_pan {
+                self.update_mouse_panning(camera, step, mouse);
+            }
+            self.update_zooming(camera);
+            self.update_centering(camera, step);
+            self.update_keyboard_force(camera, step, keys);
+        }
+        camera.zoom = clamp_zoom(camera.zoom);
+    }
+
+    fn update_panning(&mut self, camera: &mut Camera, _dt: f32) {
+        let v = &mut self.touch_post_move_velocity;
+        v[0] *= VELOCITY_FADE;
+        v[1] *= VELOCITY_FADE;
+        if self.currently_moving && self.desired_center.is_none() {
+            if self.last_moving_position_last_tick.is_some()
+                && self.last_moving_position_last_tick == self.last_moving_position
+            {
+                self.num_ticks_standing_still += 1;
+            } else {
+                self.num_ticks_standing_still = 0;
+            }
+            self.last_moving_position_last_tick = self.last_moving_position;
+            if self.num_ticks_standing_still >= TICKS_BEFORE_ERASING_VELOCITY {
+                *v = [0.0, 0.0];
+            }
+        }
+        if !self.currently_moving {
+            let len = (v[0] * v[0] + v[1] * v[1]).sqrt();
+            if len >= VELOCITY_MAX {
+                v[0] = v[0] * VELOCITY_MAX / len;
+                v[1] = v[1] * VELOCITY_MAX / len;
+            }
+            camera.center[0] += v[0] * VELOCITY_STRENGTH;
+            camera.center[1] += v[1] * VELOCITY_STRENGTH;
+            // desiredPan is always zero outside the puzzle editor.
+        }
+    }
+
+    fn update_mouse_panning(&mut self, camera: &mut Camera, dt: f32, mouse: Option<[f32; 2]>) {
+        let Some(m) = mouse else { return };
+        if self.desired_center.is_some() || self.desired_zoom.is_some() || self.currently_moving {
+            return;
+        }
+        let [w, h] = camera.viewport;
+        if m[0] < 0.0 || m[1] < 0.0 || m[0] > w || m[1] > h {
+            return;
+        }
+        let area = 2.0;
+        let mut pan = [0.0f32, 0.0];
+        if m[0] < area {
+            pan[0] -= 1.0;
+        }
+        if m[0] > w - area {
+            pan[0] += 1.0;
+        }
+        if m[1] < area {
+            pan[1] -= 1.0;
+        }
+        if m[1] > h - area {
+            pan[1] += 1.0;
+        }
+        let f = 0.5 * dt / camera.zoom * MOVEMENT_SPEED;
+        camera.center[0] += pan[0] * f;
+        camera.center[1] += pan[1] * f;
+    }
+
+    fn update_zooming(&mut self, camera: &mut Camera) {
+        if let Some(desired) = self.desired_zoom {
+            let diff = camera.zoom - desired;
+            if diff.abs() > 0.0001 {
+                let fade = if diff > 0.0 { 0.9 } else { 0.94 };
+                camera.zoom = camera.zoom * fade + desired * (1.0 - fade);
+            } else {
+                camera.zoom = desired;
+                self.desired_zoom = None;
+            }
+        }
+    }
+
+    fn update_centering(&mut self, camera: &mut Camera, dt: f32) {
+        if self.currently_moving {
+            return;
+        }
+        if let Some(desired) = self.desired_center {
+            let d = [desired[0] - camera.center[0], desired[1] - camera.center[1]];
+            let len = (d[0] * d[0] + d[1] * d[1]).sqrt();
+            if len > 1.0 / camera.zoom {
+                let f = (dt * 0.008).min(1.0);
+                camera.center[0] += d[0] * f;
+                camera.center[1] += d[1] * f;
+            } else {
+                self.desired_center = None;
+            }
+        }
+    }
+
+    fn update_keyboard_force(&mut self, camera: &mut Camera, dt: f32, keys: MoveKeys) {
+        if self.currently_moving || self.desired_center.is_some() {
+            return;
+        }
+        let limiting = camera.viewport[0].min(camera.viewport[1]);
+        let amount = (limiting / 2048.0) * dt / camera.zoom;
+        let mut fx = 0.0;
+        let mut fy = 0.0;
+        if keys.up {
+            fy -= 1.0;
+        }
+        if keys.down {
+            fy += 1.0;
+        }
+        if keys.left {
+            fx -= 1.0;
+        }
+        if keys.right {
+            fx += 1.0;
+        }
+        let speed = MOVEMENT_SPEED * if keys.faster { 4.0 } else { 1.0 };
+        camera.center[0] += amount * fx * speed;
+        camera.center[1] += amount * fy * speed;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keyboard_moves_by_upstreams_rate() {
+        // 1280x720 at zoom 1: 720 / 2048 px per ms, 1 second -> ~351.6 px.
+        let mut cam = Camera::new([1280.0, 720.0]);
+        cam.zoom = 1.0;
+        let mut c = CameraControls::default();
+        let keys = MoveKeys {
+            right: true,
+            ..Default::default()
+        };
+        for _ in 0..60 {
+            c.update(&mut cam, 1000.0 / 60.0, keys, None, false);
+        }
+        let expected = 720.0 / 2048.0 * 1000.0;
+        // The bucket keeps up to one step back.
+        assert!(
+            (cam.center[0] - expected).abs() < 720.0 / 2048.0 * 4.2 + 0.01,
+            "{}",
+            cam.center[0]
+        );
+    }
+
+    #[test]
+    fn wheel_keeps_the_point_under_the_cursor() {
+        let mut cam = Camera::new([1280.0, 720.0]);
+        let mut c = CameraControls::default();
+        let mouse = [300.0, 200.0];
+        let before = cam.screen_to_world(mouse[0], mouse[1]);
+        c.wheel(&mut cam, true, Some(mouse));
+        let after = cam.screen_to_world(mouse[0], mouse[1]);
+        assert!((before.0 - after.0).abs() < 1e-3 && (before.1 - after.1).abs() < 1e-3);
+    }
+
+    #[test]
+    fn drag_moves_the_map_with_the_mouse_and_coasts() {
+        let mut cam = Camera::new([1280.0, 720.0]);
+        cam.zoom = 2.0;
+        let mut c = CameraControls::default();
+        c.start_drag([100.0, 100.0]);
+        c.drag(&mut cam, [60.0, 100.0]);
+        assert_eq!(cam.center, [20.0, 0.0]);
+        c.stop_drag();
+        c.update(&mut cam, 16.0, MoveKeys::default(), None, false);
+        assert!(cam.center[0] > 20.0, "keeps coasting");
+    }
+}

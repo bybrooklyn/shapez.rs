@@ -1,0 +1,22 @@
+[package]
+name = "shapez-app"
+description = "The shapez.rs game: window, input, HUD and the game loop around the simulation and the renderer."
+version.workspace = true
+edition.workspace = true
+# The renderer needs 1.97 (wesl).
+rust-version = "1.97"
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[[bin]]
+name = "shapez"
+path = "src/main.rs"
+
+[dependencies]
+shapez-sim = { path = "../sim" }
+shapez-save = { path = "../save" }
+shapez-render = { path = "../render" }
+wgpu = "31"
+winit = "0.30"
+pollster = "1"

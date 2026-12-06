@@ -1,0 +1,9 @@
+//! The shapez.rs game around the simulation and the renderer: input, the
+//! camera controls, the building placer, the HUD and the game loop. The
+//! window lives in `main.rs`; everything here can be driven by a test script.
+
+pub mod controls;
+pub mod game;
+pub mod hud;
+pub mod input;
+pub mod placer;

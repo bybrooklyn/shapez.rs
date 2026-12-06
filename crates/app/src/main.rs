@@ -1,0 +1,440 @@
+//! The game window: `shapez [--saves DIR] [--new]`.
+//!
+//! Opens the most recent savegame in the saves folder (or starts a new game
+//! there), runs the game loop at the display's refresh rate and saves when
+//! the window closes.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Instant;
+
+use shapez_app::game::{Game, Savegame};
+use shapez_app::input::{Key, MouseButton};
+use shapez_render::assets::{ATLAS_MIPS, ATLAS_SIZE, Assets};
+use shapez_render::gpu::{Gpu, SpriteRenderer};
+use shapez_save::store::SaveStore;
+use winit::application::ApplicationHandler;
+use winit::dpi::LogicalSize;
+use winit::event::{ElementState, MouseScrollDelta, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::keyboard::{Key as WKey, KeyCode, NamedKey, PhysicalKey};
+use winit::window::{Window, WindowId};
+
+struct Options {
+    saves: PathBuf,
+    new_game: bool,
+    /// Close after this many frames (for smoke tests).
+    frames: Option<u64>,
+}
+
+fn options() -> Result<Options, String> {
+    let mut saves = shapez_save::store::default_saves_dir();
+    let mut new_game = false;
+    let mut frames = None;
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--saves" => saves = Some(args.next().ok_or("--saves needs a folder")?.into()),
+            "--new" => new_game = true,
+            "--frames" => {
+                frames = Some(
+                    args.next()
+                        .and_then(|n| n.parse().ok())
+                        .ok_or("--frames needs a number")?,
+                )
+            }
+            "-h" | "--help" => {
+                println!("usage: shapez [--saves DIR] [--new]");
+                std::process::exit(0);
+            }
+            other => return Err(format!("unknown argument {other}")),
+        }
+    }
+    Ok(Options {
+        saves: saves.ok_or("no folder for savegames; pass --saves DIR")?,
+        new_game,
+        frames,
+    })
+}
+
+/// The window, the GPU and the game, once the window exists.
+struct Running {
+    window: Arc<Window>,
+    surface: wgpu::Surface<'static>,
+    config: wgpu::SurfaceConfiguration,
+    view_format: wgpu::TextureFormat,
+    gpu: Gpu,
+    renderer: SpriteRenderer,
+    game: Game,
+    /// Whether the surface is configured and can be drawn into.
+    surface_ok: bool,
+    last_frame: Instant,
+    frames: u64,
+}
+
+struct App {
+    options: Options,
+    running: Option<Running>,
+    error: Option<String>,
+}
+
+impl App {
+    fn start(&mut self, event_loop: &ActiveEventLoop) -> Result<Running, String> {
+        let window = Arc::new(
+            event_loop
+                .create_window(
+                    Window::default_attributes()
+                        .with_title("shapez.rs")
+                        .with_inner_size(LogicalSize::new(1280.0, 720.0))
+                        .with_min_inner_size(LogicalSize::new(640.0, 360.0)),
+                )
+                .map_err(|e| format!("could not open a window: {e}"))?,
+        );
+        let instance = wgpu::Instance::default();
+        let surface = instance
+            .create_surface(window.clone())
+            .map_err(|e| format!("could not draw into the window: {e}"))?;
+        let gpu = pollster::block_on(Gpu::new(instance, Some(&surface))).map_err(|e| e.0)?;
+        let info = gpu.adapter.get_info();
+        eprintln!("shapez: drawing with {} ({:?})", info.name, info.backend);
+        let caps = surface.get_capabilities(&gpu.adapter);
+        // The renderer blends like a canvas: in sRGB values, without the
+        // hardware's linear conversion.
+        let format = caps
+            .formats
+            .iter()
+            .copied()
+            .find(|f| {
+                matches!(
+                    f,
+                    wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Rgba8Unorm
+                )
+            })
+            .or_else(|| caps.formats.first().copied())
+            .ok_or("the window has no usable pixel format")?;
+        let view_format = format.remove_srgb_suffix();
+        let size = window.inner_size();
+        let config = wgpu::SurfaceConfiguration {
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            format,
+            width: size.width.max(1),
+            height: size.height.max(1),
+            color_space: wgpu::SurfaceColorSpace::Auto,
+            present_mode: wgpu::PresentMode::AutoVsync,
+            desired_maximum_frame_latency: 2,
+            alpha_mode: caps
+                .alpha_modes
+                .first()
+                .copied()
+                .unwrap_or(wgpu::CompositeAlphaMode::Auto),
+            view_formats: if view_format != format {
+                vec![view_format]
+            } else {
+                vec![]
+            },
+        };
+        configure(&gpu, &surface, &config)?;
+        let renderer = SpriteRenderer::new(&gpu, view_format, ATLAS_SIZE, ATLAS_MIPS);
+
+        let assets = Assets::load_default().map_err(|e| format!("could not load assets: {e}"))?;
+        let dpr = window.scale_factor() as f32;
+        let viewport = logical(size.width, size.height, dpr);
+        let seed = (shapez_save::store::now_ms() as i64) % 1_000_000_000;
+        let game = if self.options.new_game {
+            let mut game = Game::new_game(seed, assets, viewport, dpr);
+            game.savegame = Some(Savegame {
+                store: SaveStore::open(self.options.saves.clone()).map_err(|e| e.to_string())?,
+                internal_id: None,
+            });
+            game
+        } else {
+            Game::open_latest(self.options.saves.clone(), assets, viewport, dpr, seed)?
+        };
+        Ok(Running {
+            window,
+            surface,
+            config,
+            view_format,
+            gpu,
+            renderer,
+            game,
+            surface_ok: true,
+            last_frame: Instant::now(),
+            frames: 0,
+        })
+    }
+}
+
+/// Configures `surface`, reporting a failure instead of panicking (a surface
+/// can go away with its window).
+fn configure(
+    gpu: &Gpu,
+    surface: &wgpu::Surface<'_>,
+    config: &wgpu::SurfaceConfiguration,
+) -> Result<(), String> {
+    let scope = gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
+    surface.configure(&gpu.device, config);
+    match pollster::block_on(scope.pop()) {
+        Some(e) => Err(e.to_string()),
+        None => Ok(()),
+    }
+}
+
+fn logical(width: u32, height: u32, dpr: f32) -> [f32; 2] {
+    [width.max(1) as f32 / dpr, height.max(1) as f32 / dpr]
+}
+
+/// The game's key for a key event (`keyCode` as upstream reads it: letters
+/// by the layout, digits and punctuation by position).
+fn key_of(physical: PhysicalKey, logical_key: &WKey) -> Option<Key> {
+    if let PhysicalKey::Code(code) = physical {
+        let key = match code {
+            KeyCode::Digit0 => Some(Key::Char('0')),
+            KeyCode::Digit1 => Some(Key::Char('1')),
+            KeyCode::Digit2 => Some(Key::Char('2')),
+            KeyCode::Digit3 => Some(Key::Char('3')),
+            KeyCode::Digit4 => Some(Key::Char('4')),
+            KeyCode::Digit5 => Some(Key::Char('5')),
+            KeyCode::Digit6 => Some(Key::Char('6')),
+            KeyCode::Digit7 => Some(Key::Char('7')),
+            KeyCode::Digit8 => Some(Key::Char('8')),
+            KeyCode::Digit9 => Some(Key::Char('9')),
+            KeyCode::Equal | KeyCode::NumpadAdd => Some(Key::Plus),
+            KeyCode::Minus | KeyCode::NumpadSubtract => Some(Key::Minus),
+            KeyCode::ShiftLeft | KeyCode::ShiftRight => Some(Key::Shift),
+            KeyCode::ControlLeft | KeyCode::ControlRight => Some(Key::Ctrl),
+            KeyCode::AltLeft | KeyCode::AltRight => Some(Key::Alt),
+            _ => None,
+        };
+        if key.is_some() {
+            return key;
+        }
+    }
+    match logical_key {
+        WKey::Named(named) => Some(match named {
+            NamedKey::Escape => Key::Escape,
+            NamedKey::Enter => Key::Enter,
+            NamedKey::Space => Key::Space,
+            NamedKey::Tab => Key::Tab,
+            NamedKey::ArrowUp => Key::ArrowUp,
+            NamedKey::ArrowDown => Key::ArrowDown,
+            NamedKey::ArrowLeft => Key::ArrowLeft,
+            NamedKey::ArrowRight => Key::ArrowRight,
+            NamedKey::F2 => Key::F2,
+            _ => return None,
+        }),
+        WKey::Character(s) => {
+            let mut chars = s.chars();
+            let c = chars.next()?;
+            if chars.next().is_some() || !c.is_ascii_alphabetic() {
+                return None;
+            }
+            Some(Key::ch(c))
+        }
+        _ => None,
+    }
+}
+
+impl Running {
+    fn redraw(&mut self) {
+        let now = Instant::now();
+        let dt = now.duration_since(self.last_frame).as_secs_f64() * 1000.0;
+        self.last_frame = now;
+        self.game.frame(dt);
+        let camera = self.game.camera;
+        self.game.draw();
+        self.renderer
+            .upload(&self.gpu, &self.game.assets.atlas.take_uploads());
+        self.frames += 1;
+        if !self.surface_ok {
+            return;
+        }
+        match self.surface.get_current_texture() {
+            wgpu::CurrentSurfaceTexture::Success(frame)
+            | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => {
+                let view = frame.texture.create_view(&wgpu::TextureViewDescriptor {
+                    format: Some(self.view_format),
+                    ..Default::default()
+                });
+                let mut encoder = self
+                    .gpu
+                    .device
+                    .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+                self.renderer.draw(
+                    &self.gpu,
+                    &mut encoder,
+                    &view,
+                    [0.0, 0.0, 0.0, 1.0],
+                    &camera,
+                    &self.game.list,
+                );
+                self.gpu.queue.submit([encoder.finish()]);
+                self.window.pre_present_notify();
+                self.gpu.queue.present(frame);
+            }
+            wgpu::CurrentSurfaceTexture::Outdated => {
+                self.reconfigure();
+            }
+            wgpu::CurrentSurfaceTexture::Lost => {
+                // A lost surface has to be made again.
+                match self.gpu.instance.create_surface(self.window.clone()) {
+                    Ok(surface) => {
+                        self.surface = surface;
+                        self.reconfigure();
+                    }
+                    Err(e) => {
+                        eprintln!("shapez: lost the window's surface: {e}");
+                        self.surface_ok = false;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn reconfigure(&mut self) {
+        match configure(&self.gpu, &self.surface, &self.config) {
+            Ok(()) => self.surface_ok = true,
+            Err(e) => {
+                if self.surface_ok {
+                    eprintln!("shapez: can't draw into the window: {e}");
+                }
+                self.surface_ok = false;
+            }
+        }
+    }
+}
+
+impl ApplicationHandler for App {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.running.is_some() {
+            return;
+        }
+        match self.start(event_loop) {
+            Ok(running) => {
+                running.window.request_redraw();
+                self.running = Some(running);
+            }
+            Err(e) => {
+                self.error = Some(e);
+                event_loop.exit();
+            }
+        }
+    }
+
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        let Some(r) = &mut self.running else { return };
+        match event {
+            WindowEvent::CloseRequested | WindowEvent::Destroyed => {
+                if let Err(e) = r.game.save() {
+                    eprintln!("saving failed: {e}");
+                }
+                event_loop.exit();
+            }
+            WindowEvent::Resized(size) => {
+                r.config.width = size.width.max(1);
+                r.config.height = size.height.max(1);
+                r.reconfigure();
+                let dpr = r.window.scale_factor() as f32;
+                r.game.resize(logical(size.width, size.height, dpr), dpr);
+                r.window.request_redraw();
+            }
+            WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+                let size = r.window.inner_size();
+                let dpr = scale_factor as f32;
+                r.game.resize(logical(size.width, size.height, dpr), dpr);
+            }
+            WindowEvent::Focused(focused) => {
+                r.game.focused = focused;
+                if !focused {
+                    r.game.release_all_keys();
+                }
+            }
+            WindowEvent::KeyboardInput { event, .. } => {
+                if let Some(key) = key_of(event.physical_key, &event.logical_key) {
+                    match event.state {
+                        ElementState::Pressed => r.game.key_down(key),
+                        ElementState::Released => r.game.key_up(key),
+                    }
+                }
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                let dpr = r.window.scale_factor();
+                r.game
+                    .mouse_move([(position.x / dpr) as f32, (position.y / dpr) as f32]);
+            }
+            WindowEvent::CursorLeft { .. } => r.game.mouse_left(),
+            WindowEvent::MouseInput { state, button, .. } => {
+                let button = match button {
+                    winit::event::MouseButton::Left => MouseButton::Left,
+                    winit::event::MouseButton::Right => MouseButton::Right,
+                    winit::event::MouseButton::Middle => MouseButton::Middle,
+                    _ => return,
+                };
+                let Some(pos) = r.game.mouse else { return };
+                match state {
+                    ElementState::Pressed => r.game.mouse_down(pos, button),
+                    ElementState::Released => r.game.mouse_up(pos, button),
+                }
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                let y = match delta {
+                    MouseScrollDelta::LineDelta(_, y) => y as f64,
+                    MouseScrollDelta::PixelDelta(p) => p.y,
+                };
+                if y != 0.0 {
+                    // winit's positive y scrolls up: the browser's deltaY < 0.
+                    r.game.wheel(y > 0.0);
+                }
+            }
+            WindowEvent::RedrawRequested => {
+                r.redraw();
+                if self.options.frames.is_some_and(|n| r.frames >= n) {
+                    println!(
+                        "ran {} frames, {} sprites in the last one",
+                        r.frames,
+                        r.game.list.len()
+                    );
+                    if let Err(e) = r.game.save() {
+                        eprintln!("saving failed: {e}");
+                    }
+                    event_loop.exit();
+                    return;
+                }
+                r.window.request_redraw();
+            }
+            _ => {}
+        }
+    }
+}
+
+fn main() {
+    let options = match options() {
+        Ok(o) => o,
+        Err(e) => {
+            eprintln!("shapez: {e}");
+            std::process::exit(2);
+        }
+    };
+    let event_loop = match EventLoop::new() {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("shapez: no display: {e}");
+            std::process::exit(1);
+        }
+    };
+    event_loop.set_control_flow(ControlFlow::Wait);
+    let mut app = App {
+        options,
+        running: None,
+        error: None,
+    };
+    if let Err(e) = event_loop.run_app(&mut app) {
+        eprintln!("shapez: {e}");
+        std::process::exit(1);
+    }
+    if let Some(e) = app.error {
+        eprintln!("shapez: {e}");
+        std::process::exit(1);
+    }
+}

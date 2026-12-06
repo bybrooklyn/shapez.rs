@@ -1,0 +1,1684 @@
+//! The in-game HUD: the buildings toolbar, the pinned shapes (the current
+//! goal first), the game menu, the upgrades shop, the level-complete screen
+//! and the notifications.
+//!
+//! Upstream builds these from HTML and CSS; here every box is computed from
+//! the same CSS values in `rem` (see [`rem_for`]) and drawn on the canvas.
+//! The same layout functions serve drawing and hit testing, so what you see
+//! is what you click.
+
+use shapez_render::canvas::Canvas;
+use shapez_render::draw::{Rect, Rgba, Space};
+use shapez_render::format::{format_big_number, js_to_fixed};
+use shapez_render::strings;
+use shapez_render::text::Align;
+use shapez_sim::World;
+use shapez_sim::building::MetaBuilding;
+use shapez_sim::levels::{REGULAR_MODE_LEVELS, Reward, UpgradeId, upgrades};
+use shapez_sim::save::SaveExtras;
+use shapez_sim::shape::Shape;
+
+const S: Space = Space::Screen;
+
+/// The CSS root font size for a window of `viewport` CSS pixels
+/// (`Application.onResize`): `min(w, h) / 1000 * 1.9`, clamped to 0.1..10,
+/// times 10, rounded to two decimals.
+pub fn rem_for(viewport: [f32; 2]) -> f32 {
+    let base = (viewport[0].min(viewport[1]) / 1000.0 * 1.9).clamp(0.1, 10.0) * 10.0;
+    (base * 100.0).round() / 100.0
+}
+
+/// `getBlueprintShapeKey()` in the regular game mode.
+pub const BLUEPRINT_SHAPE: &str = "CbCbCbRb:CwCwCwCw";
+
+/// How long a notification stays (`notificationDuration`).
+const NOTIFICATION_SECONDS: f64 = 3.0;
+/// The unlock screen's button stays locked this long (`buttonShowTimeout`).
+const UNLOCK_BUTTON_DELAY: f64 = 1.5;
+
+// ---- colors (variables.scss and the part's own CSS) ----------------------
+
+const BODY_TEXT: Rgba = Rgba::hex(0x555555);
+const GREEN: Rgba = Rgba::hex(0x66bb6a);
+const BLUE: Rgba = Rgba::from_rgba(74, 151, 223, 1.0);
+/// `rgba(lighten($colorBlueBright, 9%), 0.4)` (lightness in HSL).
+const SELECTED_BG: Rgba = Rgba::from_rgba(113, 173, 230, 0.4);
+const HOVER_BG: Rgba = Rgba::from_rgba(30, 40, 90, 0.1);
+/// `rgba($ingameHudBg, 0.07)`: Sass replaces the alpha.
+const TOOLBAR_BG: Rgba = Rgba::from_rgba(0x33, 0x34, 0x3b, 0.07);
+const MODAL_BG: Rgba = Rgba::from_rgba(160, 165, 180, 0.8);
+const PINNED_TEXT: Rgba = Rgba::hex(0x333438);
+const TIER_COLORS: [Rgba; 7] = [
+    Rgba::from_rgba(73, 186, 190, 1.0),
+    Rgba::from_rgba(88, 110, 207, 1.0),
+    Rgba::from_rgba(189, 100, 192, 1.0),
+    Rgba::from_rgba(117, 192, 98, 1.0),
+    Rgba::from_rgba(243, 77, 48, 1.0),
+    Rgba::from_rgba(255, 209, 6, 1.0),
+    Rgba::from_rgba(44, 41, 46, 1.0),
+];
+
+// ---- the toolbar's buildings ---------------------------------------------
+
+/// A toolbar slot: a building the simulation has, or one it doesn't have
+/// yet (wires buildings), which always shows as locked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolbarEntry {
+    Building(MetaBuilding),
+    NotPorted(&'static str),
+}
+
+impl ToolbarEntry {
+    fn id(self) -> &'static str {
+        match self {
+            ToolbarEntry::Building(b) => b.id(),
+            ToolbarEntry::NotPorted(id) => id,
+        }
+    }
+}
+
+/// `HUDBuildingsToolbar.primaryBuildings` without the buildings the regular
+/// mode hides (constant producer, goal acceptor, block, item producer).
+pub const PRIMARY: [ToolbarEntry; 10] = [
+    ToolbarEntry::Building(MetaBuilding::Belt),
+    ToolbarEntry::Building(MetaBuilding::Balancer),
+    ToolbarEntry::Building(MetaBuilding::UndergroundBelt),
+    ToolbarEntry::Building(MetaBuilding::Miner),
+    ToolbarEntry::Building(MetaBuilding::Cutter),
+    ToolbarEntry::Building(MetaBuilding::Rotator),
+    ToolbarEntry::Building(MetaBuilding::Stacker),
+    ToolbarEntry::Building(MetaBuilding::Mixer),
+    ToolbarEntry::Building(MetaBuilding::Painter),
+    ToolbarEntry::Building(MetaBuilding::Trash),
+];
+
+/// `secondaryBuildings`.
+pub const SECONDARY: [ToolbarEntry; 5] = [
+    ToolbarEntry::Building(MetaBuilding::Storage),
+    ToolbarEntry::NotPorted("reader"),
+    ToolbarEntry::NotPorted("lever"),
+    ToolbarEntry::NotPorted("filter"),
+    ToolbarEntry::NotPorted("display"),
+];
+
+fn entry(index: usize) -> ToolbarEntry {
+    if index < PRIMARY.len() {
+        PRIMARY[index]
+    } else {
+        SECONDARY[index - PRIMARY.len()]
+    }
+}
+
+fn entry_unlocked(e: ToolbarEntry, world: &World) -> bool {
+    match e {
+        ToolbarEntry::Building(b) => b.is_unlocked(&world.hub_goals),
+        ToolbarEntry::NotPorted(_) => false,
+    }
+}
+
+/// The toolbar index of a building.
+pub fn toolbar_index(building: MetaBuilding) -> Option<usize> {
+    (0..PRIMARY.len() + SECONDARY.len()).find(|&i| entry(i) == ToolbarEntry::Building(building))
+}
+
+/// `enumHubGoalRewardsToContentUnlocked`: the `building_tutorials` pictures
+/// the level-complete screen shows (after `resources.scss` maps shared
+/// pictures).
+pub fn reward_pictures(reward: Reward) -> &'static [&'static str] {
+    match reward {
+        Reward::CutterAndTrash => &["cutter"],
+        Reward::Rotator => &["rotator"],
+        Reward::Painter => &["painter"],
+        Reward::Mixer => &["mixer"],
+        Reward::Stacker => &["stacker"],
+        Reward::Balancer => &["balancer"],
+        Reward::Tunnel => &["underground_belt"],
+        Reward::RotatorCcw => &["rotator-ccw"],
+        Reward::Rotator180 => &["rotator-rotate180"],
+        Reward::MinerChainable => &["miner-chainable"],
+        Reward::UndergroundBeltTier2 => &["underground_belt-tier2"],
+        Reward::Splitter => &["balancer-splitter"],
+        Reward::Merger => &["balancer-merger"],
+        Reward::CutterQuad => &["cutter-quad"],
+        Reward::PainterDouble => &["painter-double"],
+        Reward::Storage => &["storage"],
+        Reward::BeltReader => &["reader"],
+        Reward::Display => &["display"],
+        Reward::ConstantSignal => &["constant_signal"],
+        Reward::LogicGates => &["logic_gate-and"],
+        Reward::Filter => &["lever"],
+        Reward::WiresPainterAndLevers => &["painter-quad"],
+        Reward::VirtualProcessing
+        | Reward::Freeplay
+        | Reward::Blueprints
+        | Reward::NoReward
+        | Reward::NoRewardFreeplay
+        | Reward::DemoEnd => &[],
+    }
+}
+
+/// `getRomanNumber`.
+pub fn roman(number: u64) -> String {
+    if number > 49 {
+        return number.to_string();
+    }
+    fn digit(d: u64, unit: &str, five: &str, ten: &str) -> String {
+        match d {
+            0 => String::new(),
+            1..=3 => unit.repeat(d as usize),
+            4 => format!("{unit}{five}"),
+            9 => format!("{unit}{ten}"),
+            _ => format!("{five}{}", digit(d - 5, unit, five, ten)),
+        }
+    }
+    let n = number;
+    "M".repeat((n / 1000) as usize)
+        + &digit((n % 1000) / 100, "C", "D", "M")
+        + &digit((n % 100) / 10, "X", "L", "C")
+        + &digit(n % 10, "I", "V", "X")
+}
+
+/// JavaScript's `String(number)` for the numbers the HUD shows.
+fn js_number(n: f64) -> String {
+    if n.fract() == 0.0 && n.abs() < 1e21 {
+        format!("{}", n as i64)
+    } else {
+        format!("{n}")
+    }
+}
+
+// ---- notifications -------------------------------------------------------
+
+/// `enumNotificationType`: picks the icon.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotificationKind {
+    Saved,
+    Upgrade,
+    Success,
+    Info,
+}
+
+impl NotificationKind {
+    fn icon(self) -> &'static str {
+        match self {
+            NotificationKind::Saved => "ui/notification_saved",
+            NotificationKind::Upgrade => "ui/notification_upgrade",
+            NotificationKind::Success => "ui/notification_success",
+            NotificationKind::Info => "ui/notification_info",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Notification {
+    pub text: String,
+    pub kind: NotificationKind,
+    pub shown_at: f64,
+}
+
+/// The level-complete screen while it shows.
+#[derive(Debug, Clone)]
+pub struct UnlockScreen {
+    pub level: u64,
+    pub reward: Reward,
+    pub shown_at: f64,
+}
+
+/// What the game has to do after a HUD click.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HudAction {
+    /// `selectBuildingForPlacement`: select this building (or none).
+    Select(Option<MetaBuilding>),
+    /// The save button.
+    Save,
+}
+
+/// Something the mouse can press.
+#[derive(Debug, Clone, PartialEq)]
+enum Target {
+    Toolbar(usize),
+    Menu(usize),
+    Unpin(String),
+    /// A pinned row that can be removed: takes the press, does nothing.
+    PinnedRow,
+    ShopClose,
+    ShopBuy(UpgradeId),
+    ShopPin(UpgradeId, usize),
+    NextLevel,
+    /// A blocking overlay's background.
+    Blocker,
+}
+
+/// The HUD's state.
+#[derive(Debug, Clone)]
+pub struct Hud {
+    pub shop_open: bool,
+    pub unlock: Option<UnlockScreen>,
+    pub notifications: Vec<Notification>,
+    /// `lastSelectedIndex` of the toolbar.
+    last_selected_index: usize,
+    last_level: u64,
+    /// `lastRenderAmount` of the shop button's badge.
+    last_badge: usize,
+    /// When the game was last saved (for the save button's animation).
+    saved_at: Option<f64>,
+    pressed: Option<Target>,
+}
+
+/// Viewport-derived sizes for one frame.
+#[derive(Debug, Clone, Copy)]
+struct Ui {
+    rem: f32,
+    w: f32,
+    h: f32,
+}
+
+impl Ui {
+    fn new(viewport: [f32; 2]) -> Ui {
+        Ui {
+            rem: rem_for(viewport),
+            w: viewport[0],
+            h: viewport[1],
+        }
+    }
+
+    fn r(&self, v: f32) -> f32 {
+        v * self.rem
+    }
+}
+
+/// A line of text in a CSS line box of height `line_h` starting at `top`.
+#[allow(clippy::too_many_arguments)]
+fn text_line(
+    canvas: &mut Canvas,
+    text: &str,
+    x: f32,
+    top: f32,
+    line_h: f32,
+    size: f32,
+    bold: bool,
+    color: Rgba,
+    align: Align,
+) {
+    let (asc, desc) = canvas.assets.font.line_metrics(size);
+    let baseline = top + (line_h - (asc + desc)) / 2.0 + asc;
+    canvas.text(S, text, x, baseline, size, bold, color, align);
+}
+
+/// Breaks `text` into lines no wider than `max_w` (at `\n` and spaces).
+fn wrap(canvas: &Canvas, text: &str, size: f32, bold: bool, max_w: f32) -> Vec<String> {
+    let mut lines = Vec::new();
+    for para in text.split('\n') {
+        let mut line = String::new();
+        for word in para.split(' ').filter(|w| !w.is_empty()) {
+            let candidate = if line.is_empty() {
+                word.to_string()
+            } else {
+                format!("{line} {word}")
+            };
+            if !line.is_empty() && canvas.measure(S, &candidate, size, bold) > max_w {
+                lines.push(std::mem::take(&mut line));
+                line = word.to_string();
+            } else {
+                line = candidate;
+            }
+        }
+        lines.push(line);
+    }
+    lines
+}
+
+/// Upstream's `ease-in-out` for keyframe segments, approximated.
+fn ease(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Samples keyframes `(at, value)` (at in 0..1) with easing per segment.
+fn keyframes(frames: &[(f32, f32)], t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    for pair in frames.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        if t <= b.0 {
+            let k = if b.0 > a.0 {
+                (t - a.0) / (b.0 - a.0)
+            } else {
+                1.0
+            };
+            return a.1 + (b.1 - a.1) * ease(k);
+        }
+    }
+    frames.last().map_or(0.0, |f| f.1)
+}
+
+/// A pinned shape row (`HUDPinnedShapes` handle).
+struct PinnedRow {
+    key: String,
+    shape: Option<Shape>,
+    class: PinnedClass,
+    throughput_only: bool,
+    removable: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PinnedClass {
+    Goal,
+    Blueprint,
+    Plain,
+}
+
+/// The layout of one upgrade row in the shop.
+struct UpgradeRow {
+    id: UpgradeId,
+    rect: Rect,
+    /// `None` at the maximum level.
+    requirements: Option<Vec<RequirementBox>>,
+    buy: Rect,
+}
+
+struct RequirementBox {
+    shape_key: &'static str,
+    amount: f64,
+    rect: Rect,
+    pin: Rect,
+}
+
+struct ShopLayout {
+    dialog: Rect,
+    title_top: f32,
+    close: Rect,
+    rows: Vec<UpgradeRow>,
+}
+
+struct UnlockLayout {
+    title_top: f32,
+    subtitle_top: f32,
+    desc_top: f32,
+    desc_lines: Vec<String>,
+    images: Vec<Rect>,
+    button: Rect,
+}
+
+impl Hud {
+    pub fn new(world: &World) -> Hud {
+        Hud {
+            shop_open: false,
+            unlock: None,
+            notifications: Vec::new(),
+            last_selected_index: 0,
+            last_level: world.hub_goals.level,
+            last_badge: 0,
+            saved_at: None,
+            pressed: None,
+        }
+    }
+
+    /// `hasBlockingOverlayOpen()`.
+    pub fn blocking_overlay_open(&self) -> bool {
+        self.shop_open || self.unlock.is_some()
+    }
+
+    /// `signals.notification.dispatch(text, type)`.
+    pub fn notify(&mut self, text: impl Into<String>, kind: NotificationKind, now: f64) {
+        self.notifications.push(Notification {
+            text: text.into(),
+            kind,
+            shown_at: now,
+        });
+    }
+
+    /// `signals.gameSaved`: the notification and the save button's bounce.
+    pub fn on_game_saved(&mut self, now: f64) {
+        self.saved_at = Some(now);
+        self.notify(
+            strings::NOTIFICATION_GAME_SAVED,
+            NotificationKind::Saved,
+            now,
+        );
+    }
+
+    pub fn open_shop(&mut self) {
+        if self.unlock.is_none() {
+            self.shop_open = true;
+        }
+    }
+
+    pub fn close_shop(&mut self) {
+        self.shop_open = false;
+    }
+
+    /// Shop button visibility: `!offerHints || level >= 3` (hints are on by
+    /// default).
+    fn shop_button_visible(world: &World) -> bool {
+        world.hub_goals.level >= 3
+    }
+
+    /// Per-frame bookkeeping: the level-complete screen, the shop badge's
+    /// notification and expiring notifications. `now` is real time in
+    /// seconds.
+    pub fn update(&mut self, world: &World, now: f64) {
+        // storyGoalCompleted(level, reward) for each level just finished.
+        let level = world.hub_goals.level;
+        while self.last_level < level {
+            let completed = self.last_level;
+            self.last_level += 1;
+            if completed == 0 {
+                continue;
+            }
+            let index = completed as usize - 1;
+            if index >= REGULAR_MODE_LEVELS.len() {
+                let text = strings::NOTIFICATION_FREEPLAY_LEVEL_COMPLETE
+                    .replace("<level>", &completed.to_string());
+                self.notify(text, NotificationKind::Success, now);
+            } else {
+                self.unlock = Some(UnlockScreen {
+                    level: completed,
+                    reward: REGULAR_MODE_LEVELS[index].reward,
+                    shown_at: now,
+                });
+                self.shop_open = false;
+            }
+        }
+        self.last_level = level;
+
+        // The shop button's badge (only while the button shows).
+        if Self::shop_button_visible(world) {
+            let amount = world.hub_goals.available_upgrade_count();
+            if amount > self.last_badge {
+                self.notify(
+                    strings::NOTIFICATION_NEW_UPGRADE,
+                    NotificationKind::Upgrade,
+                    now,
+                );
+            }
+            self.last_badge = amount;
+        }
+
+        self.notifications
+            .retain(|n| n.shown_at + NOTIFICATION_SECONDS > now);
+    }
+
+    // ---- toolbar ---------------------------------------------------------
+
+    /// The toolbar shows outside the map overview and blocking overlays.
+    fn toolbar_visible(&self, map_overview: bool) -> bool {
+        !map_overview && !self.blocking_overlay_open()
+    }
+
+    /// The cells of the toolbar: (index, rect, unlocked). Secondary cells
+    /// only while any secondary building is unlocked.
+    fn toolbar_cells(&self, ui: &Ui, world: &World) -> (Vec<(usize, Rect, bool)>, Vec<Rect>) {
+        let mut cells = Vec::new();
+        let mut rows = Vec::new();
+        let gap = ui.r(0.2);
+        let pad = ui.r(0.2);
+        let mut layout_row = |range: std::ops::Range<usize>, size: f32, bottom: f32| {
+            let widths: Vec<(usize, f32, bool)> = range
+                .map(|i| {
+                    let unlocked = entry_unlocked(entry(i), world);
+                    (i, if unlocked { size } else { ui.r(2.5) }, unlocked)
+                })
+                .collect();
+            let inner: f32 =
+                widths.iter().map(|w| w.1).sum::<f32>() + gap * (widths.len() as f32 - 1.0);
+            let outer = Rect::new(
+                ui.w / 2.0 - (inner + 2.0 * pad) / 2.0,
+                bottom - size - 2.0 * pad,
+                inner + 2.0 * pad,
+                size + 2.0 * pad,
+            );
+            let mut x = outer.x + pad;
+            for (i, w, unlocked) in widths {
+                cells.push((i, Rect::new(x, outer.y + pad, w, size), unlocked));
+                x += w + gap;
+            }
+            rows.push(outer);
+            outer.y
+        };
+        let primary_top = layout_row(0..PRIMARY.len(), ui.r(4.0), ui.h - ui.r(1.0));
+        let secondary_visible = SECONDARY.iter().any(|e| entry_unlocked(*e, world));
+        if secondary_visible {
+            layout_row(
+                PRIMARY.len()..PRIMARY.len() + SECONDARY.len(),
+                ui.r(3.0),
+                primary_top - ui.r(0.4),
+            );
+        }
+        (cells, rows)
+    }
+
+    /// `selectBuildingForPlacement` from the toolbar or a key: `None` when
+    /// the toolbar is hidden or the building is locked (upstream plays an
+    /// error sound), else the new selection (toggling off the current one).
+    pub fn select_building(
+        &mut self,
+        world: &World,
+        building: MetaBuilding,
+        current: Option<MetaBuilding>,
+        map_overview: bool,
+    ) -> Option<HudAction> {
+        if !self.toolbar_visible(map_overview) || !building.is_unlocked(&world.hub_goals) {
+            return None;
+        }
+        if current == Some(building) {
+            Some(HudAction::Select(None))
+        } else {
+            Some(HudAction::Select(Some(building)))
+        }
+    }
+
+    /// `onSelectedPlacementBuildingChanged`: remembers the index for Tab.
+    pub fn on_selection_changed(&mut self, building: Option<MetaBuilding>) {
+        if let Some(i) = building.and_then(toolbar_index) {
+            self.last_selected_index = i;
+        }
+    }
+
+    /// `cycleBuildings()`: the next unlocked, unselected primary building
+    /// (backwards with `reverse`).
+    pub fn cycle_buildings(
+        &mut self,
+        world: &World,
+        current: Option<MetaBuilding>,
+        reverse: bool,
+        map_overview: bool,
+    ) -> Option<HudAction> {
+        if !self.toolbar_visible(map_overview) {
+            return None;
+        }
+        let n = PRIMARY.len() as i64;
+        let dir = if reverse { -1 } else { 1 };
+        let mut index = self.last_selected_index as i64;
+        for _ in 0..=PRIMARY.len() {
+            index = (index + dir).rem_euclid(n);
+            let e = PRIMARY[index as usize];
+            let ToolbarEntry::Building(b) = e else {
+                continue;
+            };
+            if Some(b) != current && b.is_unlocked(&world.hub_goals) {
+                return self.select_building(world, b, current, map_overview);
+            }
+        }
+        None
+    }
+
+    // ---- game menu -------------------------------------------------------
+
+    /// The four menu buttons: (column, rect, visible).
+    fn menu_buttons(&self, ui: &Ui, world: &World) -> [(Rect, bool); 4] {
+        let size = ui.r(3.0);
+        let gap = ui.r(0.6);
+        let x0 = ui.w - ui.r(1.0) - (4.0 * size + 3.0 * gap);
+        let y = ui.r(1.0);
+        let shop = Self::shop_button_visible(world);
+        std::array::from_fn(|i| {
+            (
+                Rect::new(x0 + i as f32 * (size + gap), y, size, size),
+                i >= 2 || shop,
+            )
+        })
+    }
+
+    // ---- pinned shapes ---------------------------------------------------
+
+    fn pinned_rows(world: &World, extras: &SaveExtras) -> Vec<PinnedRow> {
+        let goal = &world.hub_goals.current_goal;
+        let goal_key = goal.definition.to_short_key();
+        let mut rows = vec![PinnedRow {
+            key: goal_key.clone(),
+            shape: Some(goal.definition),
+            class: PinnedClass::Goal,
+            throughput_only: goal.throughput_only,
+            removable: false,
+        }];
+        if world.hub_goals.is_reward_unlocked(Reward::Blueprints) {
+            rows.push(PinnedRow {
+                key: BLUEPRINT_SHAPE.into(),
+                shape: Shape::parse(BLUEPRINT_SHAPE).ok(),
+                class: PinnedClass::Blueprint,
+                throughput_only: false,
+                removable: false,
+            });
+        }
+        for key in &extras.pinned_shapes {
+            if *key != goal_key {
+                rows.push(PinnedRow {
+                    key: key.clone(),
+                    shape: Shape::parse(key).ok(),
+                    class: PinnedClass::Plain,
+                    throughput_only: false,
+                    removable: true,
+                });
+            }
+        }
+        rows
+    }
+
+    /// `findGoalValueForShape`.
+    fn goal_for_shape(world: &World, key: &str) -> Option<f64> {
+        let goals = &world.hub_goals;
+        if key == goals.current_goal.definition.to_short_key() {
+            return Some(goals.current_goal.required);
+        }
+        if key == BLUEPRINT_SHAPE {
+            return None;
+        }
+        for id in UpgradeId::ALL {
+            let tiers = &upgrades()[id.index()];
+            let Some(tier) = tiers.get(goals.upgrade_level(id) as usize) else {
+                continue;
+            };
+            if let Some(r) = tier.required.iter().find(|r| r.shape == key) {
+                return Some(r.amount);
+            }
+        }
+        None
+    }
+
+    /// `isShapePinned`.
+    fn is_shape_pinned(world: &World, extras: &SaveExtras, key: &str) -> bool {
+        key == world.hub_goals.current_goal.definition.to_short_key()
+            || key == BLUEPRINT_SHAPE
+            || extras.pinned_shapes.iter().any(|k| k == key)
+    }
+
+    /// `pinNewShape`.
+    pub fn pin_shape(world: &World, extras: &mut SaveExtras, key: &str) {
+        if key == world.hub_goals.current_goal.definition.to_short_key() {
+            return;
+        }
+        if !extras.pinned_shapes.iter().any(|k| k == key) {
+            extras.pinned_shapes.push(key.to_string());
+        }
+    }
+
+    /// `unpinShape`.
+    pub fn unpin_shape(extras: &mut SaveExtras, key: &str) {
+        extras.pinned_shapes.retain(|k| k != key);
+    }
+
+    /// The rect of pinned row `i` (canvas, labels, markers).
+    fn pinned_row_rect(ui: &Ui, i: usize) -> Rect {
+        Rect::new(
+            ui.r(0.9),
+            ui.r(15.0) + i as f32 * ui.r(2.9),
+            ui.r(2.5),
+            ui.r(2.5),
+        )
+    }
+
+    fn unpin_button_rect(ui: &Ui, row: Rect) -> Rect {
+        Rect::new(row.x - ui.r(0.7), row.y + ui.r(0.3), ui.r(0.8), ui.r(0.8))
+    }
+
+    // ---- shop ------------------------------------------------------------
+
+    fn shop_layout(ui: &Ui, canvas: &Canvas, world: &World) -> ShopLayout {
+        let r = |v: f32| ui.r(v);
+        let content_w = r(50.0);
+        let dialog_w = r(1.2) + content_w + r(1.0) + r(1.2);
+        let row_h = r(8.5 + 1.0);
+        let n = UpgradeId::ALL.len() as f32;
+        let content_h = n * row_h + (n - 1.0) * r(0.4);
+        let dialog_h = r(1.2) + r(2.1) + r(1.0) + content_h + r(1.2);
+        let dialog = Rect::new(
+            ((ui.w - dialog_w) / 2.0).round(),
+            ((ui.h - dialog_h) / 2.0).round(),
+            dialog_w,
+            dialog_h,
+        );
+        let title_top = dialog.y + r(1.2);
+        let close = Rect::new(
+            dialog.x + dialog_w - r(1.2) - r(2.0),
+            title_top + (r(2.1) - r(2.0)) / 2.0,
+            r(2.0),
+            r(2.0),
+        );
+        let content_top = title_top + r(2.1) + r(1.0);
+        let content_left = dialog.x + r(1.2);
+        let button_text = strings::SHOP_BUTTON_UNLOCK.to_uppercase();
+        let button_w = canvas.measure(S, &button_text, r(1.4), false) + r(2.0);
+        let goals = &world.hub_goals;
+        let rows = UpgradeId::ALL
+            .iter()
+            .enumerate()
+            .map(|(i, &id)| {
+                let rect = Rect::new(
+                    content_left,
+                    content_top + i as f32 * (row_h + r(0.4)),
+                    content_w,
+                    row_h,
+                );
+                let x0 = rect.x + r(1.0);
+                let y0 = rect.y + r(0.5);
+                let tier = upgrades()[id.index()].get(goals.upgrade_level(id) as usize);
+                // Rows: 2rem, auto (empty), auto (the requirements, 6rem);
+                // the 0.3rem left over is shared by the two auto rows.
+                let (row3_top, row3_h) = match tier {
+                    Some(_) => (y0 + r(2.35), r(6.15)),
+                    None => {
+                        let free = r(8.5) - r(2.0) - r(0.2) - r(2.4);
+                        (y0 + r(2.1) + free / 2.0 + r(0.1), r(2.4) + free / 2.0)
+                    }
+                };
+                let requirements = tier.map(|t| {
+                    t.required
+                        .iter()
+                        .enumerate()
+                        .map(|(k, req)| {
+                            let rect = Rect::new(x0 + k as f32 * r(7.9), row3_top, r(7.0), r(6.0));
+                            RequirementBox {
+                                shape_key: req.shape,
+                                amount: req.amount,
+                                pin: Rect::new(
+                                    rect.x + rect.w - r(0.2) - r(1.2),
+                                    rect.y + r(0.2),
+                                    r(1.2),
+                                    r(1.2),
+                                ),
+                                rect,
+                            }
+                        })
+                        .collect()
+                });
+                let buy = Rect::new(
+                    x0 + r(48.0) - button_w,
+                    row3_top + (row3_h - r(2.4)) / 2.0,
+                    button_w,
+                    r(2.4),
+                );
+                UpgradeRow {
+                    id,
+                    rect,
+                    requirements,
+                    buy,
+                }
+            })
+            .collect();
+        ShopLayout {
+            dialog,
+            title_top,
+            close,
+            rows,
+        }
+    }
+
+    // ---- unlock screen ---------------------------------------------------
+
+    fn unlock_layout(ui: &Ui, canvas: &Canvas, screen: &UnlockScreen) -> UnlockLayout {
+        let r = |v: f32| ui.r(v);
+        let title_top = r(3.0);
+        let subtitle_top = title_top + r(2.4) + r(0.5);
+        let desc_top = subtitle_top + r(1.7) + r(2.0);
+        let desc_lines = wrap(
+            canvas,
+            strings::reward_description(screen.reward),
+            r(1.3),
+            false,
+            r(40.0),
+        );
+        let desc_h = desc_lines.len() as f32 * r(1.7);
+        let images_top = desc_top + desc_h + r(1.5) + r(1.0);
+        let pictures = reward_pictures(screen.reward);
+        let images_w = pictures.len() as f32 * r(20.0);
+        let images = (0..pictures.len())
+            .map(|i| {
+                Rect::new(
+                    ui.w / 2.0 - images_w / 2.0 + i as f32 * r(20.0),
+                    images_top,
+                    r(20.0),
+                    r(20.0),
+                )
+            })
+            .collect::<Vec<_>>();
+        let images_h = if pictures.is_empty() { 0.0 } else { r(20.0) };
+        let button_text = strings::LEVEL_BUTTON_NEXT.to_uppercase();
+        let button_w = canvas.measure(S, &button_text, r(1.4), false) + r(2.0);
+        let button = Rect::new(
+            ui.w / 2.0 - button_w / 2.0,
+            images_top + images_h + r(3.0),
+            button_w,
+            r(2.4),
+        );
+        UnlockLayout {
+            title_top,
+            subtitle_top,
+            desc_top,
+            desc_lines,
+            images,
+            button,
+        }
+    }
+
+    fn unlock_button_ready(screen: &UnlockScreen, now: f64) -> bool {
+        now - screen.shown_at >= UNLOCK_BUTTON_DELAY
+    }
+
+    // ---- input -----------------------------------------------------------
+
+    /// What is under `pos`, if the HUD covers it there.
+    #[allow(clippy::too_many_arguments)]
+    fn target_at(
+        &self,
+        canvas: &Canvas,
+        pos: [f32; 2],
+        world: &World,
+        extras: &SaveExtras,
+        map_overview: bool,
+        now: f64,
+    ) -> Option<Target> {
+        let ui = Ui::new(canvas.camera.viewport);
+        let [x, y] = pos;
+        if let Some(screen) = &self.unlock {
+            let layout = Self::unlock_layout(&ui, canvas, screen);
+            if layout.button.contains(x, y) && Self::unlock_button_ready(screen, now) {
+                return Some(Target::NextLevel);
+            }
+            return Some(Target::Blocker);
+        }
+        if self.shop_open {
+            let layout = Self::shop_layout(&ui, canvas, world);
+            if layout.close.contains(x, y) {
+                return Some(Target::ShopClose);
+            }
+            for row in &layout.rows {
+                let Some(reqs) = &row.requirements else {
+                    continue;
+                };
+                for (k, req) in reqs.iter().enumerate() {
+                    let is_goal =
+                        req.shape_key == world.hub_goals.current_goal.definition.to_short_key();
+                    if req.pin.contains(x, y) && !is_goal {
+                        return Some(Target::ShopPin(row.id, k));
+                    }
+                }
+                if row.buy.contains(x, y) && world.hub_goals.can_unlock_upgrade(row.id) {
+                    return Some(Target::ShopBuy(row.id));
+                }
+            }
+            return Some(Target::Blocker);
+        }
+        for (i, (rect, visible)) in self.menu_buttons(&ui, world).iter().enumerate() {
+            if *visible && rect.contains(x, y) {
+                return Some(Target::Menu(i));
+            }
+        }
+        if self.toolbar_visible(map_overview) {
+            let (cells, _) = self.toolbar_cells(&ui, world);
+            for (i, rect, unlocked) in cells {
+                if unlocked && rect.contains(x, y) {
+                    return Some(Target::Toolbar(i));
+                }
+            }
+        }
+        for (i, row) in Self::pinned_rows(world, extras).iter().enumerate() {
+            if !row.removable {
+                continue;
+            }
+            let rect = Self::pinned_row_rect(&ui, i);
+            let unpin = Self::unpin_button_rect(&ui, rect);
+            if unpin.contains(x, y) {
+                return Some(Target::Unpin(row.key.clone()));
+            }
+            // The whole row (canvas and labels) takes pointer events.
+            let label_w = ui.r(6.0);
+            let full = Rect::new(rect.x, rect.y, rect.w + ui.r(0.5) + label_w, rect.h);
+            if full.contains(x, y) {
+                return Some(Target::PinnedRow);
+            }
+        }
+        None
+    }
+
+    /// A mouse press: `true` when the HUD took it (the map doesn't see it).
+    pub fn mouse_down(
+        &mut self,
+        canvas: &Canvas,
+        pos: [f32; 2],
+        world: &World,
+        extras: &SaveExtras,
+        map_overview: bool,
+        now: f64,
+    ) -> bool {
+        let target = self.target_at(canvas, pos, world, extras, map_overview, now);
+        let taken = target.is_some();
+        self.pressed = target;
+        taken
+    }
+
+    /// A mouse release: runs the click if it ends on what was pressed
+    /// (`ClickDetector`). Returns what the game has to do.
+    #[allow(clippy::too_many_arguments)]
+    pub fn mouse_up(
+        &mut self,
+        canvas: &Canvas,
+        pos: [f32; 2],
+        world: &mut World,
+        extras: &mut SaveExtras,
+        current: Option<MetaBuilding>,
+        map_overview: bool,
+        now: f64,
+    ) -> Option<HudAction> {
+        let pressed = self.pressed.take()?;
+        let here = self.target_at(canvas, pos, world, extras, map_overview, now)?;
+        if here != pressed {
+            return None;
+        }
+        match here {
+            Target::Toolbar(i) => match entry(i) {
+                ToolbarEntry::Building(b) => self.select_building(world, b, current, map_overview),
+                ToolbarEntry::NotPorted(_) => None,
+            },
+            Target::Menu(0) => {
+                self.open_shop();
+                None
+            }
+            Target::Menu(2) => Some(HudAction::Save),
+            // Statistics and settings aren't ported yet.
+            Target::Menu(_) => None,
+            Target::Unpin(key) => {
+                Self::unpin_shape(extras, &key);
+                None
+            }
+            Target::ShopClose => {
+                self.close_shop();
+                None
+            }
+            Target::ShopBuy(id) => {
+                world.try_unlock_upgrade(id);
+                None
+            }
+            Target::ShopPin(id, k) => {
+                let tier = upgrades()[id.index()].get(world.hub_goals.upgrade_level(id) as usize);
+                if let Some(req) = tier.and_then(|t| t.required.get(k)) {
+                    if Self::is_shape_pinned(world, extras, req.shape) {
+                        Self::unpin_shape(extras, req.shape);
+                    } else {
+                        Self::pin_shape(world, extras, req.shape);
+                    }
+                }
+                None
+            }
+            Target::NextLevel => {
+                self.unlock = None;
+                None
+            }
+            Target::PinnedRow | Target::Blocker => None,
+        }
+    }
+
+    // ---- where things are (for tests and tools) ------------------------
+
+    /// The toolbar cell of `building`, while the toolbar shows.
+    pub fn toolbar_rect(
+        &self,
+        viewport: [f32; 2],
+        world: &World,
+        building: MetaBuilding,
+        map_overview: bool,
+    ) -> Option<Rect> {
+        if !self.toolbar_visible(map_overview) {
+            return None;
+        }
+        let index = toolbar_index(building)?;
+        let (cells, _) = self.toolbar_cells(&Ui::new(viewport), world);
+        cells.into_iter().find(|c| c.0 == index).map(|c| c.1)
+    }
+
+    /// Game menu button `index` (0 shop, 1 statistics, 2 save, 3 settings).
+    pub fn menu_rect(&self, viewport: [f32; 2], world: &World, index: usize) -> Rect {
+        self.menu_buttons(&Ui::new(viewport), world)[index].0
+    }
+
+    /// The shop's buy button for `id`.
+    pub fn shop_buy_rect(canvas: &Canvas, world: &World, id: UpgradeId) -> Rect {
+        let ui = Ui::new(canvas.camera.viewport);
+        let layout = Self::shop_layout(&ui, canvas, world);
+        layout.rows[id.index()].buy
+    }
+
+    /// The level-complete screen's button.
+    pub fn unlock_button_rect(&self, canvas: &Canvas) -> Option<Rect> {
+        let ui = Ui::new(canvas.camera.viewport);
+        let screen = self.unlock.as_ref()?;
+        Some(Self::unlock_layout(&ui, canvas, screen).button)
+    }
+
+    // ---- drawing ---------------------------------------------------------
+
+    /// Draws the HUD over the world.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw(
+        &self,
+        canvas: &mut Canvas,
+        world: &World,
+        extras: &SaveExtras,
+        current: Option<MetaBuilding>,
+        mouse: Option<[f32; 2]>,
+        map_overview: bool,
+        now: f64,
+    ) {
+        let ui = Ui::new(canvas.camera.viewport);
+        let hover = |rect: &Rect| mouse.is_some_and(|m| rect.contains(m[0], m[1]));
+        if !self.blocking_overlay_open() {
+            self.draw_pinned(canvas, &ui, world, extras);
+            self.draw_menu(canvas, &ui, world, &hover, now);
+            if self.toolbar_visible(map_overview) {
+                self.draw_toolbar(canvas, &ui, world, current, &hover);
+            }
+        }
+        if self.shop_open {
+            self.draw_shop(canvas, &ui, world, extras, &hover, now);
+        }
+        if let Some(screen) = &self.unlock {
+            self.draw_unlock(canvas, &ui, screen, &hover, now);
+        }
+        self.draw_notifications(canvas, &ui, now);
+    }
+
+    fn draw_toolbar(
+        &self,
+        canvas: &mut Canvas,
+        ui: &Ui,
+        world: &World,
+        current: Option<MetaBuilding>,
+        hover: &dyn Fn(&Rect) -> bool,
+    ) {
+        let (cells, rows) = self.toolbar_cells(ui, world);
+        for row in rows {
+            canvas.rounded_rect(S, row, ui.r(0.6), TOOLBAR_BG);
+        }
+        for (i, rect, unlocked) in cells {
+            let e = entry(i);
+            if unlocked {
+                let selected = matches!(e, ToolbarEntry::Building(b) if Some(b) == current);
+                if selected {
+                    canvas.rounded_rect(S, rect, ui.r(0.54), SELECTED_BG);
+                } else if hover(&rect) {
+                    canvas.rounded_rect(S, rect, ui.r(0.54), HOVER_BG);
+                }
+                let size = rect.w * 0.7;
+                let (cx, cy) = rect.center();
+                canvas.named_centered(S, &format!("icons/{}", e.id()), cx, cy, size, 1.0);
+            } else {
+                let size = rect.w * 0.7;
+                let (cx, cy) = rect.center();
+                canvas.named_centered(S, "icons/locked", cx, cy, size, 0.15);
+            }
+        }
+    }
+
+    fn draw_menu(
+        &self,
+        canvas: &mut Canvas,
+        ui: &Ui,
+        world: &World,
+        hover: &dyn Fn(&Rect) -> bool,
+        now: f64,
+    ) {
+        let badge = world.hub_goals.available_upgrade_count();
+        let icons = [
+            "ui/shop",
+            "ui/statistics",
+            "ui/save",
+            "ui/settings_menu_settings",
+        ];
+        for (i, (rect, visible)) in self.menu_buttons(ui, world).iter().enumerate() {
+            if !visible {
+                continue;
+            }
+            let has_badge = i == 0 && badge > 0;
+            let mut opacity = if hover(rect) { 0.9 } else { 0.7 };
+            let mut icon = icons[i];
+            let mut scale = 1.0;
+            let mut angle = 0.0;
+            if has_badge {
+                icon = "ui/shop_active";
+                opacity = 0.9;
+                // Pulses: scale(1.3) rotate(6deg) at 50% of 0.8s.
+                let t = ((now % 0.8) / 0.8) as f32;
+                let k = keyframes(&[(0.0, 0.0), (0.5, 1.0), (1.0, 0.0)], t);
+                scale = 1.0 + 0.3 * k;
+                angle = 6f32.to_radians() * k;
+            }
+            if i == 2
+                && let Some(at) = self.saved_at
+            {
+                // The save button's bounce (MakeAnimationWrappedEvenOdd).
+                let t = ((now - at) / 0.5) as f32;
+                if t < 1.0 {
+                    scale = keyframes(
+                        &[(0.0, 1.0), (0.7, 1.5), (0.85, 0.9), (0.9, 1.1), (1.0, 1.0)],
+                        t,
+                    );
+                    angle = 20f32.to_radians()
+                        * keyframes(&[(0.0, 0.0), (0.7, 1.0), (0.85, 0.0), (1.0, 0.0)], t);
+                    opacity *= keyframes(&[(0.0, 1.0), (0.7, 0.2), (0.85, 1.0), (1.0, 1.0)], t);
+                }
+            }
+            let (cx, cy) = rect.center();
+            let size = rect.w * 0.7 * scale;
+            let region = canvas.assets.sprite(icon);
+            canvas.list.sprite_rotated(
+                S,
+                &region,
+                Rect::new(cx - size / 2.0, cy - size / 2.0, size, size),
+                (cx, cy),
+                angle,
+                Rgba::WHITE.with_alpha(opacity),
+            );
+            if has_badge {
+                text_line(
+                    canvas,
+                    &badge.to_string(),
+                    cx,
+                    cy - ui.r(1.7) / 2.0,
+                    ui.r(1.7),
+                    ui.r(1.3) * scale,
+                    false,
+                    BODY_TEXT,
+                    Align::Center,
+                );
+            }
+        }
+    }
+
+    fn draw_pinned(&self, canvas: &mut Canvas, ui: &Ui, world: &World, extras: &SaveExtras) {
+        for (i, row) in Self::pinned_rows(world, extras).iter().enumerate() {
+            let rect = Self::pinned_row_rect(ui, i);
+            let (value, formatted) = if row.throughput_only {
+                let rate = row.shape.as_ref().map_or(0.0, |s| {
+                    world
+                        .analytics
+                        .current_shape_rate_raw(shapez_sim::analytics::DataSource::Delivered, s)
+                        as f64
+                        / shapez_sim::analytics::ANALYTICS_SLICE_DURATION_SECONDS
+                });
+                (
+                    rate,
+                    strings::SHAPES_PER_SECOND.replace("<shapes>", &js_number(rate)),
+                )
+            } else {
+                let stored = world.hub_goals.stored_shapes.get(&row.key) as f64;
+                (stored, format_big_number(stored))
+            };
+            let goal = Self::goal_for_shape(world, &row.key);
+            let completed = goal.is_some_and(|g| g != 0.0 && value > g);
+            let alpha = if completed { 0.5 } else { 1.0 };
+            let color = PINNED_TEXT.with_alpha(alpha);
+            if let Some(shape) = &row.shape {
+                let (cx, cy) = rect.center();
+                canvas.shape(S, shape, cx, cy, rect.w, alpha);
+            }
+            let label_x = rect.x + rect.w + ui.r(0.5);
+            // amountLabel: bold, 0.9rem box at the bottom of the first half.
+            text_line(
+                canvas,
+                &formatted,
+                label_x,
+                rect.y + ui.r(0.8) - ui.r(1.3) / 2.0,
+                ui.r(1.3),
+                ui.r(1.0),
+                true,
+                color,
+                Align::Left,
+            );
+            if let Some(g) = goal {
+                text_line(
+                    canvas,
+                    &format!("/{}", format_big_number(g)),
+                    label_x,
+                    rect.y + ui.r(1.7) - ui.r(1.3) / 2.0,
+                    ui.r(1.3),
+                    ui.r(0.7),
+                    false,
+                    color.with_alpha(alpha * 0.9),
+                    Align::Left,
+                );
+            }
+            let marker = match row.class {
+                PinnedClass::Goal => Some("ui/current_goal_marker"),
+                PinnedClass::Blueprint => Some("ui/blueprint_marker"),
+                PinnedClass::Plain => None,
+            };
+            if let Some(marker) = marker {
+                let size = ui.r(0.8);
+                canvas.named_centered(
+                    S,
+                    marker,
+                    rect.x - ui.r(0.7) + size / 2.0,
+                    rect.y + ui.r(0.4) + size / 2.0,
+                    size * 0.9,
+                    alpha,
+                );
+            }
+            if row.removable {
+                let b = Self::unpin_button_rect(ui, rect);
+                let (cx, cy) = b.center();
+                canvas.named_centered(S, "ui/unpin_shape", cx, cy, b.w * 0.8, 0.7 * alpha);
+            }
+        }
+    }
+
+    fn styled_button(canvas: &mut Canvas, ui: &Ui, rect: Rect, text: &str, bg: Rgba, opacity: f32) {
+        canvas.rounded_rect(S, rect, ui.r(0.48), bg.with_alpha(bg.0[3] * opacity));
+        text_line(
+            canvas,
+            &text.to_uppercase(),
+            rect.x + rect.w / 2.0,
+            rect.y + ui.r(0.3),
+            ui.r(1.8),
+            ui.r(1.4),
+            false,
+            Rgba::WHITE.with_alpha(opacity),
+            Align::Center,
+        );
+    }
+
+    fn draw_shop(
+        &self,
+        canvas: &mut Canvas,
+        ui: &Ui,
+        world: &World,
+        extras: &SaveExtras,
+        hover: &dyn Fn(&Rect) -> bool,
+        now: f64,
+    ) {
+        let r = |v: f32| ui.r(v);
+        canvas.fill(S, Rect::new(0.0, 0.0, ui.w, ui.h), MODAL_BG);
+        let layout = Self::shop_layout(ui, canvas, world);
+        canvas.rounded_rect(S, layout.dialog, r(0.6), Rgba::WHITE);
+        text_line(
+            canvas,
+            &strings::SHOP_TITLE.to_uppercase(),
+            layout.dialog.x + r(1.2),
+            layout.title_top,
+            r(2.1),
+            r(1.9),
+            false,
+            BODY_TEXT,
+            Align::Left,
+        );
+        let close_alpha = if hover(&layout.close) { 0.4 } else { 0.7 };
+        let (cx, cy) = layout.close.center();
+        canvas.named_centered(S, "ui/close", cx, cy, layout.close.w * 0.8, close_alpha);
+
+        let goals = &world.hub_goals;
+        let goal_key = goals.current_goal.definition.to_short_key();
+        for row in &layout.rows {
+            canvas.rounded_rect(S, row.rect, r(0.6), Rgba::hex(0xeeeeee));
+            let x0 = row.rect.x + r(1.0);
+            let y0 = row.rect.y + r(0.5);
+            let level = goals.upgrade_level(row.id);
+            let current = world.improvements.get(row.id);
+
+            // Title: the tier pill, then the name.
+            let tier_text = strings::SHOP_TIER
+                .replace("<x>", &roman(level + 1))
+                .to_uppercase();
+            let tier_w = canvas.measure(S, &tier_text, r(1.3), true).max(r(5.0)) + r(1.0);
+            let pill = Rect::new(x0, y0 + (r(2.0) - r(1.7)) / 2.0, tier_w, r(1.7));
+            let pill_color = TIER_COLORS.get(level as usize).copied().unwrap_or(GREEN);
+            canvas.rounded_rect(S, pill, r(0.6), pill_color);
+            text_line(
+                canvas,
+                &tier_text,
+                pill.x + pill.w / 2.0,
+                pill.y,
+                r(1.7),
+                r(1.3),
+                true,
+                Rgba::WHITE,
+                Align::Center,
+            );
+            text_line(
+                canvas,
+                strings::upgrade_name(row.id),
+                pill.x + pill.w + r(0.9),
+                pill.y,
+                r(1.7),
+                r(1.3),
+                false,
+                BODY_TEXT,
+                Align::Left,
+            );
+
+            let tiers = &upgrades()[row.id.index()];
+            let Some(requirements) = &row.requirements else {
+                let text = strings::SHOP_MAXIMUM_LEVEL
+                    .replace("<currentMult>", &format_big_number(current));
+                text_line(
+                    canvas,
+                    &text,
+                    x0 + r(48.0),
+                    y0,
+                    r(1.7),
+                    r(1.3),
+                    false,
+                    GREEN,
+                    Align::Right,
+                );
+                continue;
+            };
+            let tier = &tiers[level as usize];
+            let description = strings::UPGRADE_DESCRIPTION
+                .replace("<currentMult>", &js_to_fixed(current, 2))
+                .replace("<newMult>", &js_to_fixed(current + tier.improvement, 2));
+            text_line(
+                canvas,
+                &description,
+                x0 + r(48.0),
+                y0,
+                r(1.7),
+                r(1.3),
+                false,
+                Rgba::hex(0xaaaaaa),
+                Align::Right,
+            );
+
+            for req in requirements {
+                let rect = req.rect;
+                if let Ok(shape) = Shape::parse(req.shape_key) {
+                    canvas.shape(
+                        S,
+                        &shape,
+                        rect.x + rect.w / 2.0,
+                        rect.y + r(2.0),
+                        r(4.0),
+                        1.0,
+                    );
+                }
+                // Pin button.
+                let (icon, size, alpha) = if req.shape_key == goal_key {
+                    ("ui/current_goal_marker", 0.95, 0.6)
+                } else if Self::is_shape_pinned(world, extras, req.shape_key) {
+                    (
+                        "ui/unpin_shape",
+                        0.75,
+                        if hover(&req.pin) { 0.7 } else { 0.6 },
+                    )
+                } else {
+                    ("ui/pin", 0.95, if hover(&req.pin) { 0.7 } else { 0.6 })
+                };
+                let (px, py) = req.pin.center();
+                canvas.named_centered(S, icon, px, py, req.pin.w * size, alpha);
+
+                // Amount with its progress bar.
+                let have = goals.stored_shapes.get(req.shape_key) as f64;
+                let progress = (have / req.amount).min(1.0) as f32;
+                let amount = Rect::new(rect.x, rect.y + r(4.4), rect.w, r(1.6));
+                canvas.rounded_rect(S, amount, r(0.6), Rgba::hex(0xe2e4e6));
+                if progress > 0.0 {
+                    let bar = Rect::new(amount.x, amount.y, amount.w * progress, amount.h);
+                    let color = if progress >= 1.0 {
+                        GREEN
+                    } else {
+                        Rgba::hex(0xbdbfca)
+                    };
+                    canvas.rounded_rect(S, bar, r(0.6), color);
+                }
+                let label = format!(
+                    "{} / {}",
+                    format_big_number(have),
+                    format_big_number(req.amount)
+                );
+                text_line(
+                    canvas,
+                    &label,
+                    amount.x + amount.w / 2.0,
+                    amount.y + r(0.1),
+                    r(1.3),
+                    r(1.0),
+                    false,
+                    BODY_TEXT,
+                    Align::Center,
+                );
+            }
+
+            // Buy button.
+            let buyable = goals.can_unlock_upgrade(row.id);
+            let mut rect = row.buy;
+            let (bg, mut opacity) = if buyable {
+                // Pulses to a 10% lighter green and 102% size at 50% of 1s.
+                let k = keyframes(&[(0.0, 0.0), (0.5, 1.0), (1.0, 0.0)], (now % 1.0) as f32);
+                let s = 1.0 + 0.02 * k;
+                let (cx, cy) = rect.center();
+                rect = Rect::new(
+                    cx - rect.w * s / 2.0,
+                    cy - rect.h * s / 2.0,
+                    rect.w * s,
+                    rect.h * s,
+                );
+                let light = Rgba::from_rgba(0x8b, 0xcc, 0x8e, 1.0);
+                let mix = |a: f32, b: f32| a + (b - a) * k;
+                (
+                    Rgba([
+                        mix(GREEN.0[0], light.0[0]),
+                        mix(GREEN.0[1], light.0[1]),
+                        mix(GREEN.0[2], light.0[2]),
+                        1.0,
+                    ]),
+                    1.0,
+                )
+            } else {
+                (Rgba::hex(0xaaaaaa), 0.3)
+            };
+            if buyable && hover(&row.buy) {
+                opacity *= 0.9;
+            }
+            Self::styled_button(canvas, ui, rect, strings::SHOP_BUTTON_UNLOCK, bg, opacity);
+        }
+    }
+
+    fn draw_unlock(
+        &self,
+        canvas: &mut Canvas,
+        ui: &Ui,
+        screen: &UnlockScreen,
+        hover: &dyn Fn(&Rect) -> bool,
+        now: f64,
+    ) {
+        let r = |v: f32| ui.r(v);
+        canvas.fill(
+            S,
+            Rect::new(0.0, 0.0, ui.w, ui.h),
+            Rgba::from_rgba(0x33, 0x35, 0x38, 0.98),
+        );
+        let layout = Self::unlock_layout(ui, canvas, screen);
+        let cx = ui.w / 2.0;
+        let title = strings::LEVEL_TITLE
+            .replace("<level>", &format!("{:02}", screen.level))
+            .to_uppercase();
+        text_line(
+            canvas,
+            &title,
+            cx,
+            layout.title_top,
+            r(2.4),
+            r(4.0),
+            false,
+            Rgba::WHITE,
+            Align::Center,
+        );
+        text_line(
+            canvas,
+            &strings::LEVEL_COMPLETED.to_uppercase(),
+            cx,
+            layout.subtitle_top,
+            r(1.7),
+            r(1.3),
+            false,
+            GREEN,
+            Align::Center,
+        );
+        let left = cx - r(20.0);
+        for (i, line) in layout.desc_lines.iter().enumerate() {
+            text_line(
+                canvas,
+                line,
+                left,
+                layout.desc_top + i as f32 * r(1.7),
+                r(1.7),
+                r(1.3),
+                false,
+                Rgba::hex(0xaaacaf),
+                Align::Left,
+            );
+        }
+        let px = (r(20.0) * canvas.dpr).round() as u32;
+        for (rect, name) in layout.images.iter().zip(reward_pictures(screen.reward)) {
+            let shadow = Rect::new(rect.x + r(0.2), rect.y + r(0.3), rect.w, rect.h);
+            canvas.rounded_rect(S, shadow, r(0.6), Rgba::from_rgba(0, 0, 0, 0.15));
+            if let Some(region) =
+                canvas
+                    .assets
+                    .ui_image(&format!("building_tutorials/{name}.png"), px, px)
+            {
+                canvas.sprite(S, &region, *rect, Rgba::WHITE);
+            }
+        }
+        let ready = Self::unlock_button_ready(screen, now);
+        let opacity = if !ready {
+            0.8
+        } else if hover(&layout.button) {
+            0.9
+        } else {
+            1.0
+        };
+        Self::styled_button(
+            canvas,
+            ui,
+            layout.button,
+            strings::LEVEL_BUTTON_NEXT,
+            BLUE,
+            opacity,
+        );
+        if !ready {
+            // The ::after wipe: covers from `left` (0 -> 100%) to the right.
+            let t = ((now - screen.shown_at) / UNLOCK_BUTTON_DELAY) as f32;
+            let b = layout.button;
+            let x = b.x + b.w * t.clamp(0.0, 1.0);
+            canvas.fill(
+                S,
+                Rect::new(x, b.y, b.x + b.w - x, b.h),
+                Rgba::from_rgba(0, 10, 20, 0.8 * 0.8),
+            );
+        }
+    }
+
+    fn draw_notifications(&self, canvas: &mut Canvas, ui: &Ui, now: f64) {
+        let r = |v: f32| ui.r(v);
+        let width = r(15.0);
+        let total_w = width + r(3.5) + r(1.0);
+        let x = ui.w - r(1.0) - total_w;
+        let laid: Vec<(Vec<String>, f32)> = self
+            .notifications
+            .iter()
+            .map(|n| {
+                let lines = wrap(canvas, &n.text, r(1.0), false, width);
+                let h = r(1.4) + lines.len() as f32 * r(1.3);
+                (lines, h)
+            })
+            .collect();
+        let mut bottom = ui.h - r(6.0);
+        for (n, (lines, h)) in self.notifications.iter().zip(laid).rev() {
+            let top = bottom - h;
+            bottom = top - r(0.3);
+            let t = ((now - n.shown_at) / NOTIFICATION_SECONDS) as f32;
+            let opacity = keyframes(&[(0.0, 1.0), (0.87, 1.0), (0.95, 0.5), (1.0, 0.0)], t);
+            let scale = keyframes(&[(0.0, 1.0), (0.87, 1.0), (0.95, 1.05), (1.0, 0.5)], t);
+            // transform-origin: right center.
+            let right = x + total_w;
+            let cy = top + h / 2.0;
+            let rect = Rect::new(
+                right - total_w * scale,
+                cy - h * scale / 2.0,
+                total_w * scale,
+                h * scale,
+            );
+            canvas.rounded_rect(
+                S,
+                rect,
+                r(0.6) * scale,
+                Rgba::from_rgba(0x33, 0x34, 0x38, 0.8 * opacity),
+            );
+            let icon = r(1.5) * scale;
+            canvas.named_centered(
+                S,
+                n.kind.icon(),
+                rect.x + r(0.8) * scale + icon / 2.0,
+                cy,
+                icon,
+                opacity,
+            );
+            for (i, line) in lines.iter().enumerate() {
+                text_line(
+                    canvas,
+                    line,
+                    rect.x + r(3.5) * scale,
+                    rect.y + (r(0.7) + i as f32 * r(1.3)) * scale,
+                    r(1.3) * scale,
+                    r(1.0) * scale,
+                    false,
+                    Rgba::WHITE.with_alpha(opacity),
+                    Align::Left,
+                );
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rem_matches_upstream() {
+        assert_eq!(rem_for([1280.0, 720.0]), 13.68);
+        assert_eq!(rem_for([1920.0, 1080.0]), 20.52);
+    }
+
+    #[test]
+    fn roman_numbers() {
+        assert_eq!(roman(1), "I");
+        assert_eq!(roman(4), "IV");
+        assert_eq!(roman(9), "IX");
+        assert_eq!(roman(14), "XIV");
+        assert_eq!(roman(49), "XLIX");
+        assert_eq!(roman(50), "50");
+    }
+
+    #[test]
+    fn cycling_skips_locked_and_selected_buildings() {
+        let world = World::new_game(1, 60.0, Default::default());
+        let mut hud = Hud::new(&world);
+        // Level 1: belt and miner are the only unlocked primary buildings.
+        let first = hud.cycle_buildings(&world, None, false, false);
+        assert_eq!(first, Some(HudAction::Select(Some(MetaBuilding::Miner))));
+        hud.on_selection_changed(Some(MetaBuilding::Miner));
+        let next = hud.cycle_buildings(&world, Some(MetaBuilding::Miner), false, false);
+        assert_eq!(next, Some(HudAction::Select(Some(MetaBuilding::Belt))));
+        // Locked buildings can't be selected.
+        assert_eq!(
+            hud.select_building(&world, MetaBuilding::Cutter, None, false),
+            None
+        );
+        // Selecting the selected building deselects it.
+        assert_eq!(
+            hud.select_building(&world, MetaBuilding::Belt, Some(MetaBuilding::Belt), false),
+            Some(HudAction::Select(None))
+        );
+    }
+
+    #[test]
+    fn finishing_a_level_shows_the_unlock_screen() {
+        let mut world = World::new_game(1, 60.0, Default::default());
+        let mut hud = Hud::new(&world);
+        world.hub_goals.on_goal_completed(1);
+        hud.update(&world, 10.0);
+        let screen = hud.unlock.as_ref().expect("unlock screen");
+        assert_eq!(screen.level, 1);
+        assert_eq!(screen.reward, Reward::CutterAndTrash);
+        assert!(hud.blocking_overlay_open());
+    }
+}
