@@ -176,6 +176,14 @@ impl Game {
         // artifacts").
         self.hud.vignette = settings.bool("vignette") && !dark;
         self.hud.offer_hints = settings.bool("offerHints");
+        self.hud.dark = dark;
+        self.dialogs.dark = dark;
+        self.statistics.dark = dark;
+        self.assets.item_theme = if dark {
+            shapez_render::shapes::ItemTheme::DARK
+        } else {
+            shapez_render::shapes::ItemTheme::LIGHT
+        };
         self.world.enable_tunnel_smartplace = settings.bool("enableTunnelSmartplace");
         self.scene.settings = ViewSettings {
             tile_grid: !settings.bool("disableTileGrid"),

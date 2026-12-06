@@ -152,6 +152,8 @@ pub struct Dialogs {
     pub stack: Vec<Dialog>,
     /// The button (index) under a press on the top dialog.
     pressed: Option<Option<usize>>,
+    /// The dark theme: dialogs.scss's `DarkThemeOverride` colors.
+    pub dark: bool,
 }
 
 impl Dialogs {
@@ -412,7 +414,9 @@ impl Dialogs {
             // The 0.12 s entrance: the background fades in from
             // transparent while the whole element goes from 0.5 opacity.
             let k = (t / 0.12).clamp(0.0, 1.0);
-            let bg_alpha = MODAL_BG.0[3] * k * (0.5 + 0.5 * k);
+            // Dark: rgba(lightness($darkModeGameBackground, -5%), 0.9).
+            let modal = if self.dark { Rgba::from_rgba(72, 76, 88, 0.9) } else { MODAL_BG };
+            let bg_alpha = modal.0[3] * k * (0.5 + 0.5 * k);
             let top = i + 1 == self.stack.len();
             if top {
                 // `.ingameDialog.visible { backdrop-filter: blur(0.3rem) }`:
@@ -422,7 +426,7 @@ impl Dialogs {
             canvas.fill(
                 S,
                 Rect::new(0.0, 0.0, ui.w, ui.h),
-                MODAL_BG.with_alpha(bg_alpha / MODAL_BG.0[3]),
+                modal.with_alpha(bg_alpha / modal.0[3]),
             );
             if !top {
                 // Hidden under a newer dialog: only its background shows.
@@ -430,19 +434,21 @@ impl Dialogs {
             }
             // `.dialogInner` fades in over 0.2 s.
             let o = (t / 0.2).clamp(0.0, 1.0) * (0.5 + 0.5 * k);
-            Self::draw_inner(canvas, &ui, dialog, mouse, now, o, &r);
+            self.draw_inner(canvas, &ui, dialog, mouse, now, o);
         }
     }
 
     fn draw_inner(
+        &self,
         canvas: &mut Canvas,
         ui: &Ui,
         dialog: &Dialog,
         mouse: Option<[f32; 2]>,
         now: f64,
         opacity: f32,
-        r: &dyn Fn(f32) -> f32,
     ) {
+        let r = |v: f32| ui.r(v);
+        let dark = self.dark;
         let layout = Self::layout(canvas, ui, dialog);
         let inner = layout.inner;
         // box-shadow: 0 0.5rem 1.5rem rgba(0, 0, 0, 0.1)
@@ -458,9 +464,13 @@ impl Dialogs {
             ),
             Rgba::from_rgba(0, 0, 0, 0.1 * opacity),
         );
-        canvas.rounded_rect(S, inner, r(0.6), Rgba::WHITE.with_alpha(opacity));
+        // Dark: lightness($darkModeControlsBackground, -5%).
+        let inner_bg = if dark { Rgba::from_rgba(61, 64, 74, 1.0) } else { Rgba::WHITE };
+        canvas.rounded_rect(S, inner, r(0.6), inner_bg.with_alpha(opacity));
         let x0 = inner.x + r(1.2);
         let text = BODY_TEXT.with_alpha(opacity);
+        // The title (with the close button) is inverted in the dark theme.
+        let title_start = canvas.list.len();
         text_line(
             canvas,
             &dialog.title.to_uppercase(),
@@ -472,6 +482,12 @@ impl Dialogs {
             text,
             Align::Left,
         );
+        if dark {
+            canvas.list.invert_from(title_start);
+        }
+        // `.content`: #aaa in the dark theme.
+        let content = if dark { Rgba::hex(0xaaaaaa) } else { BODY_TEXT };
+        let text = content.with_alpha(opacity);
         for (n, line) in layout.lines.iter().enumerate() {
             let top = layout.content_top + n as f32 * r(1.7);
             for frag in line {
@@ -494,9 +510,9 @@ impl Dialogs {
             let (bg, fg) = if active {
                 (BLUE, Rgba::WHITE)
             } else if hover {
-                (Rgba::hex(0xe7e7e7), BODY_TEXT)
+                (if dark { Rgba::from_rgba(83, 88, 102, 1.0) } else { Rgba::hex(0xe7e7e7) }, content)
             } else {
-                (Rgba::hex(0xeeeeee), BODY_TEXT)
+                (if dark { Rgba::from_rgba(72, 76, 88, 1.0) } else { Rgba::hex(0xeeeeee) }, content)
             };
             canvas.rounded_rect(S, *rect, r(0.6), bg.with_alpha(opacity));
             text_line(
@@ -517,6 +533,7 @@ impl Dialogs {
             let a = if hover { 0.4 } else { 0.7 };
             let size = close.w * 0.8;
             let px = (size * canvas.dpr).round() as u32;
+            let start = canvas.list.len();
             if let Some(icon) = canvas.assets.ui_image("icons/close.png", px, px) {
                 canvas.sprite(
                     S,
@@ -529,6 +546,9 @@ impl Dialogs {
                     ),
                     Rgba::WHITE.with_alpha(a * opacity),
                 );
+            }
+            if dark {
+                canvas.list.invert_from(start);
             }
         }
         for (i, (b, rect)) in dialog.buttons.iter().zip(&layout.buttons).enumerate() {

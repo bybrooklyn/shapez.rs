@@ -20,7 +20,8 @@ struct Instance {
     @location(3) uv: vec4f,
     // Premultiplied tint.
     @location(4) color: vec4f,
-    // Bit 0: screen space (else world). Bit 1: nearest sampling.
+    // Bit 0: screen space (else world). Bit 1: nearest sampling. Bit 2:
+    // inverted colors (CSS `filter: invert(1)`).
     @location(5) flags: u32,
 }
 
@@ -56,5 +57,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4f {
     // Both samples run so the derivatives stay in uniform control flow.
     let filtered = textureSample(atlas, atlas_sampler, in.uv);
     let crisp = textureSample(atlas, nearest_sampler, in.uv);
-    return select(filtered, crisp, (in.flags & 2u) != 0u) * in.color;
+    let color = select(filtered, crisp, (in.flags & 2u) != 0u) * in.color;
+    // invert(1) on premultiplied color: rgb' = a - rgb.
+    return select(color, vec4f(color.a - color.rgb, color.a), (in.flags & 4u) != 0u);
 }

@@ -3,6 +3,7 @@
 //! - `parity_shot save SCENE SAVES_DIR` writes a savegame in upstream's
 //!   format (scenes: `fresh`, `factory`), and with `$PARITY_SETTINGS` set
 //!   (`id=value,...`) the app settings beside it.
+//! - `$PARITY_OPEN` (`shop`, `statistics`) opens that dialog for the shot.
 //! - `parity_shot shot SAVES_DIR OUT.png [WIDTH HEIGHT]` opens the newest
 //!   savegame there and renders one frame of it, HUD included, offscreen.
 //!
@@ -63,6 +64,18 @@ fn shot(dir: PathBuf, out: PathBuf, w: u32, h: u32) {
     if let Ok(file) = std::fs::read(dir.join("app_settings.bin")) {
         game.apply_settings(&shapez_save::AppSettings::from_bytes(&file).expect("settings"));
     }
+    // $PARITY_OPEN: a dialog open over the game (`shop` or `statistics`),
+    // fully faded in, as run.sh opens it in upstream.
+    match std::env::var("PARITY_OPEN").as_deref() {
+        Ok("shop") => game.hud.open_shop(),
+        Ok("statistics") => {
+            let now = game.realtime;
+            game.statistics.show(&game.world, &game.extras, now);
+        }
+        Ok(other) => panic!("unknown PARITY_OPEN {other}"),
+        Err(_) => {}
+    }
+    game.realtime += 1.0;
     game.frame(0.0);
     let camera = game.camera;
     game.draw();

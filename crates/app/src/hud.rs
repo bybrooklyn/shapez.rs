@@ -68,6 +68,14 @@ const HOVER_BG: Rgba = Rgba::from_rgba(30, 40, 90, 0.1);
 /// `rgba($ingameHudBg, 0.07)`: Sass replaces the alpha.
 const TOOLBAR_BG: Rgba = Rgba::from_rgba(0x33, 0x34, 0x3b, 0.07);
 pub(crate) const MODAL_BG: Rgba = Rgba::from_rgba(160, 165, 180, 0.8);
+/// `.ingameDialog` in the dark theme: lightness($darkModeGameBackground,
+/// -5%) at 0.9.
+pub(crate) const DARK_MODAL_BG: Rgba = Rgba::from_rgba(72, 76, 88, 0.9);
+/// `.dialogInner` in the dark theme: lightness($darkModeControlsBackground,
+/// -5%).
+pub(crate) const DARK_DIALOG_BG: Rgba = Rgba::from_rgba(61, 64, 74, 1.0);
+/// `$darkModeControlsBackground`: lightness($darkModeGameBackground, -5%).
+pub(crate) const DARK_CONTROLS_BG: Rgba = Rgba::from_rgba(72, 76, 88, 1.0);
 const PINNED_TEXT: Rgba = Rgba::hex(0x333438);
 const TIER_COLORS: [Rgba; 7] = [
     Rgba::from_rgba(73, 186, 190, 1.0),
@@ -305,6 +313,9 @@ pub struct Hud {
     /// The `offerHints` setting: the tutorial, the 1.5 s lock on the
     /// level-complete button, the shop and statistics hidden before level 3.
     pub offer_hints: bool,
+    /// The dark theme (`html[data-theme="dark"]`): the HUD's
+    /// `DarkThemeOverride` and `DarkThemeInvert` rules.
+    pub dark: bool,
 }
 
 /// Viewport-derived sizes for one frame.
@@ -694,6 +705,7 @@ impl Hud {
             compass_opacity: std::cell::Cell::new(0.0),
             vignette: true,
             offer_hints: true,
+            dark: false,
         }
     }
 
@@ -1388,7 +1400,15 @@ impl Hud {
         }
         self.draw_pinned(canvas, &ui, world, extras);
         self.draw_menu(canvas, &ui, world, &under, now);
-        Self::draw_keybindings(canvas, &ui, world, placing, under_mouse, map_overview);
+        Self::draw_keybindings(
+            canvas,
+            &ui,
+            world,
+            placing,
+            under_mouse,
+            map_overview,
+            self.dark,
+        );
         self.draw_tutorial(canvas, &ui, now);
         self.draw_waypoints(canvas, &ui, extras, under_mouse);
         if self.shop_open {
@@ -1411,6 +1431,7 @@ impl Hud {
         placing: Placing,
         mouse: Option<[f32; 2]>,
         map_overview: bool,
+        dark_theme: bool,
     ) {
         let rows = keybinding_rows(world, placing, map_overview);
         let key_font = ui.r(0.9);
@@ -1451,7 +1472,13 @@ impl Hud {
         let hovered = mouse.is_some_and(|m| bounds.contains(m[0], m[1]));
         let alpha = if hovered { 0.1 } else { 1.0 };
         let key_text = Rgba::hex(0x7d808a).with_alpha(alpha);
-        let dark = Rgba::hex(0x333438).with_alpha(alpha);
+        // The labels and the plus: #333438, #fff in the dark theme.
+        let dark = if dark_theme {
+            Rgba::WHITE
+        } else {
+            Rgba::hex(0x333438)
+        }
+        .with_alpha(alpha);
         let white = Rgba::WHITE.with_alpha(alpha);
         for (placed, label, label_x, row_top, row_h) in laid {
             let mid = row_top + row_h / 2.0;
@@ -1563,8 +1590,14 @@ impl Hud {
         now: f64,
     ) {
         let (cells, rows) = self.toolbar_cells(ui, world);
+        // Dark: rgba(lightness($darkModeGameBackground, -15%), 0.95).
+        let bg = if self.dark {
+            Rgba::from_rgba(49, 52, 60, 0.95)
+        } else {
+            TOOLBAR_BG
+        };
         for row in rows {
-            canvas.rounded_rect(S, row, ui.r(0.6), TOOLBAR_BG);
+            canvas.rounded_rect(S, row, ui.r(0.6), bg);
         }
         // The building the current tutorial step points at.
         let pointed = match self.tutorial_step() {
@@ -1585,7 +1618,12 @@ impl Hud {
                 } else if selected {
                     canvas.rounded_rect(S, rect, ui.r(0.54), SELECTED_BG);
                 } else if hover(&rect) {
-                    canvas.rounded_rect(S, rect, ui.r(0.54), HOVER_BG);
+                    let bg = if self.dark {
+                        Rgba::from_rgba(255, 255, 255, 0.07)
+                    } else {
+                        HOVER_BG
+                    };
+                    canvas.rounded_rect(S, rect, ui.r(0.54), bg);
                 }
                 let size = rect.w * 0.7;
                 let (cx, cy) = rect.center();
@@ -1685,6 +1723,9 @@ impl Hud {
 
         let font = ui.r(1.0);
         let line_h = ui.r(1.3);
+        // The list is inverted in the dark theme, shape canvases twice (so
+        // not at all).
+        let mut start = canvas.list.len();
         for row in Self::waypoint_rows(ui, canvas, extras) {
             let rect = row.rect;
             let hovered = mouse.is_some_and(|m| rect.contains(m[0], m[1]));
@@ -1747,6 +1788,9 @@ impl Hud {
                     }
                     match &row.kind {
                         WaypointKind::Shape(shape) => {
+                            if self.dark {
+                                canvas.list.invert_from(start);
+                            }
                             let size = ui.r(1.5);
                             canvas.shape(
                                 S,
@@ -1756,6 +1800,7 @@ impl Hud {
                                 size,
                                 alpha,
                             );
+                            start = canvas.list.len();
                         }
                         _ => text_line(
                             canvas,
@@ -1784,6 +1829,9 @@ impl Hud {
                     }
                 }
             }
+        }
+        if self.dark {
+            canvas.list.invert_from(start);
         }
     }
 
@@ -1949,6 +1997,7 @@ impl Hud {
                     opacity *= keyframes(&[(0.0, 1.0), (0.7, 0.2), (0.85, 1.0), (1.0, 1.0)], t);
                 }
             }
+            let start = canvas.list.len();
             let (cx, cy) = rect.center();
             let size = rect.w * 0.7 * scale;
             let region = canvas.assets.sprite(icon);
@@ -1972,6 +2021,9 @@ impl Hud {
                     BODY_TEXT,
                     Align::Center,
                 );
+            }
+            if self.dark {
+                canvas.list.invert_from(start);
             }
         }
     }
@@ -1998,7 +2050,12 @@ impl Hud {
             let goal = Self::goal_for_shape(world, &row.key);
             let completed = goal.is_some_and(|g| g != 0.0 && value > g);
             let alpha = if completed { 0.5 } else { 1.0 };
-            let color = PINNED_TEXT.with_alpha(alpha);
+            let color = if self.dark {
+                Rgba::hex(0xeeeeee)
+            } else {
+                PINNED_TEXT
+            }
+            .with_alpha(alpha);
             if let Some(shape) = &row.shape {
                 let (cx, cy) = rect.center();
                 canvas.shape(S, shape, cx, cy, rect.w, alpha);
@@ -2029,10 +2086,12 @@ impl Hud {
                     Align::Left,
                 );
             }
-            let marker = match row.class {
-                PinnedClass::Goal => Some("ui/current_goal_marker"),
-                PinnedClass::Blueprint => Some("ui/blueprint_marker"),
-                PinnedClass::Plain => None,
+            let marker = match (row.class, self.dark) {
+                (PinnedClass::Goal, false) => Some("ui/current_goal_marker"),
+                (PinnedClass::Goal, true) => Some("ui/current_goal_marker_inverted"),
+                (PinnedClass::Blueprint, false) => Some("ui/blueprint_marker"),
+                (PinnedClass::Blueprint, true) => Some("ui/blueprint_marker_inverted"),
+                (PinnedClass::Plain, _) => None,
             };
             if let Some(marker) = marker {
                 let size = ui.r(0.8);
@@ -2048,7 +2107,11 @@ impl Hud {
             if row.removable {
                 let b = Self::unpin_button_rect(ui, rect);
                 let (cx, cy) = b.center();
+                let start = canvas.list.len();
                 canvas.named_centered(S, "ui/unpin_shape", cx, cy, b.w * 0.8, 0.7 * alpha);
+                if self.dark {
+                    canvas.list.invert_from(start);
+                }
             }
         }
     }
@@ -2080,9 +2143,17 @@ impl Hud {
         let r = |v: f32| ui.r(v);
         // `.ingameDialog.visible { backdrop-filter: blur(0.3rem) }`.
         canvas.backdrop_blur(Rect::new(0.0, 0.0, ui.w, ui.h), r(0.3));
-        canvas.fill(S, Rect::new(0.0, 0.0, ui.w, ui.h), MODAL_BG);
+        let dark = self.dark;
+        let (modal, inner) = if dark {
+            (DARK_MODAL_BG, DARK_DIALOG_BG)
+        } else {
+            (MODAL_BG, Rgba::WHITE)
+        };
+        canvas.fill(S, Rect::new(0.0, 0.0, ui.w, ui.h), modal);
         let layout = Self::shop_layout(ui, canvas, world);
-        canvas.rounded_rect(S, layout.dialog, r(0.6), Rgba::WHITE);
+        canvas.rounded_rect(S, layout.dialog, r(0.6), inner);
+        // The title and its close button are inverted in the dark theme.
+        let title_start = canvas.list.len();
         text_line(
             canvas,
             &strings::SHOP_TITLE.to_uppercase(),
@@ -2097,11 +2168,19 @@ impl Hud {
         let close_alpha = if hover(&layout.close) { 0.4 } else { 0.7 };
         let (cx, cy) = layout.close.center();
         canvas.named_centered(S, "ui/close", cx, cy, layout.close.w * 0.8, close_alpha);
+        if dark {
+            canvas.list.invert_from(title_start);
+        }
 
         let goals = &world.hub_goals;
         let goal_key = goals.current_goal.definition.to_short_key();
         for row in &layout.rows {
-            canvas.rounded_rect(S, row.rect, r(0.6), Rgba::hex(0xeeeeee));
+            let row_bg = if dark {
+                DARK_CONTROLS_BG
+            } else {
+                Rgba::hex(0xeeeeee)
+            };
+            canvas.rounded_rect(S, row.rect, r(0.6), row_bg);
             let x0 = row.rect.x + r(1.0);
             let y0 = row.rect.y + r(0.5);
             let level = goals.upgrade_level(row.id);
@@ -2134,7 +2213,7 @@ impl Hud {
                 r(1.7),
                 r(1.3),
                 false,
-                BODY_TEXT,
+                if dark { Rgba::WHITE } else { BODY_TEXT },
                 Align::Left,
             );
 
@@ -2196,17 +2275,28 @@ impl Hud {
                     ("ui/pin", 0.95, if hover(&req.pin) { 0.7 } else { 0.6 })
                 };
                 let (px, py) = req.pin.center();
+                let pin_start = canvas.list.len();
                 canvas.named_centered(S, icon, px, py, req.pin.w * size, alpha);
+                if dark {
+                    canvas.list.invert_from(pin_start);
+                }
 
                 // Amount with its progress bar.
                 let have = goals.stored_shapes.get(req.shape_key) as f64;
                 let progress = (have / req.amount).min(1.0) as f32;
                 let amount = Rect::new(rect.x, rect.y + r(4.4), rect.w, r(1.6));
-                canvas.rounded_rect(S, amount, r(0.6), Rgba::hex(0xe2e4e6));
+                let amount_bg = if dark {
+                    Rgba::hex(0x333438)
+                } else {
+                    Rgba::hex(0xe2e4e6)
+                };
+                canvas.rounded_rect(S, amount, r(0.6), amount_bg);
                 if progress > 0.0 {
                     let bar = Rect::new(amount.x, amount.y, amount.w * progress, amount.h);
                     let color = if progress >= 1.0 {
                         GREEN
+                    } else if dark {
+                        Rgba::hex(0x8c8d96)
                     } else {
                         Rgba::hex(0xbdbfca)
                     };
@@ -2225,7 +2315,7 @@ impl Hud {
                     r(1.3),
                     r(1.0),
                     false,
-                    BODY_TEXT,
+                    if dark { Rgba::WHITE } else { BODY_TEXT },
                     Align::Center,
                 );
             }
@@ -2395,7 +2485,11 @@ impl Hud {
                 S,
                 rect,
                 r(0.6) * scale,
-                Rgba::from_rgba(0x33, 0x34, 0x38, 0.8 * opacity),
+                if self.dark {
+                    Rgba::from_rgba(0x55, 0x59, 0x5d, 0.8 * opacity)
+                } else {
+                    Rgba::from_rgba(0x33, 0x34, 0x38, 0.8 * opacity)
+                },
             );
             let icon = r(1.5) * scale;
             canvas.named_centered(

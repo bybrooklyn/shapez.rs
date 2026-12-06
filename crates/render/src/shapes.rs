@@ -22,10 +22,29 @@ pub fn color_hex(color: Color) -> u32 {
     }
 }
 
-/// `THEME.items.outline`, `outlineWidth` and `circleBackground` (light theme).
-const OUTLINE: u32 = 0x55575a;
+/// `THEME.items`: the outline and the circle behind a shape.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ItemTheme {
+    pub outline: u32,
+    /// RGBA, alpha 0..255.
+    pub circle_background: [u8; 4],
+}
+
+impl ItemTheme {
+    /// themes/light.json: `#55575a`, `rgba(40, 50, 65, 0.1)`.
+    pub const LIGHT: ItemTheme = ItemTheme {
+        outline: 0x55575a,
+        circle_background: [40, 50, 65, 26],
+    };
+    /// themes/dark.json: `#111418`, `rgba(20, 30, 40, 0.3)`.
+    pub const DARK: ItemTheme = ItemTheme {
+        outline: 0x111418,
+        circle_background: [20, 30, 40, 77],
+    };
+}
+
+/// `outlineWidth`, the same in both themes.
 const OUTLINE_WIDTH: f32 = 0.75;
-const CIRCLE_BACKGROUND: [u8; 4] = [40, 50, 65, 26]; // rgba(40, 50, 65, 0.1)
 
 /// `arrayQuadrantIndexToOffset`: tr, br, bl, tl.
 const QUADRANT_OFFSET: [(f32, f32); 4] = [(1.0, -1.0), (1.0, 1.0), (-1.0, 1.0), (-1.0, -1.0)];
@@ -37,8 +56,14 @@ fn paint(rgb: u32, alpha: u8) -> Paint<'static> {
     p
 }
 
-/// The shape drawn into a `size` x `size` image.
+/// The shape drawn into a `size` x `size` image, in the light theme.
 pub fn rasterize_shape(shape: &Shape, size: u32) -> Image {
+    rasterize_shape_themed(shape, size, &ItemTheme::LIGHT)
+}
+
+/// The shape drawn into a `size` x `size` image with `theme`'s outline and
+/// circle.
+pub fn rasterize_shape_themed(shape: &Shape, size: u32, theme: &ItemTheme) -> Image {
     let mut pixmap = Pixmap::new(size, size).expect("shape pixmap");
     let s = size as f32;
     // translate(w/2, h/2); scale(w/23, h/23)
@@ -48,12 +73,8 @@ pub fn rasterize_shape(shape: &Shape, size: u32) -> Image {
     let half = quadrant_size / 2.0;
 
     let mut bg = paint(0, 0);
-    bg.set_color_rgba8(
-        CIRCLE_BACKGROUND[0],
-        CIRCLE_BACKGROUND[1],
-        CIRCLE_BACKGROUND[2],
-        CIRCLE_BACKGROUND[3],
-    );
+    let [r, g, b, a] = theme.circle_background;
+    bg.set_color_rgba8(r, g, b, a);
     if let Some(circle) = PathBuilder::from_circle(0.0, 0.0, quadrant_size * 1.15) {
         pixmap.fill_path(&circle, &bg, FillRule::Winding, base, None);
     }
@@ -62,7 +83,7 @@ pub fn rasterize_shape(shape: &Shape, size: u32) -> Image {
         width: OUTLINE_WIDTH,
         ..Stroke::default()
     };
-    let outline = paint(OUTLINE, 255);
+    let outline = paint(theme.outline, 255);
 
     for (layer_index, layer) in shape.layers().iter().enumerate() {
         let layer_scale = (0.9 - layer_index as f32 * 0.22).max(0.1);
@@ -156,5 +177,18 @@ mod tests {
         assert_ne!(one.pixel(56, 36), two.pixel(56, 36));
         // Near the rim only the lower layer shows.
         assert_eq!(one.pixel(46, 12), two.pixel(46, 12));
+    }
+
+    #[test]
+    fn the_dark_theme_darkens_the_circle_and_outline() {
+        let shape = Shape::parse("Rr------").unwrap();
+        let light = rasterize_shape(&shape, 92);
+        let dark = rasterize_shape_themed(&shape, 92, &ItemTheme::DARK);
+        // rgba(20, 30, 40, 0.3) behind the empty quadrants.
+        assert_eq!(dark.pixel(30, 62)[3], 77);
+        // The rect's fill is the same; its outline (#111418) is darker.
+        assert_eq!(dark.pixel(64, 28), light.pixel(64, 28));
+        let edge = |img: &Image| (0..92).map(|x| img.pixel(x, 46)[0] as u32).sum::<u32>();
+        assert!(edge(&dark) < edge(&light));
     }
 }

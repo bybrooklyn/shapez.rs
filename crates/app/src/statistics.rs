@@ -24,7 +24,9 @@ use shapez_sim::save::SaveExtras;
 use shapez_sim::shape::Shape;
 use tiny_skia::{FillRule, LineJoin, Paint, PathBuilder, Pixmap, Stroke, Transform};
 
-use crate::hud::{BODY_TEXT, Hud, MODAL_BG, S, Ui, text_line};
+use crate::hud::{
+    BODY_TEXT, DARK_CONTROLS_BG, DARK_DIALOG_BG, DARK_MODAL_BG, Hud, MODAL_BG, S, Ui, text_line,
+};
 
 /// `enumDisplayMode`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -134,6 +136,9 @@ pub struct Statistics {
     pressed: Option<Option<Target>>,
     /// Source buttons, then display buttons.
     fades: [Fade; 7],
+    /// The dark theme: statistics.scss's and dialogs.scss's
+    /// `DarkThemeOverride` colors.
+    pub dark: bool,
 }
 
 impl Default for Statistics {
@@ -150,6 +155,7 @@ impl Default for Statistics {
             scroll: 0.0,
             pressed: None,
             fades: [Fade::new(0.0); 7],
+            dark: false,
         };
         s.fades = std::array::from_fn(|i| Fade::new(s.button_opacity(i)));
         s
@@ -538,7 +544,9 @@ impl Statistics {
         let fade = |c: Rgba| c.with_alpha(o);
         let full = Rect::new(0.0, 0.0, ui.w, ui.h);
         canvas.backdrop_blur(full, r(0.3));
-        canvas.fill(S, full, MODAL_BG.with_alpha(k * o));
+        let dark = self.dark;
+        let modal = if dark { DARK_MODAL_BG } else { MODAL_BG };
+        canvas.fill(S, full, modal.with_alpha(k * o));
         let layout = self.layout(&ui, canvas);
         let dialog = layout.dialog;
 
@@ -558,8 +566,11 @@ impl Statistics {
             ),
             Rgba::from_rgba(0, 0, 0, 0.1 * o),
         );
-        canvas.rounded_rect(S, dialog, r(0.6), fade(Rgba::WHITE));
+        let inner = if dark { DARK_DIALOG_BG } else { Rgba::WHITE };
+        canvas.rounded_rect(S, dialog, r(0.6), fade(inner));
         let x0 = dialog.x + r(1.2);
+        // The title and its close button are inverted in the dark theme.
+        let title_start = canvas.list.len();
         text_line(
             canvas,
             &T::TITLE.to_uppercase(),
@@ -574,11 +585,21 @@ impl Statistics {
         let close_alpha = if hover(&layout.close) { 0.4 } else { 0.7 };
         let (cx, cy) = layout.close.center();
         canvas.named_centered(S, "ui/close", cx, cy, layout.close.w * 0.8, close_alpha * o);
+        if dark {
+            canvas.list.invert_from(title_start);
+        }
+        // Dark: lightness($darkModeControlsBackground, 10%).
+        let button_bg = if dark {
+            Rgba::from_rgba(95, 100, 116, 1.0)
+        } else {
+            BUTTON_BG
+        };
 
         // The filter buttons: each group has its outer corners rounded.
-        // CSS fades each button as a group (`opacity`): white text over
-        // the faded background on the white dialog stays white, so the
-        // label and icon are drawn opaque over a translucent background.
+        // CSS fades each button as a group (`opacity`): the label and icon
+        // come out as white faded over the dialog, so they are drawn opaque
+        // in that color over the translucent background (white on the
+        // light theme's white dialog).
         let radius = r(0.6);
         for (i, rect) in layout.buttons.iter().enumerate() {
             let alpha = self.fades[i].get(now) * o;
@@ -587,7 +608,10 @@ impl Statistics {
                 2 | 4 | 6 => [false, true, true, false],
                 _ => [false; 4],
             };
-            canvas.rounded_rect_corners(S, *rect, radius, corners, BUTTON_BG.with_alpha(alpha));
+            canvas.rounded_rect_corners(S, *rect, radius, corners, button_bg.with_alpha(alpha));
+            let a = self.fades[i].get(now);
+            let mix = |c: f32| c + (1.0 - c) * a;
+            let fg = Rgba([mix(inner.0[0]), mix(inner.0[1]), mix(inner.0[2]), o]);
             if i < 3 {
                 text_line(
                     canvas,
@@ -597,7 +621,7 @@ impl Statistics {
                     r(1.8),
                     r(1.4),
                     false,
-                    Rgba::WHITE.with_alpha(o),
+                    fg,
                     Align::Center,
                 );
             } else {
@@ -615,7 +639,7 @@ impl Statistics {
                         S,
                         &region,
                         Rect::new(cx - size / 2.0, cy - size / 2.0, size, size),
-                        Rgba::WHITE.with_alpha(o),
+                        fg,
                     );
                 }
             }
@@ -675,7 +699,15 @@ impl Statistics {
                 continue;
             };
             let pinned = Hud::is_shape_pinned(world, extras, key);
-            let bg = if pinned { PINNED_BG } else { ROW_BG };
+            // Dark: $darkModeControlsBackground, pinned mixed 10% with
+            // $colorBlueBright.
+            let bg = match (pinned, dark) {
+                (true, false) => PINNED_BG,
+                (false, false) => ROW_BG,
+                (true, true) => Rgba::from_rgba(72, 84, 102, 1.0),
+                (false, true) => DARK_CONTROLS_BG,
+            };
+            let counter = if dark { MUTED } else { COUNTER };
             canvas.rounded_rect(S, row, r(0.6), fade(bg));
             let text = self.counter(world, key, &shape);
             match self.mode {
@@ -704,7 +736,7 @@ impl Statistics {
                         r(2.1),
                         r(1.9),
                         false,
-                        fade(COUNTER),
+                        fade(counter),
                         Align::Right,
                     );
                 }
@@ -729,7 +761,7 @@ impl Statistics {
                         r(1.3),
                         r(1.0),
                         false,
-                        fade(COUNTER),
+                        fade(counter),
                         Align::Right,
                     );
                 }

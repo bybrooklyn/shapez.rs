@@ -15,7 +15,7 @@ use crate::atlas::{Atlas, Region};
 use crate::bg_video::BgVideo;
 use crate::image::{GifFrame, Image, ImageError};
 use crate::resources::Resources;
-use crate::shapes::rasterize_shape;
+use crate::shapes::{ItemTheme, rasterize_shape_themed};
 use crate::text::Font;
 
 /// Atlas size and mip levels.
@@ -107,6 +107,8 @@ pub const UI_ICONS: &[&str] = &[
     "pin",
     "unpin_shape",
     "blueprint_marker",
+    "current_goal_marker_inverted",
+    "blueprint_marker_inverted",
 ];
 
 /// Where upstream's checkout is: `$SHAPEZ_UPSTREAM`, else the submodule
@@ -124,7 +126,9 @@ pub struct Assets {
     pub atlas: Atlas,
     pub font: Font,
     white: Region,
-    shapes: HashMap<(Shape, u32), Region>,
+    shapes: HashMap<(Shape, u32, ItemTheme), Region>,
+    /// `THEME.items`, which shapes are drawn with.
+    pub item_theme: ItemTheme,
     /// What [`Assets::versioned`] last drew under each key, and when.
     versions: HashMap<String, (u64, u64)>,
     glyphs: HashMap<(char, u32, bool, u8), Option<Glyph>>,
@@ -232,6 +236,7 @@ impl Assets {
             font: Font::new(),
             white,
             shapes: HashMap::new(),
+            item_theme: ItemTheme::LIGHT,
             versions: HashMap::new(),
             resources: res,
             glyphs: HashMap::new(),
@@ -269,11 +274,16 @@ impl Assets {
     /// The shape drawn at least `px` pixels wide.
     pub fn shape(&mut self, shape: &Shape, px: f32) -> Region {
         let size = (px.ceil() as u32).clamp(16, 512).next_power_of_two();
-        if let Some(r) = self.shapes.get(&(*shape, size)) {
+        let theme = self.item_theme;
+        if let Some(r) = self.shapes.get(&(*shape, size, theme)) {
             return *r;
         }
-        let image = rasterize_shape(shape, size);
-        let key = format!("shape/{}/{size}", shape.to_short_key());
+        let image = rasterize_shape_themed(shape, size, &theme);
+        let key = format!(
+            "shape/{}/{size}/{:06x}",
+            shape.to_short_key(),
+            theme.outline
+        );
         let region = match self.atlas.insert(&key, &image) {
             Some(r) => r,
             None => {
@@ -287,7 +297,7 @@ impl Assets {
                     .expect("a shape fits an empty atlas")
             }
         };
-        self.shapes.insert((*shape, size), region);
+        self.shapes.insert((*shape, size, theme), region);
         region
     }
 

@@ -15,6 +15,8 @@ pub enum Space {
 /// One sprite: the GPU instance layout of `sprite.wesl`.
 /// Instance flag: sample the atlas with nearest filtering.
 pub const NEAREST: u32 = 2;
+/// Instance flag: invert the colors, as CSS `filter: invert(1)` does.
+pub const INVERT: u32 = 4;
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
@@ -24,7 +26,7 @@ pub struct Instance {
     pub rotation: [f32; 2],
     pub uv: [f32; 4],
     pub color: [f32; 4],
-    /// Bit 0: [`Space`]. Bit 1: [`NEAREST`] sampling.
+    /// Bit 0: [`Space`]. Bit 1: [`NEAREST`] sampling. Bit 2: [`INVERT`].
     pub flags: u32,
 }
 
@@ -139,6 +141,14 @@ impl DrawList {
 
     pub fn len(&self) -> usize {
         self.instances.len()
+    }
+
+    /// CSS `filter: invert(1)` on an element: inverts the colors of every
+    /// instance drawn since `start` (from [`DrawList::len`]).
+    pub fn invert_from(&mut self, start: usize) {
+        for instance in &mut self.instances[start..] {
+            instance.flags |= INVERT;
+        }
     }
 
     pub fn is_empty(&self) -> bool {
