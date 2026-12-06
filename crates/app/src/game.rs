@@ -442,6 +442,11 @@ impl Game {
     ) -> Game {
         let mut extras = SaveExtras::default();
         extras.camera.zoom_level = Camera::initial_zoom(viewport) as f64;
+        // `initNewGame` returns before placing the hub and moving the camera
+        // when the mode has no hub: the camera stays on (0, 0), the zone's
+        // center, and there's no hub waypoint (puzzles have no waypoints).
+        extras.camera.center = Vec2::new(0.0, 0.0);
+        extras.waypoints.clear();
         let mut game = Game::new(world, extras, assets, viewport, dpr, None);
         game.puzzle = Some(PuzzleHud::new(meta, next_puzzles));
         game

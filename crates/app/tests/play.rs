@@ -1494,3 +1494,14 @@ fn reviewing_a_puzzle_opens_the_submit_form_and_retries_after_an_error() {
     assert_eq!(form.before.unwrap().input.value, "square one");
     assert_eq!(form.input.value, "CuCuCuCu");
 }
+
+#[test]
+fn a_new_puzzle_opens_with_its_zone_in_the_middle_of_the_window() {
+    // `initNewGame` returns before it moves the camera when the mode has no
+    // hub, so a puzzle's camera stays on (0, 0), the zone's center.
+    let assets = Assets::load_default().expect("assets");
+    let mut game = Game::new_puzzle_edit(assets, VIEW, 1.0);
+    frames(&mut game, 2);
+    assert_eq!(game.camera.center, [0.0, 0.0]);
+    assert!(game.extras.waypoints.is_empty(), "no hub, no hub waypoint");
+}
