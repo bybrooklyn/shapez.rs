@@ -1,0 +1,56 @@
+# Place two rows of belts above and below the hub, then Ctrl-drag over
+# part of them and delete with Delete; Ctrl+Shift adds a second area;
+# Escape clears a selection before it deletes anything; an area over the
+# hub never takes the hub. (Tile x is at screen 40x+860, y at 40y+300.)
+move 740 100
+key 1
+down left
+move 820 100
+move 900 100
+move 980 100
+move 1020 100
+up left
+move 740 420
+down left
+move 820 420
+move 900 420
+move 980 420
+move 1020 420
+up left
+key Escape
+# area 1: the middle of the top row
+move 822 92
+keydown Control
+down left
+move 860 104
+move 905 110
+up left
+keyup Control
+# area 2, added with Shift: the right end of the bottom row
+move 975 405
+keydown Control
+keydown Shift
+down left
+move 1030 432
+up left
+keyup Shift
+keyup Control
+key Delete
+# an area over the left ends and the hub, then Escape: nothing goes
+move 700 80
+keydown Control
+down left
+move 760 300
+move 815 440
+up left
+keyup Control
+key Escape
+key Delete
+# the same area again, deleted: only the belts go
+move 700 80
+keydown Control
+down left
+move 815 440
+up left
+keyup Control
+key Delete

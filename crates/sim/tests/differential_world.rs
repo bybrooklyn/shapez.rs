@@ -468,6 +468,13 @@ fn run_scenario(scenario: &Value, stats: &mut Stats) -> Result<(), String> {
                 opt_num(uid.map(|u| u.0))
             }
             "remove" => json!(world.delete_building_at(TileVec::new(x, y))),
+            "clear" => match world.map.layer_content_xy(x, y, Layer::Regular) {
+                Some(id) => {
+                    world.clear_building_contents(id);
+                    json!(true)
+                }
+                None => json!(false),
+            },
             "insert" => {
                 let item = parse_item(op["item"].as_str().unwrap());
                 let speed = world.belt_progress_per_tick();

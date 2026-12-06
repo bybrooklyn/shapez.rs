@@ -6,4 +6,5 @@ pub mod controls;
 pub mod game;
 pub mod hud;
 pub mod input;
+pub mod mass_select;
 pub mod placer;

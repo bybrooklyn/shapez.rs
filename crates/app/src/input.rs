@@ -22,6 +22,7 @@ pub enum Key {
     ArrowRight,
     Plus,
     Minus,
+    Delete,
     F2,
 }
 
@@ -74,6 +75,11 @@ pub mod bindings {
 
     // massSelect
     pub const MASS_SELECT_START: Key = Key::Ctrl;
+    pub const MASS_SELECT_SELECT_MULTIPLE: Key = Key::Shift;
+    pub const MASS_SELECT_COPY: Key = Key::Char('C');
+    pub const MASS_SELECT_CUT: Key = Key::Char('X');
+    pub const MASS_SELECT_CLEAR: Key = Key::Char('B');
+    pub const CONFIRM_MASS_DELETE: Key = Key::Delete;
 
     // ingame
     pub const SWITCH_LAYERS: Key = Key::Char('E');
@@ -123,6 +129,7 @@ impl Key {
             Key::ArrowRight => "➡".into(),
             Key::Plus => "=".into(),
             Key::Minus => "-".into(),
+            Key::Delete => "DEL".into(),
             Key::F2 => "F2".into(),
         }
     }

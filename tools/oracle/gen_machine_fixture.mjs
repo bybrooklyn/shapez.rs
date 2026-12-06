@@ -42,6 +42,7 @@ const tick = n => ({ op: "tick", n });
 const advance = ms => ({ op: "advance", ms });
 const insert = (x, y, item) => ({ op: "insert", x, y, item });
 const remove = (x, y) => ({ op: "remove", x, y });
+const clear = (x, y) => ({ op: "clear", x, y });
 // Realistic frame times (ms), including hitches that hit the budget clamp.
 const FRAMES = [16.6, 16.7, 16.7, 33.4, 8.3, 16.6, 100, 16.7, 6.9, 1000, 16.6, 41.2];
 const frames = n => Array.from({ length: n }, (_, i) => advance(FRAMES[i % FRAMES.length]));
@@ -97,6 +98,39 @@ scripted.push({
         tick(300),
         place("belt", 5, -9, 90),
         tick(300),
+    ],
+});
+
+// The mass selector's clear (B): a belt path drops all its items, a
+// machine drops its inputs and charges, a miner its chain buffer, a
+// storage keeps its contents.
+scripted.push({
+    name: "mass_select_clear",
+    params: P(),
+    ops: [
+        ...up(30, 4, 1),
+        place("cutter", 30, 0, 0),
+        ...up(30, -1, -2),
+        ...up(31, -1, -2), // no storage yet: the outputs back up into the cutter
+        ...feed(30, 4, rep(["shape:CuCuCuCu", "shape:RuRgRbRw"], 8), 8),
+        clear(30, 3),
+        ...feed(30, 4, rep(["shape:CuCuCuCu", "shape:RuRgRbRw"], 16), 8),
+        tick(200),
+        clear(30, 0),
+        tick(30),
+        clear(30, -1),
+        tick(30),
+        place("storage", 30, -4, 0),
+        tick(400),
+        clear(30, -4),
+        tick(100),
+        place("miner", 40, -8, 90, "chainable"),
+        place("miner", 41, -8, 90, "chainable"),
+        ...right(42, 44, -8),
+        tick(250),
+        clear(41, -8),
+        clear(42, -8),
+        tick(200),
     ],
 });
 

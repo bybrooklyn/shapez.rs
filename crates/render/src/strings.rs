@@ -178,6 +178,10 @@ pub mod keybindings_overlay {
     pub const PLANNER_SWITCH_SIDE: &str = "Flip planner side";
     pub const PIPETTE: &str = "Pipette";
     pub const SWITCH_LAYERS: &str = "Switch layers";
+    pub const CUT_SELECTION: &str = "Cut";
+    pub const COPY_SELECTION: &str = "Copy";
+    pub const CLEAR_BELTS: &str = "Clear belts";
+    pub const CLEAR_SELECTION: &str = "Clear selection";
 }
 
 /// `ingame.interactiveTutorial`: the tutorial panel's title and hints, in

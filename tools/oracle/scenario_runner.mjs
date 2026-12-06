@@ -9,6 +9,7 @@
 // Operations:
 //   { op: "place", building, variant?, x, y, rotation }  -> uid | null
 //   { op: "remove", x, y }                               -> bool
+//   { op: "clear", x, y }                                -> bool (mass selector clear, B)
 //   { op: "insert", x, y, item }                         -> bool | null (no belt there)
 //   { op: "tick", n }                                    -> logic ticks run (n)
 //   { op: "advance", ms }                                -> logic ticks run (GameTime.performTicks)
@@ -40,6 +41,9 @@ export function runScenario(spec, integrityReports) {
                 break;
             case "remove":
                 result = world.remove(op.x, op.y);
+                break;
+            case "clear":
+                result = world.clear(op.x, op.y);
                 break;
             case "insert":
                 result = world.insert(op.x, op.y, op.item);

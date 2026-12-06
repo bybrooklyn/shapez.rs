@@ -1,0 +1,28 @@
+# How a selection looks: a finished area, then a second one mid-drag.
+move 740 100
+key 1
+down left
+move 820 100
+move 900 100
+move 980 100
+move 1020 100
+up left
+key Escape
+move 822 92
+keydown Control
+down left
+move 905 110
+up left
+keyup Control
+move 1100 400
+shot selected.png
+move 735 80
+keydown Control
+keydown Shift
+down left
+move 900 300
+move 1013 455
+shot dragging.png
+up left
+keyup Shift
+keyup Control

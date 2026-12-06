@@ -78,6 +78,9 @@ for (const raw of lines) {
         case "wheel":
             await win.mouse.wheel(0, +a);
             break;
+        case "shot":
+            await win.screenshot({ path: path.join(process.env.SHOT_DIR || ".", a) });
+            continue;
         case "wait":
             await win.waitForTimeout(+a);
             continue;

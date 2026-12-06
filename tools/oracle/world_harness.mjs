@@ -357,6 +357,17 @@ export function createWorld({ seed, tickRate = 60, improvements = DEFAULT_IMPROV
             }
             return root.logic.tryDeleteBuilding(entity);
         },
+        /** The mass selector's clear (HUDMassSelector.clearBelts) on one building. */
+        clear(x, y) {
+            const entity = root.map.getLayerContentXY(x, y, "regular");
+            if (!entity) {
+                return false;
+            }
+            for (const component of Object.values(entity.components)) {
+                component.clear();
+            }
+            return true;
+        },
         /** Offers an item to the path of the belt at the tile (as an ejector would). */
         insert(x, y, key) {
             const entity = root.map.getLayerContentXY(x, y, "regular");

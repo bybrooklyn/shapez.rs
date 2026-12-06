@@ -18,6 +18,7 @@ use shapez_sim::{Improvements, Rotation, World};
 use crate::controls::{CameraControls, MoveKeys};
 use crate::hud::{self, Hud, HudAction, Placing};
 use crate::input::{Key, MouseButton, bindings};
+use crate::mass_select::{MassAction, MassSelector};
 use crate::placer::{MAP_OVERVIEW_MIN_ZOOM, Mods, Placer};
 
 /// The simulation's tick rate (`globalConfig.defaultUpdateRate` at 60 Hz).
@@ -40,6 +41,7 @@ pub struct Game {
     pub camera: Camera,
     pub controls: CameraControls,
     pub placer: Placer,
+    pub mass: MassSelector,
     pub hud: Hud,
     pub scene: Scene,
     pub assets: Assets,
@@ -84,6 +86,7 @@ impl Game {
             camera,
             controls: CameraControls::default(),
             placer: Placer::new(),
+            mass: MassSelector::default(),
             hud,
             scene: Scene::new(),
             assets,
@@ -238,8 +241,24 @@ impl Game {
         match key {
             k if k == bindings::MENU_OPEN_SHOP => self.hud.open_shop(),
             k if k == bindings::BACK => {
-                self.placer.abort_placement(&self.world);
+                // The mass selector's handler was added to the top.
+                if !self.mass.back() {
+                    self.placer.abort_placement(&self.world);
+                }
             }
+            k if k == bindings::CONFIRM_MASS_DELETE => {
+                let action = self.mass.confirm_delete(&mut self.world, false);
+                self.mass_action(action);
+            }
+            k if k == bindings::MASS_SELECT_CUT => {
+                let action = self.mass.confirm_cut(&mut self.world, false);
+                self.mass_action(action);
+            }
+            k if k == bindings::MASS_SELECT_COPY => {
+                let action = self.mass.start_copy(&self.world);
+                self.mass_action(action);
+            }
+            k if k == bindings::MASS_SELECT_CLEAR => self.mass.clear_belts(&mut self.world),
             k if k == bindings::PIPETTE => {
                 self.placer
                     .pipette(&mut self.world, &self.camera, self.mouse);
@@ -310,6 +329,19 @@ impl Game {
         }
     }
 
+    /// Follows up a mass selector key.
+    fn mass_action(&mut self, action: MassAction) {
+        match action {
+            MassAction::None | MassAction::Blueprint { .. } => {}
+            // Dialogs come with the modal dialogs part.
+            MassAction::BlueprintsNotUnlocked => {}
+            MassAction::ConfirmDelete(_) => self.mass.do_delete(&mut self.world),
+            MassAction::ConfirmCut(_) => {
+                self.mass.do_cut(&mut self.world);
+            }
+        }
+    }
+
     // ---- mouse -----------------------------------------------------------
 
     pub fn mouse_down(&mut self, pos: [f32; 2], button: MouseButton) {
@@ -332,7 +364,10 @@ impl Game {
         }
         let taken = self
             .placer
-            .mouse_down(&mut self.world, &self.camera, pos, button, mods);
+            .mouse_down(&mut self.world, &self.camera, pos, button, mods)
+            || self
+                .mass
+                .mouse_down(&self.camera, pos, button, mods.ctrl, mods.shift);
         if !taken && button == MouseButton::Left {
             self.controls.start_drag(pos);
         }
@@ -343,6 +378,7 @@ impl Game {
         if self.hud.blocking_overlay_open() {
             return;
         }
+        self.mass.mouse_move(pos);
         let mods = self.mods();
         let animating = self.camera_animating();
         let taken = self
@@ -371,6 +407,8 @@ impl Game {
         self.controls.stop_drag();
         self.placer
             .mouse_up(&mut self.world, &self.camera, self.mouse, mods);
+        // An up post-handler.
+        self.mass.mouse_up(&self.world, &self.camera);
         self.apply(action);
     }
 
@@ -418,6 +456,8 @@ impl Game {
             overlay,
         );
         self.hud.on_selection_changed(self.placer.current());
+        self.mass.on_building_selected(self.placer.current());
+        self.mass.prune(&self.world);
         self.hud.update(&self.world, self.realtime);
 
         if self.savegame.is_some()
@@ -438,6 +478,8 @@ impl Game {
         let overview = self.map_overview();
         let mut canvas = Canvas::new(&mut self.list, &mut self.assets, self.camera, self.dpr);
         self.scene.draw(&mut canvas, &self.world, self.realtime);
+        // `partsOrder`: the mass selector draws before the placer.
+        self.mass.draw(&mut canvas, &self.world, &self.camera);
         self.placer
             .draw(&mut canvas, &self.world, self.mouse, mods, self.realtime);
         self.hud.draw(
@@ -448,6 +490,7 @@ impl Game {
                 current: self.placer.current(),
                 belt_planner: self.placer.is_direction_lock_active(mods),
                 always_multiplace: self.placer.settings.always_multiplace,
+                anything_selected: !self.mass.selected.is_empty(),
             },
             self.mouse,
             overview,

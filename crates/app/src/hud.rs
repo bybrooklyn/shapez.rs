@@ -542,6 +542,8 @@ pub struct Placing {
     pub belt_planner: bool,
     /// The `alwaysMultiplace` setting.
     pub always_multiplace: bool,
+    /// `anythingSelectedOnMap`: the mass selector holds buildings.
+    pub anything_selected: bool,
 }
 
 /// One cell of a keybinding row.
@@ -557,8 +559,8 @@ enum KbItem {
 }
 
 /// The rows of `HUDKeybindingOverlay` whose condition holds, in order.
-/// Mass selection, blueprints and the wires layer don't exist yet, so their
-/// conditions read as false.
+/// Blueprints and the wires layer don't exist yet, so their conditions read
+/// as false.
 fn keybinding_rows(
     world: &World,
     placing: Placing,
@@ -589,10 +591,15 @@ fn keybinding_rows(
     add(any_placement, wasd.to_vec(), t::MOVE_MAP);
     add(map_overview, vec![RightMouse], t::CREATE_MARKER);
     add(any_placement, vec![RightMouse], t::STOP_PLACEMENT);
-    add(!any_placement && !map_overview, vec![RightMouse], t::DELETE);
-    add(!map_overview, vec![Key(bindings::PIPETTE)], t::PIPETTE);
     add(
-        !any_placement,
+        !any_placement && !map_overview && !placing.anything_selected,
+        vec![RightMouse],
+        t::DELETE,
+    );
+    add(!map_overview, vec![Key(bindings::PIPETTE)], t::PIPETTE);
+    let selected = placing.anything_selected;
+    add(
+        !any_placement && !selected,
         vec![Key(bindings::MASS_SELECT_START), Plus, LeftMouse],
         t::SELECT_BUILDINGS,
     );
@@ -612,6 +619,11 @@ fn keybinding_rows(
         vec![Key(bindings::LOCK_BELT_DIRECTION)],
         t::LOCK_BELT_DIRECTION,
     );
+    add(selected, vec![Key(bindings::CONFIRM_MASS_DELETE)], t::DELETE);
+    add(selected, vec![Key(bindings::BACK)], t::CLEAR_SELECTION);
+    add(selected, vec![Key(bindings::MASS_SELECT_CUT)], t::CUT_SELECTION);
+    add(selected, vec![Key(bindings::MASS_SELECT_COPY)], t::COPY_SELECTION);
+    add(selected, vec![Key(bindings::MASS_SELECT_CLEAR)], t::CLEAR_BELTS);
     add(
         world
             .hub_goals

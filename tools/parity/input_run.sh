@@ -29,8 +29,8 @@ for script in "${scripts[@]}"; do
     mkdir -p "$dir/ours/shapez-ce/saves" "$dir/upstream/shapez-ce/saves"
     "$shot" save fresh "$dir/ours/shapez-ce/saves"
     cp "$dir/ours/shapez-ce/saves/"* "$dir/upstream/shapez-ce/saves/"
-    "$replay" "$dir/ours/shapez-ce/saves" "$script" > "$dir/ours.json"
-    node "$here/upstream_input.mjs" "$dir/upstream" "$script" > "$dir/upstream.json"
+    SHOT_DIR="$dir/ours" "$replay" "$dir/ours/shapez-ce/saves" "$script" > "$dir/ours.json"
+    SHOT_DIR="$dir/upstream" node "$here/upstream_input.mjs" "$dir/upstream" "$script" > "$dir/upstream.json"
     python3 "$here/input_compare.py" "$name" "$dir/upstream.json" "$dir/ours.json" || status=1
 done
 exit $status

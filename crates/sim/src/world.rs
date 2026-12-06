@@ -269,6 +269,41 @@ impl World {
         true
     }
 
+    /// Calls `clear()` on every component of the building, as the mass
+    /// selector's "clear" (`massSelectClear`, B) does: belts drop the items
+    /// on their whole path, ejectors, processors, underground belts and
+    /// miners drop what they hold. Storage keeps its contents (it has no
+    /// `clear`).
+    pub fn clear_building_contents(&mut self, building: EntityId) {
+        let Some(e) = self.entities.get_mut(building) else {
+            return;
+        };
+        let path = e.belt.as_ref().and_then(|b| b.assigned_path);
+        if let Some(ej) = e.item_ejector.as_mut() {
+            for slot in &mut ej.slots {
+                slot.item = None;
+                slot.progress = 0.0;
+            }
+        }
+        if let Some(p) = e.item_processor.as_mut() {
+            p.next_output_slot = 0;
+            p.input_slots.clear();
+            p.input_count = 0;
+            p.ongoing_charges.clear();
+            p.bonus_time = 0.0;
+            p.queued_ejects.clear();
+        }
+        if let Some(u) = e.underground_belt.as_mut() {
+            u.pending_items.clear();
+        }
+        if let Some(m) = e.miner.as_mut() {
+            m.item_chain_buffer.clear();
+        }
+        if let Some(id) = path {
+            self.belts.get_mut(id).clear_all_items();
+        }
+    }
+
     /// Deletes whatever building occupies the tile on the regular layer.
     pub fn delete_building_at(&mut self, tile: TileVec) -> bool {
         match self

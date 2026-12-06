@@ -7,7 +7,9 @@
 //! The script has one step per line (`#` starts a comment):
 //! `move X Y`, `down left|right|middle`, `up left|right|middle`,
 //! `key NAME` (press and release), `keydown NAME`, `keyup NAME`,
-//! `wheel DELTA_Y` (browser sign: negative zooms in), `wait MS`.
+//! `wheel DELTA_Y` (browser sign: negative zooms in), `wait MS`,
+//! `shot NAME.png` (a screenshot into `$SHOT_DIR`, default the current
+//! directory).
 //! Key names are Playwright's: `w`, `1`, `Escape`, `Shift`, `Tab`, ...
 //!
 //! Between steps the game runs frames of 1/60 s, as a browser would.
@@ -16,7 +18,8 @@ use std::path::PathBuf;
 
 use shapez_app::game::Game;
 use shapez_app::input::{Key, MouseButton};
-use shapez_render::assets::Assets;
+use shapez_render::assets::{ATLAS_MIPS, ATLAS_SIZE, Assets};
+use shapez_render::gpu::{Gpu, SpriteRenderer, render_offscreen};
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -31,6 +34,7 @@ fn main() {
     let mut game = Game::open_latest(PathBuf::from(&args[1]), assets, [w, h], 1.0, 1234)
         .expect("open savegame");
     let frame = 1000.0 / 60.0;
+    let mut gpu = None;
     game.frame(frame);
     for (n, line) in script.lines().enumerate() {
         let line = line.split('#').next().unwrap().trim();
@@ -60,6 +64,11 @@ fn main() {
                 let dy: f32 = dy.parse().unwrap();
                 game.wheel(dy < 0.0);
             }
+            ["shot", name] => {
+                let dir = std::env::var("SHOT_DIR").unwrap_or_else(|_| ".".into());
+                shot(&mut gpu, &mut game, &PathBuf::from(dir).join(name), w as u32, h as u32);
+                continue;
+            }
             ["wait", ms] => {
                 let mut left: f64 = ms.parse().unwrap();
                 while left > 0.0 {
@@ -74,6 +83,28 @@ fn main() {
         game.frame(frame);
     }
     print!("{}", state_json(&game));
+}
+
+/// Renders the current frame offscreen, as `parity_shot shot` does. One
+/// renderer serves every shot, so the atlas uploads reach it in order.
+fn shot(
+    gpu: &mut Option<(Gpu, SpriteRenderer)>,
+    game: &mut Game,
+    out: &std::path::Path,
+    w: u32,
+    h: u32,
+) {
+    let (gpu, renderer) = gpu.get_or_insert_with(|| {
+        let gpu = Gpu::headless().expect("gpu");
+        let renderer =
+            SpriteRenderer::new(&gpu, wgpu::TextureFormat::Rgba8Unorm, ATLAS_SIZE, ATLAS_MIPS);
+        (gpu, renderer)
+    });
+    let camera = game.camera;
+    game.draw();
+    renderer.upload(gpu, &game.assets.atlas.take_uploads());
+    let image = render_offscreen(gpu, renderer, w, h, [0.0; 4], &camera, &game.list);
+    std::fs::write(out, image.to_png()).expect("write png");
 }
 
 fn button(name: &str) -> Option<MouseButton> {
@@ -101,6 +132,7 @@ fn key(name: &str) -> Option<Key> {
         "+" | "Equal" => Key::Plus,
         "-" | "Minus" => Key::Minus,
         "F2" => Key::F2,
+        "Delete" => Key::Delete,
         s if s.chars().count() == 1 && s.chars().all(|c| c.is_ascii_alphanumeric()) => {
             Key::ch(s.chars().next().unwrap())
         }

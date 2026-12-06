@@ -228,6 +228,7 @@ fn key_of(physical: PhysicalKey, logical_key: &WKey) -> Option<Key> {
             NamedKey::ArrowLeft => Key::ArrowLeft,
             NamedKey::ArrowRight => Key::ArrowRight,
             NamedKey::F2 => Key::F2,
+            NamedKey::Delete => Key::Delete,
             _ => return None,
         }),
         WKey::Character(s) => {
