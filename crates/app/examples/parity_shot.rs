@@ -1,0 +1,122 @@
+//! Screenshots for comparing shapez.rs with upstream, frame for frame.
+//!
+//! - `parity_shot save SCENE SAVES_DIR` writes a savegame in upstream's
+//!   format (scenes: `fresh`, `factory`).
+//! - `parity_shot shot SAVES_DIR OUT.png [WIDTH HEIGHT]` opens the newest
+//!   savegame there and renders one frame of it, HUD included, offscreen.
+//!
+//! `tools/parity/` loads the same savegame in upstream's desktop build and
+//! screenshots it, then diffs the two.
+
+use std::path::PathBuf;
+
+use shapez_app::game::Game;
+use shapez_render::assets::{ATLAS_MIPS, ATLAS_SIZE, Assets};
+use shapez_render::gpu::{Gpu, SpriteRenderer, render_offscreen};
+use shapez_sim::building::{MetaBuilding, Variant};
+use shapez_sim::{Direction, MapResource, TileVec, World};
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    match args.get(1).map(String::as_str) {
+        Some("save") => save(&args[2], PathBuf::from(&args[3])),
+        Some("shot") => {
+            let w: u32 = args.get(4).and_then(|s| s.parse().ok()).unwrap_or(1280);
+            let h: u32 = args.get(5).and_then(|s| s.parse().ok()).unwrap_or(720);
+            shot(PathBuf::from(&args[2]), PathBuf::from(&args[3]), w, h)
+        }
+        _ => {
+            eprintln!("usage: parity_shot save SCENE DIR | shot DIR OUT.png [W H]");
+            std::process::exit(2);
+        }
+    }
+}
+
+fn save(scene: &str, dir: PathBuf) {
+    std::fs::create_dir_all(&dir).expect("saves dir");
+    let assets = Assets::load_default().expect("assets");
+    let mut game = Game::open_latest(dir, assets, [1280.0, 720.0], 1.0, 1234).expect("open");
+    match scene {
+        "fresh" => {}
+        "factory" => build_demo_factory(&mut game.world),
+        other => panic!("unknown scene {other}"),
+    }
+    game.save().expect("save");
+}
+
+fn shot(dir: PathBuf, out: PathBuf, w: u32, h: u32) {
+    let gpu = Gpu::headless().expect("gpu");
+    let assets = Assets::load_default().expect("assets");
+    let mut renderer = SpriteRenderer::new(
+        &gpu,
+        wgpu::TextureFormat::Rgba8Unorm,
+        ATLAS_SIZE,
+        ATLAS_MIPS,
+    );
+    let mut game =
+        Game::open_latest(dir, assets, [w as f32, h as f32], 1.0, 1234).expect("open savegame");
+    game.frame(0.0);
+    let camera = game.camera;
+    game.draw();
+    renderer.upload(&gpu, &game.assets.atlas.take_uploads());
+    let image = render_offscreen(&gpu, &mut renderer, w, h, [0.0; 4], &camera, &game.list);
+    std::fs::write(out, image.to_png()).expect("write png");
+}
+
+/// A miner on the first goal's shape and a belt into the hub.
+fn build_demo_factory(world: &mut World) {
+    let goal = world.hub_goals.current_goal.definition;
+    let mut best = None;
+    for x in -24..24 {
+        for y in -24..24 {
+            if (-4..4).contains(&x) && (-4..4).contains(&y) {
+                continue;
+            }
+            if let Some(MapResource::Shape(shape)) = world.map.lower_layer_content_xy(x, y)
+                && shape == goal
+            {
+                let d = x.abs() + y.abs();
+                if best.is_none_or(|(_, _, bd)| d < bd) {
+                    best = Some((x, y, d));
+                }
+            }
+        }
+    }
+    let (mx, my, _) = best.expect("a deposit near the hub");
+    let facing = |x: i32, y: i32| {
+        if x < -2 {
+            Direction::Right
+        } else if x > 1 {
+            Direction::Left
+        } else if y < -2 {
+            Direction::Bottom
+        } else {
+            Direction::Top
+        }
+    };
+    let first = facing(mx, my);
+    world
+        .place_building_like_player(
+            MetaBuilding::Miner,
+            TileVec::new(mx, my),
+            first.to_angle(),
+            Variant::Default,
+        )
+        .expect("miner");
+    let step = first.to_vector();
+    let (mut x, mut y) = (mx + step.x, my + step.y);
+    while !((-2..=1).contains(&x) && (-2..=1).contains(&y)) {
+        let dir = facing(x, y);
+        world
+            .place_building_like_player(
+                MetaBuilding::Belt,
+                TileVec::new(x, y),
+                dir.to_angle(),
+                Variant::Default,
+            )
+            .expect("belt");
+        let v = dir.to_vector();
+        x += v.x;
+        y += v.y;
+    }
+}

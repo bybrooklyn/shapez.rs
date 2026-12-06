@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# Screenshots scenes in upstream and in shapez.rs from the same savegame and
+# diffs them. Run under Xvfb for the upstream side:
+#
+#   UPSTREAM=/path/to/built/shapez-ce xvfb-run -a -s "-screen 0 1600x900x24" \
+#       tools/parity/run.sh OUTDIR [SCENE...]
+#
+# Scenes: fresh, factory (see crates/app/examples/parity_shot.rs).
+# README.md says how to build upstream for this.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+repo=$(cd "$here/../.." && pwd)
+out=${1:?usage: run.sh OUTDIR [SCENE...]}
+shift
+scenes=("$@")
+[ ${#scenes[@]} -eq 0 ] && scenes=(fresh factory)
+: "${UPSTREAM:?set UPSTREAM to a built shapez CE checkout}"
+mkdir -p "$out"
+out=$(cd "$out" && pwd)
+cargo build -q --release -p shapez-app --example parity_shot --manifest-path "$repo/Cargo.toml"
+shot="$repo/target/release/examples/parity_shot"
+for scene in "${scenes[@]}"; do
+    cfg="$out/$scene/config"
+    rm -rf "$out/$scene"
+    mkdir -p "$cfg/shapez-ce/saves"
+    "$shot" save "$scene" "$cfg/shapez-ce/saves"
+    "$shot" shot "$cfg/shapez-ce/saves" "$out/$scene/ours.png"
+    node "$here/upstream_shot.mjs" "$cfg" "$out/$scene/upstream.png" > "$out/$scene/upstream.json"
+    echo "== $scene"
+    python3 "$here/compare.py" "$out/$scene/upstream.png" "$out/$scene/ours.png" "$out/$scene/diff"
+done

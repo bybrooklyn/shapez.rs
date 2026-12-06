@@ -24,7 +24,8 @@ Edition and retains upstream's license and attribution.
   upstream's `GameFont.woff2`, converted to TTF. SIL Open Font License 1.1,
   © The Barlow Project Authors.
 - **Shapez Arrows** (`crates/render/assets/fonts/ShapezArrows.ttf`) — the
-  four arrow glyphs of DejaVu Sans, subset and renamed as the Bitstream Vera
+  arrow and key-symbol glyphs of DejaVu Sans that Barlow lacks (built by
+  `tools/fonts/make_fallback.py`), subset and renamed as the Bitstream Vera
   license asks for modified fonts. Bitstream Vera license (© 2003 Bitstream,
   Inc.; DejaVu changes public domain; Arev glyphs © 2006 Tavmjong Bah); the
   full license text is kept in the font's name table.
@@ -46,3 +47,12 @@ Current dependencies (all permissive and GPL-3.0-compatible):
 - `crates/app`: `winit` (Apache-2.0), plus `wgpu` and `pollster` above.
 - Dev-only: `serde_json` (MIT/Apache-2.0) — used by the differential tests to
   read oracle fixtures; not linked into any shipped artifact.
+
+## Development tools (not shipped)
+
+`tools/parity/` compares screenshots with upstream's own build. It runs
+upstream's npm toolchain (its `package.json`, GPL-3.0 game and assorted
+permissive build tools) and its Electron shell (MIT), driven by Playwright
+(Apache-2.0); `compare.py` uses numpy (BSD-3-Clause) and Pillow (MIT-CMU).
+`tools/fonts/make_fallback.py` uses fontTools (MIT). None of these are
+dependencies of the game.
