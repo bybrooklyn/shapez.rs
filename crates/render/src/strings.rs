@@ -160,3 +160,19 @@ pub const LEVEL_BUTTON_NEXT: &str = "Next Level";
 pub const NOTIFICATION_NEW_UPGRADE: &str = "A new upgrade is available!";
 pub const NOTIFICATION_GAME_SAVED: &str = "Your game has been saved.";
 pub const NOTIFICATION_FREEPLAY_LEVEL_COMPLETE: &str = "Level <level> has been completed!";
+
+/// `T.ingame.keybindingsOverlay`.
+pub mod keybindings_overlay {
+    pub const MOVE_MAP: &str = "Move";
+    pub const SELECT_BUILDINGS: &str = "Select area";
+    pub const STOP_PLACEMENT: &str = "Stop placement";
+    pub const ROTATE_BUILDING: &str = "Rotate building";
+    pub const PLACE_MULTIPLE: &str = "Place multiple";
+    pub const PLACE_BUILDING: &str = "Place building";
+    pub const CREATE_MARKER: &str = "Create marker";
+    pub const DELETE: &str = "Delete";
+    pub const LOCK_BELT_DIRECTION: &str = "Enable belt planner";
+    pub const PLANNER_SWITCH_SIDE: &str = "Flip planner side";
+    pub const PIPETTE: &str = "Pipette";
+    pub const SWITCH_LAYERS: &str = "Switch layers";
+}

@@ -1,6 +1,6 @@
-//! The in-game HUD: the buildings toolbar, the pinned shapes (the current
-//! goal first), the game menu, the upgrades shop, the level-complete screen
-//! and the notifications.
+//! The in-game HUD: the buildings toolbar, the vignette, the keybinding
+//! overlay, the pinned shapes (the current goal first), the game menu, the
+//! upgrades shop, the level-complete screen and the notifications.
 //!
 //! Upstream builds these from HTML and CSS; here every box is computed from
 //! the same CSS values in `rem` (see [`rem_for`]) and drawn on the canvas.
@@ -17,6 +17,8 @@ use shapez_sim::building::MetaBuilding;
 use shapez_sim::levels::{REGULAR_MODE_LEVELS, Reward, UpgradeId, upgrades};
 use shapez_sim::save::SaveExtras;
 use shapez_sim::shape::Shape;
+
+use crate::input::{Key, bindings};
 
 const S: Space = Space::Screen;
 
@@ -397,6 +399,100 @@ struct UnlockLayout {
     desc_lines: Vec<String>,
     images: Vec<Rect>,
     button: Rect,
+}
+
+/// What the HUD needs to know about the building placer.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Placing {
+    /// The building picked for placement.
+    pub current: Option<MetaBuilding>,
+    /// `isDirectionLockActive`: the belt planner is drawing.
+    pub belt_planner: bool,
+    /// The `alwaysMultiplace` setting.
+    pub always_multiplace: bool,
+}
+
+/// One cell of a keybinding row.
+#[derive(Debug, Clone, PartialEq)]
+enum KbItem {
+    Key(Key),
+    LeftMouse,
+    RightMouse,
+    /// `DIVIDER_TOKEN`: a slanted line.
+    Divider,
+    /// `ADDER_TOKEN`: a plus sign.
+    Plus,
+}
+
+/// The rows of `HUDKeybindingOverlay` whose condition holds, in order.
+/// Mass selection, blueprints and the wires layer don't exist yet, so their
+/// conditions read as false.
+fn keybinding_rows(
+    world: &World,
+    placing: Placing,
+    map_overview: bool,
+) -> Vec<(Vec<KbItem>, &'static str)> {
+    use KbItem::*;
+    use strings::keybindings_overlay as t;
+    let building = if map_overview { None } else { placing.current };
+    let any_placement = building.is_some();
+    let planner_available = building.is_some_and(|b| b.has_direction_lock());
+    let planner_active = !map_overview && placing.belt_planner;
+    let stays = building.is_some_and(|b| b.stays_in_placement_mode());
+    let wasd = [
+        Key(bindings::MAP_MOVE_UP),
+        Key(bindings::MAP_MOVE_LEFT),
+        Key(bindings::MAP_MOVE_DOWN),
+        Key(bindings::MAP_MOVE_RIGHT),
+    ];
+    let mut rows = Vec::new();
+    let mut add = |cond: bool, items: Vec<KbItem>, label| {
+        if cond {
+            rows.push((items, label));
+        }
+    };
+    let mut with_mouse = vec![LeftMouse, Divider];
+    with_mouse.extend(wasd.iter().cloned());
+    add(!any_placement, with_mouse, t::MOVE_MAP);
+    add(any_placement, wasd.to_vec(), t::MOVE_MAP);
+    add(map_overview, vec![RightMouse], t::CREATE_MARKER);
+    add(any_placement, vec![RightMouse], t::STOP_PLACEMENT);
+    add(!any_placement && !map_overview, vec![RightMouse], t::DELETE);
+    add(!map_overview, vec![Key(bindings::PIPETTE)], t::PIPETTE);
+    add(
+        !any_placement,
+        vec![Key(bindings::MASS_SELECT_START), Plus, LeftMouse],
+        t::SELECT_BUILDINGS,
+    );
+    add(any_placement, vec![LeftMouse], t::PLACE_BUILDING);
+    add(
+        any_placement && !planner_active,
+        vec![Key(bindings::ROTATE_WHILE_PLACING)],
+        t::ROTATE_BUILDING,
+    );
+    add(
+        planner_active,
+        vec![Key(bindings::SWITCH_DIRECTION_LOCK_SIDE)],
+        t::PLANNER_SWITCH_SIDE,
+    );
+    add(
+        planner_available && !planner_active,
+        vec![Key(bindings::LOCK_BELT_DIRECTION)],
+        t::LOCK_BELT_DIRECTION,
+    );
+    add(
+        world
+            .hub_goals
+            .is_reward_unlocked(Reward::WiresPainterAndLevers),
+        vec![Key(bindings::SWITCH_LAYERS)],
+        t::SWITCH_LAYERS,
+    );
+    add(
+        !placing.always_multiplace && any_placement && !stays,
+        vec![Key(bindings::PLACE_MULTIPLE)],
+        t::PLACE_MULTIPLE,
+    );
+    rows
 }
 
 impl Hud {
@@ -1053,19 +1149,25 @@ impl Hud {
         canvas: &mut Canvas,
         world: &World,
         extras: &SaveExtras,
-        current: Option<MetaBuilding>,
+        placing: Placing,
         mouse: Option<[f32; 2]>,
         map_overview: bool,
         now: f64,
     ) {
+        let current = placing.current;
         let ui = Ui::new(canvas.camera.viewport);
         let hover = |rect: &Rect| mouse.is_some_and(|m| rect.contains(m[0], m[1]));
+        // Upstream's HUD parts stack in DOM order: the toolbar comes before
+        // the vignette, every game-mode part (pinned shapes, menu, shop, ...)
+        // after it.
+        if !self.blocking_overlay_open() && self.toolbar_visible(map_overview) {
+            self.draw_toolbar(canvas, &ui, world, current, &hover);
+        }
+        Self::draw_vignette(canvas, &ui);
         if !self.blocking_overlay_open() {
             self.draw_pinned(canvas, &ui, world, extras);
             self.draw_menu(canvas, &ui, world, &hover, now);
-            if self.toolbar_visible(map_overview) {
-                self.draw_toolbar(canvas, &ui, world, current, &hover);
-            }
+            Self::draw_keybindings(canvas, &ui, world, placing, mouse, map_overview);
         }
         if self.shop_open {
             self.draw_shop(canvas, &ui, world, extras, &hover, now);
@@ -1074,6 +1176,159 @@ impl Hud {
             self.draw_unlock(canvas, &ui, screen, &hover, now);
         }
         self.draw_notifications(canvas, &ui, now);
+    }
+
+    /// `HUDKeybindingOverlay`: the key hints in the top left corner, the
+    /// ones that apply right now. Laid out like its CSS: a column of
+    /// `inline-grid` rows (0.2rem gaps, 0.3rem apart) inside a 0.3rem padded
+    /// box at 1rem from the corner, faded to 10% while the mouse is over it.
+    fn draw_keybindings(
+        canvas: &mut Canvas,
+        ui: &Ui,
+        world: &World,
+        placing: Placing,
+        mouse: Option<[f32; 2]>,
+        map_overview: bool,
+    ) {
+        let rows = keybinding_rows(world, placing, map_overview);
+        let key_font = ui.r(0.9);
+        let label_font = ui.r(1.0);
+        let plus_font = ui.r(1.3);
+        let gap = ui.r(0.2);
+        let item_w = |canvas: &Canvas, item: &KbItem| match item {
+            KbItem::Key(k) => {
+                (canvas.measure(S, &k.label(), key_font, false) + ui.r(0.6)).max(ui.r(1.2))
+            }
+            KbItem::LeftMouse | KbItem::RightMouse => ui.r(1.2),
+            KbItem::Divider => 1.0 + ui.r(0.6),
+            KbItem::Plus => canvas.measure(S, "+", plus_font, false),
+        };
+        // Layout first: the hover test needs the whole box.
+        let left = ui.r(1.3);
+        let mut top = ui.r(1.3);
+        let mut laid = Vec::new();
+        let mut max_w: f32 = 0.0;
+        for (items, label) in &rows {
+            let label = label.to_uppercase();
+            let has_plus = items.iter().any(|i| matches!(i, KbItem::Plus));
+            let row_h = if has_plus { ui.r(1.7) } else { ui.r(1.3) };
+            let mut x = left;
+            let mut placed = Vec::new();
+            for item in items {
+                let w = item_w(canvas, item);
+                placed.push((item.clone(), x, w));
+                x += w + gap;
+            }
+            let label_x = x + ui.r(0.5);
+            let label_w = canvas.measure(S, &label, label_font, false);
+            max_w = max_w.max(label_x + label_w - left);
+            laid.push((placed, label, label_x, top, row_h));
+            top += row_h + ui.r(0.3);
+        }
+        let bounds = Rect::new(ui.r(1.0), ui.r(1.0), max_w + ui.r(0.6), top - ui.r(1.0));
+        let hovered = mouse.is_some_and(|m| bounds.contains(m[0], m[1]));
+        let alpha = if hovered { 0.1 } else { 1.0 };
+        let key_text = Rgba::hex(0x7d808a).with_alpha(alpha);
+        let dark = Rgba::hex(0x333438).with_alpha(alpha);
+        let white = Rgba::WHITE.with_alpha(alpha);
+        for (placed, label, label_x, row_top, row_h) in laid {
+            let mid = row_top + row_h / 2.0;
+            for (item, x, w) in placed {
+                match item {
+                    KbItem::Key(_) | KbItem::LeftMouse | KbItem::RightMouse => {
+                        let kbd = Rect::new(x, mid - ui.r(0.6), w, ui.r(1.2));
+                        canvas.rounded_rect(S, kbd, ui.r(0.3), white);
+                        match item {
+                            KbItem::Key(k) => text_line(
+                                canvas,
+                                &k.label(),
+                                x + w / 2.0,
+                                kbd.y + ui.r(0.025),
+                                ui.r(1.1),
+                                key_font,
+                                false,
+                                key_text,
+                                Align::Center,
+                            ),
+                            _ => {
+                                let icon = if matches!(item, KbItem::LeftMouse) {
+                                    "icons/mouse_left.png"
+                                } else {
+                                    "icons/mouse_right.png"
+                                };
+                                if let Some(region) = canvas.assets.ui_image(icon, 32, 32) {
+                                    let size = kbd.w * 0.85;
+                                    let (cx, cy) = kbd.center();
+                                    canvas.sprite(
+                                        S,
+                                        &region,
+                                        Rect::new(cx - size / 2.0, cy - size / 2.0, size, size),
+                                        white,
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    KbItem::Divider => {
+                        // A 1px white line, 1rem tall, rotated by 10 degrees.
+                        let cx = x + w / 2.0;
+                        let h = ui.r(1.0);
+                        let region = canvas.assets.white();
+                        canvas.list.sprite_rotated(
+                            S,
+                            &region,
+                            Rect::new(cx - 0.5, mid - h / 2.0, 1.0, h),
+                            (cx, mid),
+                            10f32.to_radians(),
+                            white,
+                        );
+                    }
+                    KbItem::Plus => text_line(
+                        canvas,
+                        "+",
+                        x,
+                        row_top,
+                        ui.r(1.7),
+                        plus_font,
+                        false,
+                        dark,
+                        Align::Left,
+                    ),
+                }
+            }
+            text_line(
+                canvas,
+                &label,
+                label_x,
+                mid - ui.r(1.3) / 2.0,
+                ui.r(1.3),
+                label_font,
+                false,
+                dark,
+                Align::Left,
+            );
+        }
+    }
+
+    /// `HUDVignetteOverlay` (the `vignette` setting, on by default):
+    /// `vignette.lossless.png` stretched over the screen with
+    /// `background-size: cover`, smoothed.
+    fn draw_vignette(canvas: &mut Canvas, ui: &Ui) {
+        let (iw, ih) = (192.0, 108.0);
+        let Some(region) = canvas
+            .assets
+            .ui_image("vignette.lossless.png", iw as u32, ih as u32)
+        else {
+            return;
+        };
+        let scale = (ui.w / iw).max(ui.h / ih);
+        let (w, h) = (iw * scale, ih * scale);
+        canvas.list.sprite(
+            S,
+            &region,
+            Rect::new((ui.w - w) / 2.0, (ui.h - h) / 2.0, w, h),
+            Rgba::WHITE,
+        );
     }
 
     fn draw_toolbar(
@@ -1636,6 +1891,60 @@ mod tests {
     fn rem_matches_upstream() {
         assert_eq!(rem_for([1280.0, 720.0]), 13.68);
         assert_eq!(rem_for([1920.0, 1080.0]), 20.52);
+    }
+
+    #[test]
+    fn keybinding_hints_follow_upstreams_conditions() {
+        let world = World::new_game(1, 60.0, Default::default());
+        let labels = |placing: Placing, overview: bool| -> Vec<&str> {
+            keybinding_rows(&world, placing, overview)
+                .into_iter()
+                .map(|(_, l)| l)
+                .collect()
+        };
+        // Seen in upstream's fresh game.
+        assert_eq!(
+            labels(Placing::default(), false),
+            ["Move", "Delete", "Pipette", "Select area"]
+        );
+        let belt = Placing {
+            current: Some(MetaBuilding::Belt),
+            ..Placing::default()
+        };
+        assert_eq!(
+            labels(belt, false),
+            [
+                "Move",
+                "Stop placement",
+                "Pipette",
+                "Place building",
+                "Rotate building",
+                "Enable belt planner"
+            ]
+        );
+        let planning = Placing {
+            belt_planner: true,
+            ..belt
+        };
+        assert_eq!(
+            labels(planning, false),
+            [
+                "Move",
+                "Stop placement",
+                "Pipette",
+                "Place building",
+                "Flip planner side"
+            ]
+        );
+        let miner = Placing {
+            current: Some(MetaBuilding::Miner),
+            ..Placing::default()
+        };
+        assert!(labels(miner, false).contains(&"Place multiple"));
+        assert_eq!(
+            labels(Placing::default(), true),
+            ["Move", "Create marker", "Select area"]
+        );
     }
 
     #[test]

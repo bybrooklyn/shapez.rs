@@ -72,6 +72,12 @@ pub mod bindings {
     pub const PLACE_MULTIPLE: Key = Key::Shift;
     pub const PLACE_INVERSE: Key = Key::Alt;
 
+    // massSelect
+    pub const MASS_SELECT_START: Key = Key::Ctrl;
+
+    // ingame
+    pub const SWITCH_LAYERS: Key = Key::Char('E');
+
     // general
     pub const BACK: Key = Key::Escape;
     pub const CONFIRM: Key = Key::Enter;
@@ -96,5 +102,28 @@ pub mod bindings {
             "display" => 'P',
             _ => return None,
         }))
+    }
+}
+
+impl Key {
+    /// `getStringForKeyCode`: how the key is written on keycaps in the UI.
+    pub fn label(self) -> String {
+        match self {
+            Key::Char(c) => c.to_string(),
+            Key::Shift => "⇪".into(),
+            Key::Ctrl => "CTRL".into(),
+            Key::Alt => "ALT".into(),
+            Key::Escape => "ESC".into(),
+            Key::Enter => "⏎".into(),
+            Key::Space => "SPACE".into(),
+            Key::Tab => "TAB".into(),
+            Key::ArrowUp => "⬆".into(),
+            Key::ArrowDown => "⬇".into(),
+            Key::ArrowLeft => "⬅".into(),
+            Key::ArrowRight => "➡".into(),
+            Key::Plus => "=".into(),
+            Key::Minus => "-".into(),
+            Key::F2 => "F2".into(),
+        }
     }
 }

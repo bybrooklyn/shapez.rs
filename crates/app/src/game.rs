@@ -16,7 +16,7 @@ use shapez_sim::save::SaveExtras;
 use shapez_sim::{Improvements, Rotation, World};
 
 use crate::controls::{CameraControls, MoveKeys};
-use crate::hud::{self, Hud, HudAction};
+use crate::hud::{self, Hud, HudAction, Placing};
 use crate::input::{Key, MouseButton, bindings};
 use crate::placer::{MAP_OVERVIEW_MIN_ZOOM, Mods, Placer};
 
@@ -424,7 +424,11 @@ impl Game {
             &mut canvas,
             &self.world,
             &self.extras,
-            self.placer.current(),
+            Placing {
+                current: self.placer.current(),
+                belt_planner: self.placer.is_direction_lock_active(mods),
+                always_multiplace: self.placer.settings.always_multiplace,
+            },
             self.mouse,
             overview,
             self.realtime,
