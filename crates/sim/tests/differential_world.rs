@@ -1,7 +1,8 @@
 //! Differential test: the whole simulation against REAL upstream code.
 //!
 //! Fixtures come from `tools/oracle/gen_belt_fixture.mjs`,
-//! `tools/oracle/gen_machine_fixture.mjs` and `tools/oracle/gen_hub_fixture.mjs`,
+//! `tools/oracle/gen_machine_fixture.mjs`, `tools/oracle/gen_hub_fixture.mjs`
+//! and `tools/oracle/gen_blueprint_fixture.mjs`,
 //! which run upstream's own game loop
 //! (`GameTime`, `DynamicTickrate`, `GameSystemManager` with every system in
 //! upstream's order), map, entity manager, placement logic, belt paths and
@@ -22,7 +23,8 @@ use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
 use shapez_sim::analytics::{CountMap, DataSource};
-use shapez_sim::entity::{ChainedMiner, Entity};
+use shapez_sim::blueprint::Blueprint;
+use shapez_sim::entity::{ChainedMiner, Entity, EntityId};
 use shapez_sim::geometry::{Rotation, TileRect, TileVec};
 use shapez_sim::item::Item;
 use shapez_sim::item_processor::OutItem;
@@ -525,6 +527,63 @@ fn run_scenario(scenario: &Value, stats: &mut Stats) -> Result<(), String> {
                 }
                 Value::Null
             }
+            "blueprint" => {
+                // HUDMassSelector.onMouseUp's selection (a Set, in insertion
+                // order), then copy or cut, rotate and click.
+                let from: Vec<i32> = op["from"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|v| v.as_i64().unwrap() as i32)
+                    .collect();
+                let mut uids: Vec<EntityId> = Vec::new();
+                for x in from[0].min(from[2])..=from[0].max(from[2]) {
+                    for y in from[1].min(from[3])..=from[1].max(from[3]) {
+                        if let Some(id) = world.map.layer_content_xy(x, y, Layer::Regular)
+                            && world.can_delete_building(id)
+                            && !uids.contains(&id)
+                        {
+                            uids.push(id);
+                        }
+                    }
+                }
+                match Blueprint::from_uids(&world, &uids) {
+                    None => Value::Null,
+                    Some(mut bp) => {
+                        let cut = op["cut"].as_bool().unwrap();
+                        bp.is_next_paste_free = cut;
+                        if cut {
+                            for &id in &uids {
+                                world.try_delete_building(id);
+                            }
+                        }
+                        let rotate = op["rotate"].as_i64().unwrap();
+                        for _ in 0..rotate.abs() {
+                            if rotate > 0 {
+                                bp.rotate_cw();
+                            } else {
+                                bp.rotate_ccw();
+                            }
+                        }
+                        let clicks: Vec<Value> = op["at"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .map(|t| {
+                                if !bp.can_afford(&world) {
+                                    return json!("unaffordable");
+                                }
+                                let tile = TileVec::new(
+                                    t[0].as_i64().unwrap() as i32,
+                                    t[1].as_i64().unwrap() as i32,
+                                );
+                                json!(bp.try_place(&mut world, tile))
+                            })
+                            .collect();
+                        json!({ "cost": bp.cost(), "clicks": clicks })
+                    }
+                }
+            }
             "unlock" => {
                 let id = UpgradeId::from_name(op["upgrade"].as_str().unwrap()).unwrap();
                 json!(world.try_unlock_upgrade(id))
@@ -703,6 +762,15 @@ fn hub_goals_and_buildings_match_upstream() {
             "too little {kind} activity in the hub fixture: {stats:?}"
         );
     }
+}
+
+#[test]
+fn blueprints_match_upstream() {
+    let stats = run_fixture("blueprint_oracle.json");
+    assert!(
+        stats.ops > 3000 && changes(&stats, "path") > 1000,
+        "blueprint fixture unexpectedly small: {stats:?}"
+    );
 }
 
 #[test]

@@ -9,6 +9,7 @@
 
 pub mod analytics;
 pub mod belt;
+pub mod blueprint;
 pub mod building;
 pub mod color;
 pub mod ejector;

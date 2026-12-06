@@ -181,12 +181,19 @@ impl World {
         if !self.check_can_place_entity(&entity, true) {
             return None;
         }
+        Some(self.place_entity(entity))
+    }
+
+    /// `freeEntityAreaBeforeBuild`, `map.placeStaticEntity` and
+    /// `entityMgr.registerEntity` for an entity that fits
+    /// ([`World::check_can_place_entity`]): returns its new uid.
+    pub fn place_entity(&mut self, entity: Entity) -> EntityId {
         self.free_entity_area_before_build(&entity);
         let uid = self.entities.generate_uid();
         let bounds = entity.static_map.tile_space_bounds();
         self.map.place_static_entity(uid, bounds, entity.layer);
         self.register_entity(entity, uid);
-        Some(uid)
+        uid
     }
 
     /// What the building placer does on a click

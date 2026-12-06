@@ -78,6 +78,7 @@ const { RegularGameMode } = await import(gameUrl("modes/regular.js"));
 const { SavegameSerializer } = await import(pathToFileURL(pathResolve(upstreamRoot, "src/js/savegame/savegame_serializer.js")).href);
 const { gComponentRegistry, gItemRegistry } = await import(coreUrl("global_registries.ts"));
 const { initItemRegistry } = await import(gameUrl("item_registry.js"));
+const { Blueprint } = await import(gameUrl("blueprint.ts"));
 
 // What main.js does at startup: register every component and item class
 // (component_registry.js itself needs webpack's require.context).
@@ -227,6 +228,8 @@ export function createWorld({ seed, tickRate = 60, improvements = DEFAULT_IMPROV
         // Release value (dev builds use 1 second).
         globalConfig.analyticsSliceDurationSeconds = 10;
     }
+    root.gameMode.getHasFreeCopyPaste = () => false;
+    root.gameMode.getBlueprintShapeKey = RegularGameMode.prototype.getBlueprintShapeKey;
     root.gameMode.serialize = () => ({ $: "regularMode", data: {} });
     root.gameMode.deserialize = () => {};
     // A new game's camera on a 1920x1080 screen (center = (-5, 2) tiles).
@@ -395,6 +398,55 @@ export function createWorld({ seed, tickRate = 60, improvements = DEFAULT_IMPROV
         /** HubGoals.handleDefinitionDelivered, as the hub's processor calls it. */
         deliver(shortKey) {
             root.hubGoals.handleDefinitionDelivered(root.shapeDefinitionMgr.getShapeFromShortKey(shortKey));
+        },
+        /**
+         * The mass selector and the blueprint placer: selects the removable
+         * buildings in the tile rectangle [x0, y0]..[x1, y1] (HUDMassSelector
+         * .onMouseUp), copies or cuts them (startCopy / doCut:
+         * Blueprint.fromUids, then the cut deletes them), rotates the
+         * blueprint (`rotate` clockwise turns, negative = counter-clockwise)
+         * and clicks it at each tile in `at` (HUDBlueprintPlacer.onMouseDown:
+         * canAfford, then tryPlace). Returns null for an empty selection, else
+         * { cost, clicks: [true | false | "unaffordable"] }.
+         */
+        blueprint(from, cut, rotate, at) {
+            const [x0, y0, x1, y1] = from;
+            const uids = new Set();
+            for (let x = Math.min(x0, x1); x <= Math.max(x0, x1); ++x) {
+                for (let y = Math.min(y0, y1); y <= Math.max(y0, y1); ++y) {
+                    const contents = root.map.getLayerContentXY(x, y, "regular");
+                    if (contents && root.logic.canDeleteBuilding(contents)) {
+                        uids.add(contents.uid);
+                    }
+                }
+            }
+            if (uids.size === 0) {
+                return null;
+            }
+            const list = Array.from(uids);
+            const blueprint = Blueprint.fromUids(root, list);
+            blueprint.isNextPasteFree = cut;
+            if (cut) {
+                for (const uid of list) {
+                    root.logic.tryDeleteBuilding(root.entityMgr.findByUid(uid));
+                }
+            }
+            for (let i = 0; i < Math.abs(rotate); ++i) {
+                if (rotate > 0) {
+                    blueprint.rotateCw();
+                } else {
+                    blueprint.rotateCcw();
+                }
+            }
+            const clicks = [];
+            for (const [x, y] of at) {
+                if (!blueprint.canAfford(root)) {
+                    clicks.push("unaffordable");
+                    continue;
+                }
+                clicks.push(blueprint.tryPlace(root, new Vector(x, y)));
+            }
+            return { cost: blueprint.getCost(), clicks };
         },
         /** HubGoals.tryUnlockUpgrade (the shop's buy button). */
         unlock(upgradeId) {

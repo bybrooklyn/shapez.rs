@@ -18,6 +18,8 @@
 //   { op: "deliverGoal", n? }                            -> null (hub receives the current goal shape n times)
 //   { op: "unlock", upgrade }                            -> bool (HubGoals.tryUnlockUpgrade)
 //   { op: "setLevel", level }                            -> null (jump to a level, recompute the goal)
+//   { op: "blueprint", from: [x0, y0, x1, y1], cut, rotate, at: [[x, y]...] }
+//                                                         -> { cost, clicks } | null (copy/cut and paste)
 //   { op: "save" }                                       -> the savegame dump (SavegameSerializer)
 //   { op: "load" }                                       -> null (a fresh game loaded from the last save)
 // Recorded per op: `result` and `d` = { set: {key: row}, del: [key] } relative
@@ -72,6 +74,9 @@ export function runScenario(spec, integrityReports) {
                     world.deliver(world.root.hubGoals.currentGoal.definition.getHash());
                 }
                 result = null;
+                break;
+            case "blueprint":
+                result = world.blueprint(op.from, op.cut ?? false, op.rotate ?? 0, op.at);
                 break;
             case "unlock":
                 result = world.unlock(op.upgrade);
