@@ -24,5 +24,8 @@ gif = { version = "0.13", default-features = false, features = ["std"] }
 zune-jpeg = "0.5"
 resvg = { version = "0.45", default-features = false }
 
+[dev-dependencies]
+serde_json = "1.0.140"
+
 [build-dependencies]
 wesl = "0.6"

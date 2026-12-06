@@ -57,4 +57,4 @@ Verification columns: **Behavioral** = differential/property tested vs upstream;
 | HUD: pause menu | `hud/parts/settings_menu.js`, `css/ingame_hud/settings_menu.scss` | `app/settings_menu.rs` | 🟡 | ✅ | ✅ | Escape after the placers, the gear button, continue, pauses the game and the canvas; replayed (`pause_menu.txt`, 0.6/255 mean difference); back to the menu saves and returns to it; its settings button saves and opens the settings |
 | UI (states) | `src/js/states/*`, `src/css/*` | `app/hud.rs` | 🟡 | ⬜ | ⬜ | in-game HUD only |
 | Audio | `platform/sound.js`, `sound_proxy.js` | — | ⬜ | ⬜ | ⬜ | — |
-| Localization | `translations/`, `languages.ts` | — | ⬜ | ⬜ | ⬜ | preserve resources |
+| Localization | `translations/`, `translations.js`, `languages.ts` | `render/translations.rs` | 🟡 | ✅ | ⬜ | the YAML files are read at run time from the upstream checkout, English with a language over it as `matchDataRecursive` copies it; all 34 files read exactly as js-yaml reads them (`differential_translations`, fixture `translations_oracle.json`). Not yet drawn: most strings are still inline English |

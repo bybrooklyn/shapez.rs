@@ -13,6 +13,7 @@ pub mod scene;
 pub mod shapes;
 pub mod strings;
 pub mod text;
+pub mod translations;
 
 /// The sprite shader, compiled from WESL by the build script.
 pub const SPRITE_WGSL: &str = include_str!(concat!(env!("OUT_DIR"), "/sprite.wgsl"));

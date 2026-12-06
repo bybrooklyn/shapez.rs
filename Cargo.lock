@@ -2044,6 +2044,7 @@ dependencies = [
  "png 0.18.1",
  "pollster",
  "resvg",
+ "serde_json",
  "shapez-sim",
  "tiny-skia",
  "ttf-parser",
