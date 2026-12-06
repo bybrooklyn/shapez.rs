@@ -271,7 +271,7 @@ fn fill_bounds(canvas: &mut Canvas, b: TileRect) {
 
 /// `context.stroke()` of a rectangle: a line `width` wide centred on each
 /// edge, the corners covered once.
-fn stroke_rect(canvas: &mut Canvas, r: Rect, width: f32, color: Rgba) {
+pub(crate) fn stroke_rect(canvas: &mut Canvas, r: Rect, width: f32, color: Rgba) {
     let h = width / 2.0;
     let (x0, y0, x1, y1) = (r.x - h, r.y - h, r.x + r.w + h, r.y + r.h + h);
     canvas.fill(Space::World, Rect::new(x0, y0, x1 - x0, width), color);

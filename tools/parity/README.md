@@ -68,3 +68,6 @@ Upstream gets its input through Chromium (Playwright), shapez.rs through
 `examples/input_replay`, which calls the game's input functions directly.
 So this checks the game's handling of input, not the window layer's
 translation of OS events (that is `tools/window/drive.sh`).
+
+`MOUSE_X` and `MOUSE_Y` put the pointer at the same spot in both games
+(upstream's default is 640,300; ours has no pointer unless they are set).

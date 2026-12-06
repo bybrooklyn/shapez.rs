@@ -14,9 +14,11 @@ use shapez_render::strings::dialogs as T;
 use shapez_save::{AppSettings, SaveStore};
 use shapez_sim::building::MetaBuilding;
 use shapez_sim::geometry::Vec2;
+use shapez_sim::map::Layer;
 use shapez_sim::save::SaveExtras;
 use shapez_sim::{Improvements, Rotation, World};
 
+use crate::color_blind;
 use crate::controls::{CameraControls, ControlPrefs, MoveKeys};
 use crate::dialogs::{Answer, Dialogs, Purpose};
 use crate::hud::{self, Hud, HudAction, Placing};
@@ -39,6 +41,8 @@ pub struct GamePrefs {
     pub autosave_seconds: Option<f64>,
     /// `disableCutDeleteWarnings`.
     pub disable_cut_delete_warnings: bool,
+    /// `enableColorBlindHelper`.
+    pub color_blind_helper: bool,
 }
 
 impl Default for GamePrefs {
@@ -46,6 +50,7 @@ impl Default for GamePrefs {
         GamePrefs {
             autosave_seconds: Some(AUTOSAVE_SECONDS),
             disable_cut_delete_warnings: false,
+            color_blind_helper: false,
         }
     }
 }
@@ -170,6 +175,7 @@ impl Game {
         self.prefs = GamePrefs {
             autosave_seconds: settings.autosave_seconds(),
             disable_cut_delete_warnings: settings.bool("disableCutDeleteWarnings"),
+            color_blind_helper: settings.bool("enableColorBlindHelper"),
         };
         let dark = settings.enum_id("theme") == "dark";
         // vignette_overlay.scss hides it in the dark theme ("too many
@@ -722,6 +728,17 @@ impl Game {
         self.mass.draw(&mut canvas, &self.world, &self.camera);
         self.placer
             .draw(&mut canvas, &self.world, self.mouse, mods, canvas_time);
+        // `colorBlindHelper` draws after the placers.
+        let color_below = if self.prefs.color_blind_helper {
+            self.scene.mouse_tile.and_then(|tile| {
+                color_blind::color_below(&self.world, tile, Layer::Regular).map(|c| (tile, c))
+            })
+        } else {
+            None
+        };
+        if let Some((tile, _)) = color_below {
+            color_blind::draw_tile(&mut canvas, tile, self.hud.dark);
+        }
         self.hud.draw(
             &mut canvas,
             &self.world,
@@ -739,6 +756,9 @@ impl Game {
             overview,
             self.realtime,
         );
+        if let Some((_, color)) = color_below {
+            color_blind::draw_label(&mut canvas, color, self.hud.dark);
+        }
         self.statistics.draw(
             &mut canvas,
             &self.world,
