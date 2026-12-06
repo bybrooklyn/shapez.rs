@@ -116,6 +116,7 @@ impl<'a> Canvas<'a> {
         color: Rgba,
         align: Align,
     ) {
+        let lum = crate::text::luminance_bucket([color.0[0], color.0[1], color.0[2]]);
         let ppu = self.pixels_per_unit(space);
         let px = (size * ppu).round().max(1.0);
         // Glyphs are rasterized at whole pixel sizes; scale back to units.
@@ -131,7 +132,7 @@ impl<'a> Canvas<'a> {
             if let Some(p) = prev {
                 pen += self.assets.font.kern(p, c, px) * unit;
             }
-            if let Some(g) = self.assets.glyph(c, px, bold) {
+            if let Some(g) = self.assets.glyph(c, px, bold, lum) {
                 let rect = Rect::new(
                     pen + g.left * unit,
                     y - g.top * unit,

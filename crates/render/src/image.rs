@@ -221,6 +221,202 @@ impl Image {
     }
 }
 
+/// One frame of an animated GIF, composited, with how long it shows.
+#[derive(Debug, Clone)]
+pub struct GifFrame {
+    pub image: Image,
+    pub delay_ms: u32,
+}
+
+impl Image {
+    /// Decodes every frame of a GIF, composited the way browsers show them
+    /// (disposal methods honored), as premultiplied RGBA8. Delays under
+    /// 20 ms become 100 ms, as in Chromium.
+    pub fn load_gif(path: &Path) -> Result<Vec<GifFrame>, ImageError> {
+        let err = |message: String| ImageError {
+            path: path.display().to_string(),
+            message,
+        };
+        let file = std::fs::File::open(path).map_err(|e| err(e.to_string()))?;
+        let mut options = gif::DecodeOptions::new();
+        options.set_color_output(gif::ColorOutput::RGBA);
+        let mut decoder = options
+            .read_info(std::io::BufReader::new(file))
+            .map_err(|e| err(e.to_string()))?;
+        let (w, h) = (decoder.width() as u32, decoder.height() as u32);
+        let mut canvas = vec![0u8; (w * h * 4) as usize];
+        let mut frames = Vec::new();
+        while let Some(frame) = decoder.read_next_frame().map_err(|e| err(e.to_string()))? {
+            let saved = (frame.dispose == gif::DisposalMethod::Previous).then(|| canvas.clone());
+            let (fx, fy) = (frame.left as u32, frame.top as u32);
+            let (fw, fh) = (frame.width as u32, frame.height as u32);
+            for y in 0..fh {
+                for x in 0..fw {
+                    let (cx, cy) = (fx + x, fy + y);
+                    if cx >= w || cy >= h {
+                        continue;
+                    }
+                    let s = ((y * fw + x) * 4) as usize;
+                    if frame.buffer[s + 3] == 0 {
+                        continue;
+                    }
+                    let d = ((cy * w + cx) * 4) as usize;
+                    canvas[d..d + 4].copy_from_slice(&frame.buffer[s..s + 4]);
+                }
+            }
+            let mut image = Image::new(w, h);
+            for (o, px) in image
+                .data
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .zip(canvas.as_chunks::<4>().0)
+            {
+                *o = premultiply(px[0], px[1], px[2], px[3]);
+            }
+            let delay = frame.delay as u32 * 10;
+            frames.push(GifFrame {
+                image,
+                delay_ms: if delay < 20 { 100 } else { delay },
+            });
+            match frame.dispose {
+                gif::DisposalMethod::Background => {
+                    for y in fy..(fy + fh).min(h) {
+                        for x in fx..(fx + fw).min(w) {
+                            let d = ((y * w + x) * 4) as usize;
+                            canvas[d..d + 4].fill(0);
+                        }
+                    }
+                }
+                gif::DisposalMethod::Previous => {
+                    if let Some(saved) = saved {
+                        canvas = saved;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if frames.is_empty() {
+            return Err(err("no frames".into()));
+        }
+        Ok(frames)
+    }
+
+    /// Clips the image to a rounded rectangle of corner `radius` pixels
+    /// (`border-radius` with `overflow` clipping), anti-aliased.
+    pub fn round_corners(&mut self, radius: f32) {
+        let (w, h) = (self.width as f32, self.height as f32);
+        for y in 0..self.height {
+            for x in 0..self.width {
+                let cov =
+                    rounded_rect_coverage(x as f32 + 0.5, y as f32 + 0.5, 0.0, 0.0, w, h, radius);
+                if cov < 1.0 {
+                    let i = ((y * self.width + x) * 4) as usize;
+                    for c in &mut self.data[i..i + 4] {
+                        *c = (*c as f32 * cov).round() as u8;
+                    }
+                }
+            }
+        }
+    }
+
+    /// The room [`Image::box_shadow`] leaves around its box.
+    pub fn box_shadow_margin(spread: f32, blur: f32) -> f32 {
+        (spread + 3.0 * (blur / 2.0).max(0.01)).ceil()
+    }
+
+    /// A CSS outer `box-shadow` mask in white for a `w` x `h` box with
+    /// corner `radius`, `spread` and `blur` (all in pixels): the shadow
+    /// shape blurred with a Gaussian of sigma `blur / 2`, cut out where the
+    /// box itself is (outer shadows never show under their element). The
+    /// box sits at `(margin, margin)`, where `margin` is the returned value.
+    pub fn box_shadow(w: f32, h: f32, radius: f32, spread: f32, blur: f32) -> (Image, f32) {
+        let sigma = (blur / 2.0).max(0.01);
+        let margin = Image::box_shadow_margin(spread, blur);
+        let iw = (w + 2.0 * margin).ceil() as usize;
+        let ih = (h + 2.0 * margin).ceil() as usize;
+        let mut mask = vec![0f32; iw * ih];
+        for y in 0..ih {
+            for x in 0..iw {
+                mask[y * iw + x] = rounded_rect_coverage(
+                    x as f32 + 0.5,
+                    y as f32 + 0.5,
+                    margin - spread,
+                    margin - spread,
+                    w + 2.0 * spread,
+                    h + 2.0 * spread,
+                    radius + spread,
+                );
+            }
+        }
+        let k = (3.0 * sigma).ceil() as i32;
+        let kernel: Vec<f32> = (-k..=k)
+            .map(|i| (-(i * i) as f32 / (2.0 * sigma * sigma)).exp())
+            .collect();
+        let sum: f32 = kernel.iter().sum();
+        let kernel: Vec<f32> = kernel.iter().map(|v| v / sum).collect();
+        let blur_pass = |src: &[f32], horizontal: bool| {
+            let mut out = vec![0f32; iw * ih];
+            for y in 0..ih as i32 {
+                for x in 0..iw as i32 {
+                    let mut acc = 0.0;
+                    for (j, kv) in kernel.iter().enumerate() {
+                        let o = j as i32 - k;
+                        let (sx, sy) = if horizontal { (x + o, y) } else { (x, y + o) };
+                        if sx >= 0 && sy >= 0 && sx < iw as i32 && sy < ih as i32 {
+                            acc += kv * src[(sy as usize) * iw + sx as usize];
+                        }
+                    }
+                    out[(y as usize) * iw + x as usize] = acc;
+                }
+            }
+            out
+        };
+        let blurred = blur_pass(&blur_pass(&mask, true), false);
+        let mut image = Image::new(iw as u32, ih as u32);
+        for y in 0..ih {
+            for x in 0..iw {
+                let inside = rounded_rect_coverage(
+                    x as f32 + 0.5,
+                    y as f32 + 0.5,
+                    margin,
+                    margin,
+                    w,
+                    h,
+                    radius,
+                );
+                let a = (blurred[y * iw + x] * (1.0 - inside) * 255.0)
+                    .round()
+                    .clamp(0.0, 255.0) as u8;
+                let i = (y * iw + x) * 4;
+                image.data[i..i + 4].fill(a);
+            }
+        }
+        (image, margin)
+    }
+}
+
+/// How much of the pixel centered at `(px, py)` a rounded rectangle
+/// covers (a one-pixel linear ramp across its edge).
+#[allow(clippy::too_many_arguments)]
+fn rounded_rect_coverage(px: f32, py: f32, x: f32, y: f32, w: f32, h: f32, radius: f32) -> f32 {
+    let r = radius.min(w / 2.0).min(h / 2.0).max(0.0);
+    let cx = px.clamp(x + r, x + w - r);
+    let cy = py.clamp(y + r, y + h - r);
+    let (dx, dy) = (px - cx, py - cy);
+    // Signed distance: negative inside.
+    let d = if r > 0.0
+        && (dx != 0.0 || dy != 0.0)
+        && (px < x + r || px > x + w - r)
+        && (py < y + r || py > y + h - r)
+    {
+        (dx * dx + dy * dy).sqrt() - r
+    } else {
+        (x - px).max(px - (x + w)).max(y - py).max(py - (y + h))
+    };
+    (0.5 - d).clamp(0.0, 1.0)
+}
+
 /// Straight to premultiplied alpha, rounding like canvas does.
 pub fn premultiply(r: u8, g: u8, b: u8, a: u8) -> [u8; 4] {
     let m = |c: u8| ((c as u32 * a as u32 + 127) / 255) as u8;
@@ -230,6 +426,17 @@ pub fn premultiply(r: u8, g: u8, b: u8, a: u8) -> [u8; 4] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn upstreams_tutorial_gif_decodes() {
+        let path = crate::assets::upstream_dir()
+            .join("res/ui/interactive_tutorial.noinline/1_1_extractor.gif");
+        let frames = Image::load_gif(&path).expect("gif");
+        assert!(frames.len() > 10);
+        assert!(frames.iter().all(|f| f.delay_ms >= 20));
+        let first = &frames[0].image;
+        assert!(first.width > 0 && first.data.chunks(4).any(|p| p[3] == 255));
+    }
 
     #[test]
     fn halving_averages() {

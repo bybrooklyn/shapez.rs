@@ -112,6 +112,13 @@ impl CameraControls {
         self.desired_zoom = Some(clamp_zoom(z));
     }
 
+    /// `setDesiredCenter` plus `setDesiredZoom` (a waypoint click).
+    pub fn move_to(&mut self, center: [f32; 2], zoom: f32) {
+        self.desired_center = Some(center);
+        self.currently_moving = false;
+        self.desired_zoom = Some(zoom);
+    }
+
     /// `centerOnMap`.
     pub fn center_on_map(&mut self) {
         self.desired_center = Some([0.0, 0.0]);

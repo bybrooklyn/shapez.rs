@@ -22,6 +22,12 @@ use crate::input::{Key, bindings};
 
 const S: Space = Space::Screen;
 
+/// What `font-weight: bold` does in upstream's HTML HUD: nothing. Its one
+/// font face is regular and `html, body` set `font-synthesis: none`, so
+/// bold DOM text renders at regular weight. (Canvas text on the map does
+/// get emboldened: the canvas `font` doesn't inherit that property.)
+const DOM_BOLD: bool = false;
+
 /// The CSS root font size for a window of `viewport` CSS pixels
 /// (`Application.onResize`): `min(w, h) / 1000 * 1.9`, clamped to 0.1..10,
 /// times 10, rounded to two decimals.
@@ -227,12 +233,14 @@ pub struct UnlockScreen {
 }
 
 /// What the game has to do after a HUD click.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum HudAction {
     /// `selectBuildingForPlacement`: select this building (or none).
     Select(Option<MetaBuilding>),
     /// The save button.
     Save,
+    /// A waypoint click: `moveToWaypoint` (world pixels, zoom level).
+    MoveTo { center: [f32; 2], zoom: f32 },
 }
 
 /// Something the mouse can press.
@@ -247,6 +255,8 @@ enum Target {
     ShopBuy(UpgradeId),
     ShopPin(UpgradeId, usize),
     NextLevel,
+    /// A row of the waypoint list (index into the save's waypoints).
+    Waypoint(usize),
     /// A blocking overlay's background.
     Blocker,
 }
@@ -265,6 +275,12 @@ pub struct Hud {
     /// When the game was last saved (for the save button's animation).
     saved_at: Option<f64>,
     pressed: Option<Target>,
+    /// `HUDInteractiveTutorial`'s current hint and when it last changed
+    /// (real time), which restarts its GIF and its slide-in.
+    tutorial: Option<(&'static str, f64)>,
+    /// `currentCompassOpacity` of the hub waypoint's compass, eased each
+    /// drawn frame.
+    compass_opacity: std::cell::Cell<f32>,
 }
 
 /// Viewport-derived sizes for one frame.
@@ -326,6 +342,122 @@ fn wrap(canvas: &Canvas, text: &str, size: f32, bold: bool, max_w: f32) -> Vec<S
             }
         }
         lines.push(line);
+    }
+    lines
+}
+
+/// What a waypoint row starts with.
+#[derive(Debug, Clone)]
+enum WaypointKind {
+    Hub,
+    Label,
+    Shape(Shape),
+}
+
+/// A laid-out row of the waypoint list.
+#[derive(Debug, Clone)]
+struct WaypointRow {
+    index: usize,
+    text: String,
+    kind: WaypointKind,
+    /// Its share of the column's width, margins included.
+    width: f32,
+    rect: Rect,
+}
+
+/// A run of text in one style, placed on its line.
+#[derive(Debug, Clone, PartialEq)]
+struct RichFragment {
+    text: String,
+    bold: bool,
+    /// From the start of the line.
+    x: f32,
+}
+
+/// Lays out upstream's hint markup (`<strong>`, `<br>`) the way a browser
+/// fills a block `max_w` wide: words break at whitespace (collapsed),
+/// `<br>` ends a line, and `<strong>` text is marked (drawn in blue, at
+/// regular weight: see [`DOM_BOLD`]).
+fn layout_rich_text(
+    canvas: &Canvas,
+    markup: &str,
+    size: f32,
+    max_w: f32,
+) -> Vec<Vec<RichFragment>> {
+    // Words: runs of styled pieces with no whitespace between them, each
+    // with the style of the whitespace before it. `None` is a `<br>`.
+    type Word = (Vec<(String, bool)>, bool);
+    let mut words: Vec<Option<Word>> = Vec::new();
+    let mut bold = false;
+    let mut word: Vec<(String, bool)> = Vec::new();
+    let mut space_bold = false;
+    let mut rest = markup;
+    let flush = |word: &mut Vec<(String, bool)>, words: &mut Vec<_>, space_bold: bool| {
+        if !word.is_empty() {
+            words.push(Some((std::mem::take(word), space_bold)));
+        }
+    };
+    while !rest.is_empty() {
+        if let Some(r) = rest.strip_prefix("<strong>") {
+            bold = true;
+            rest = r;
+        } else if let Some(r) = rest.strip_prefix("</strong>") {
+            bold = false;
+            rest = r;
+        } else if let Some(r) = rest.strip_prefix("<br>") {
+            flush(&mut word, &mut words, space_bold);
+            words.push(None);
+            rest = r;
+        } else {
+            let c = rest.chars().next().unwrap();
+            rest = &rest[c.len_utf8()..];
+            if c.is_whitespace() {
+                flush(&mut word, &mut words, space_bold);
+                space_bold = bold;
+            } else {
+                match word.last_mut() {
+                    Some((t, b)) if *b == bold => t.push(c),
+                    _ => word.push((c.to_string(), bold)),
+                }
+            }
+        }
+    }
+    flush(&mut word, &mut words, space_bold);
+
+    let mut lines = vec![Vec::new()];
+    let mut x = 0.0;
+    for w in words {
+        let Some((pieces, space_bold)) = w else {
+            lines.push(Vec::new());
+            x = 0.0;
+            continue;
+        };
+        let width: f32 = pieces
+            .iter()
+            .map(|(t, b)| canvas.measure(S, t, size, DOM_BOLD && *b))
+            .sum();
+        let line_empty = lines.last().is_none_or(|l| l.is_empty());
+        let space = if line_empty {
+            0.0
+        } else {
+            canvas.measure(S, " ", size, DOM_BOLD && space_bold)
+        };
+        if !line_empty && x + space + width > max_w {
+            lines.push(Vec::new());
+            x = 0.0;
+        } else {
+            x += space;
+        }
+        let line = lines.last_mut().unwrap();
+        for (t, b) in pieces {
+            let w = canvas.measure(S, &t, size, DOM_BOLD && b);
+            line.push(RichFragment {
+                text: t,
+                bold: b,
+                x,
+            });
+            x += w;
+        }
     }
     lines
 }
@@ -506,6 +638,8 @@ impl Hud {
             last_badge: 0,
             saved_at: None,
             pressed: None,
+            tutorial: None,
+            compass_opacity: std::cell::Cell::new(0.0),
         }
     }
 
@@ -592,6 +726,17 @@ impl Hud {
 
         self.notifications
             .retain(|n| n.shown_at + NOTIFICATION_SECONDS > now);
+
+        // The interactive tutorial's TrackedState: a new hint restarts it.
+        let hint = shapez_sim::tutorial::current_hint(world);
+        if self.tutorial.map(|t| t.0) != hint {
+            self.tutorial = hint.map(|h| (h, now));
+        }
+    }
+
+    /// The hint the interactive tutorial shows (`data-tutorial-step`).
+    pub fn tutorial_step(&self) -> Option<&'static str> {
+        self.tutorial.map(|t| t.0)
     }
 
     // ---- toolbar ---------------------------------------------------------
@@ -1023,6 +1168,11 @@ impl Hud {
                 return Some(Target::PinnedRow);
             }
         }
+        for row in Self::waypoint_rows(&ui, canvas, extras) {
+            if row.rect.contains(x, y) {
+                return Some(Target::Waypoint(row.index));
+            }
+        }
         None
     }
 
@@ -1076,6 +1226,10 @@ impl Hud {
                 Self::unpin_shape(extras, &key);
                 None
             }
+            Target::Waypoint(i) => extras.waypoints.get(i).map(|w| HudAction::MoveTo {
+                center: [w.center.x as f32, w.center.y as f32],
+                zoom: w.zoom_level as f32,
+            }),
             Target::ShopClose => {
                 self.close_shop();
                 None
@@ -1161,13 +1315,15 @@ impl Hud {
         // the vignette, every game-mode part (pinned shapes, menu, shop, ...)
         // after it.
         if !self.blocking_overlay_open() && self.toolbar_visible(map_overview) {
-            self.draw_toolbar(canvas, &ui, world, current, &hover);
+            self.draw_toolbar(canvas, &ui, world, current, &hover, now);
         }
         Self::draw_vignette(canvas, &ui);
         if !self.blocking_overlay_open() {
             self.draw_pinned(canvas, &ui, world, extras);
             self.draw_menu(canvas, &ui, world, &hover, now);
             Self::draw_keybindings(canvas, &ui, world, placing, mouse, map_overview);
+            self.draw_tutorial(canvas, &ui, now);
+            self.draw_waypoints(canvas, &ui, extras, mouse);
         }
         if self.shop_open {
             self.draw_shop(canvas, &ui, world, extras, &hover, now);
@@ -1338,16 +1494,29 @@ impl Hud {
         world: &World,
         current: Option<MetaBuilding>,
         hover: &dyn Fn(&Rect) -> bool,
+        now: f64,
     ) {
         let (cells, rows) = self.toolbar_cells(ui, world);
         for row in rows {
             canvas.rounded_rect(S, row, ui.r(0.6), TOOLBAR_BG);
         }
+        // The building the current tutorial step points at.
+        let pointed = match self.tutorial_step() {
+            Some("1_1_extractor") => Some(MetaBuilding::Miner),
+            Some("1_2_conveyor") => Some(MetaBuilding::Belt),
+            Some("2_1_place_cutter") => Some(MetaBuilding::Cutter),
+            Some("2_2_place_trash") => Some(MetaBuilding::Trash),
+            _ => None,
+        };
         for (i, rect, unlocked) in cells {
             let e = entry(i);
             if unlocked {
                 let selected = matches!(e, ToolbarEntry::Building(b) if Some(b) == current);
-                if selected {
+                let is_pointed =
+                    !selected && matches!(e, ToolbarEntry::Building(b) if Some(b) == pointed);
+                if is_pointed {
+                    self.draw_tutorial_highlight(canvas, ui, rect, now);
+                } else if selected {
                     canvas.rounded_rect(S, rect, ui.r(0.54), SELECTED_BG);
                 } else if hover(&rect) {
                     canvas.rounded_rect(S, rect, ui.r(0.54), HOVER_BG);
@@ -1360,6 +1529,309 @@ impl Hud {
                 let (cx, cy) = rect.center();
                 canvas.named_centered(S, "icons/locked", cx, cy, size, 0.15);
             }
+        }
+    }
+
+    /// `HUDWaypoints`' list in the top right, laid out from its CSS: rows
+    /// of 1rem text (`#333438` at 70%, 80% under the mouse) in a column at
+    /// 4.5rem from the top and 1rem from the right, padded 0.5rem above,
+    /// right and below. The hub's row (first, sorted) starts with the
+    /// compass, the others with `icons/waypoint.png`, shape markers show
+    /// the shape, and markers get an edit button.
+    fn waypoint_rows(ui: &Ui, canvas: &Canvas, extras: &SaveExtras) -> Vec<WaypointRow> {
+        let font = ui.r(1.0);
+        let mut order: Vec<usize> = (0..extras.waypoints.len()).collect();
+        let label = |i: usize| -> String {
+            extras.waypoints[i]
+                .label
+                .clone()
+                .unwrap_or_else(|| strings::WAYPOINTS_HUB.to_string())
+        };
+        // sortWaypoints: the hub first, then by label padded with zeros.
+        order.sort_by(
+            |&a, &b| match (&extras.waypoints[a].label, &extras.waypoints[b].label) {
+                (None, _) => std::cmp::Ordering::Less,
+                (_, None) => std::cmp::Ordering::Greater,
+                _ => {
+                    let pad = |s: String| format!("{s:0<71}");
+                    pad(label(a)).cmp(&pad(label(b)))
+                }
+            },
+        );
+        let mut rows = Vec::new();
+        for i in order {
+            let w = &extras.waypoints[i];
+            let text = label(i);
+            let shape = w
+                .label
+                .as_deref()
+                .filter(|l| Shape::is_valid_short_key(l))
+                .and_then(|l| Shape::parse(l).ok());
+            let (kind, width, height) = if w.label.is_none() {
+                let tw = canvas.measure(S, &text, font, DOM_BOLD);
+                (WaypointKind::Hub, ui.r(1.3) + tw - ui.r(0.2), ui.r(1.3))
+            } else if let Some(shape) = shape {
+                (WaypointKind::Shape(shape), ui.r(1.1 + 1.5 + 1.4), ui.r(1.5))
+            } else {
+                let tw = canvas.measure(S, &text, font, DOM_BOLD);
+                (WaypointKind::Label, ui.r(1.1) + tw + ui.r(1.4), ui.r(1.3))
+            };
+            rows.push(WaypointRow {
+                index: i,
+                text,
+                kind,
+                width,
+                rect: Rect::new(0.0, 0.0, 0.0, height),
+            });
+        }
+        let content_w = rows.iter().map(|r| r.width).fold(0.0, f32::max);
+        let right = ui.w - ui.r(1.5);
+        let left = right - content_w;
+        let mut top = ui.r(5.0);
+        for row in &mut rows {
+            let x = if matches!(row.kind, WaypointKind::Hub) {
+                left - ui.r(0.2)
+            } else {
+                left
+            };
+            row.rect = Rect::new(x, top, right - x, row.rect.h);
+            top += row.rect.h + ui.r(0.1);
+        }
+        rows
+    }
+
+    fn draw_waypoints(
+        &self,
+        canvas: &mut Canvas,
+        ui: &Ui,
+        extras: &SaveExtras,
+        mouse: Option<[f32; 2]>,
+    ) {
+        // rerenderWaypointsCompass: the compass fades in once the camera is
+        // more than 10 tiles (at zoom 1) from the hub.
+        let center = canvas.camera.center;
+        let distance = (center[0] * center[0] + center[1] * center[1]).sqrt();
+        let visible = distance > 10.0 * 32.0 / canvas.camera.zoom;
+        let target = if visible { 1.0 } else { 0.0 };
+        let compass = self.compass_opacity.get();
+        let compass = compass + (target - compass) * 0.08;
+        self.compass_opacity.set(compass);
+
+        let font = ui.r(1.0);
+        let line_h = ui.r(1.3);
+        for row in Self::waypoint_rows(ui, canvas, extras) {
+            let rect = row.rect;
+            let hovered = mouse.is_some_and(|m| rect.contains(m[0], m[1]));
+            let alpha = if hovered { 0.8 } else { 0.7 };
+            let color = PINNED_TEXT.with_alpha(alpha);
+            let mid = rect.y + rect.h / 2.0;
+            let text_top = mid - line_h / 2.0;
+            match &row.kind {
+                WaypointKind::Hub => {
+                    // The 48px compass canvas, shown 1.2rem wide.
+                    let size = ui.r(1.2);
+                    let (cx, cy) = (rect.x + size / 2.0, mid);
+                    if compass > 0.01 {
+                        let angle = center[1].atan2(center[0])
+                            + std::f32::consts::FRAC_PI_4
+                            + std::f32::consts::FRAC_PI_2;
+                        let s = size * 30.0 / 48.0;
+                        let region = canvas.assets.sprite("misc/hub_direction_indicator");
+                        canvas.list.sprite_rotated(
+                            S,
+                            &region,
+                            Rect::new(cx - s / 2.0, cy - s / 2.0, s, s),
+                            (cx, cy),
+                            angle,
+                            Rgba::WHITE.with_alpha(alpha * compass),
+                        );
+                    }
+                    if 1.0 - compass > 0.01 {
+                        canvas.named_centered(
+                            S,
+                            "misc/waypoint",
+                            cx,
+                            cy,
+                            size * 0.7,
+                            alpha * (1.0 - compass),
+                        );
+                    }
+                    text_line(
+                        canvas,
+                        &row.text,
+                        rect.x + ui.r(1.3),
+                        text_top,
+                        line_h,
+                        font,
+                        DOM_BOLD,
+                        color,
+                        Align::Left,
+                    );
+                }
+                WaypointKind::Label | WaypointKind::Shape(_) => {
+                    let icon = ui.r(0.8);
+                    let px = icon.round().max(1.0) as u32;
+                    if let Some(region) = canvas.assets.ui_image("icons/waypoint.png", px, px) {
+                        canvas.sprite(
+                            S,
+                            &region,
+                            Rect::new(rect.x, mid - icon / 2.0, icon, icon),
+                            Rgba::WHITE.with_alpha(alpha),
+                        );
+                    }
+                    match &row.kind {
+                        WaypointKind::Shape(shape) => {
+                            let size = ui.r(1.5);
+                            canvas.shape(
+                                S,
+                                shape,
+                                rect.x + ui.r(1.1) + size / 2.0,
+                                mid,
+                                size,
+                                alpha,
+                            );
+                        }
+                        _ => text_line(
+                            canvas,
+                            &row.text,
+                            rect.x + ui.r(1.1),
+                            text_top,
+                            line_h,
+                            font,
+                            DOM_BOLD,
+                            color,
+                            Align::Left,
+                        ),
+                    }
+                    // The edit button: edit_key.png at 70% of 1rem.
+                    let b = ui.r(1.0);
+                    let s = b * 0.7;
+                    let px = s.round().max(1.0) as u32;
+                    if let Some(region) = canvas.assets.ui_image("icons/edit_key.png", px, px) {
+                        let bx = rect.x + rect.w - b / 2.0;
+                        canvas.sprite(
+                            S,
+                            &region,
+                            Rect::new(bx - s / 2.0, mid - s / 2.0, s, s),
+                            Rgba::WHITE.with_alpha(alpha),
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// The toolbar button the tutorial points at: a green glow
+    /// (`box-shadow: 0 0 1rem 0.5rem rgba(74, 237, 134, 0.5)`), a green
+    /// background, and `tutorial_arrow.png` bobbing above it (`translateY`
+    /// 0 to 20% and back each second).
+    fn draw_tutorial_highlight(&self, canvas: &mut Canvas, ui: &Ui, rect: Rect, now: f64) {
+        let green = Rgba::from_rgba(74, 237, 134, 0.5);
+        let (shadow, margin) =
+            canvas
+                .assets
+                .box_shadow(rect.w, rect.h, ui.r(0.6), ui.r(0.5), ui.r(1.0));
+        canvas.sprite(
+            S,
+            &shadow,
+            Rect::new(
+                rect.x - margin,
+                rect.y - margin,
+                shadow.w as f32,
+                shadow.h as f32,
+            ),
+            green,
+        );
+        canvas.rounded_rect(S, rect, ui.r(0.6), green);
+        let since = self.tutorial.map_or(0.0, |t| now - t.1);
+        let k = keyframes(&[(0.0, 0.0), (0.5, 1.0), (1.0, 0.0)], (since % 1.0) as f32);
+        let size = ui.r(2.5);
+        let px = size.round().max(1.0) as u32;
+        if let Some(arrow) = canvas.assets.ui_image("icons/tutorial_arrow.png", px, px) {
+            let (cx, _) = rect.center();
+            let top = rect.y - size + 0.2 * size * k;
+            canvas.sprite(
+                S,
+                &arrow,
+                Rect::new(cx - size / 2.0, top, size, size),
+                Rgba::WHITE,
+            );
+        }
+    }
+
+    /// `HUDInteractiveTutorial`: the panel in the bottom left with the
+    /// current hint and its looping GIF. Laid out from its CSS: 15rem wide
+    /// plus 0.7rem padding, 1rem from the left, 5rem from the bottom on
+    /// screens narrower than 1430px (else 1rem), sliding out and back in
+    /// (`translateX(-100%)` at 50% of 0.5s) when the hint changes.
+    fn draw_tutorial(&self, canvas: &mut Canvas, ui: &Ui, now: f64) {
+        let Some((hint, since)) = self.tutorial else {
+            return;
+        };
+        let Some(text) = strings::interactive_tutorial::hint(hint) else {
+            return;
+        };
+        let font = ui.r(1.0);
+        let line_h = ui.r(1.3);
+        let pad = ui.r(0.7);
+        let inner_w = ui.r(15.0);
+        let lines = layout_rich_text(canvas, text, font, inner_w);
+        let gif = ui.r(15.0);
+        let h = pad + line_h + lines.len() as f32 * line_h + ui.r(0.5) + gif + pad;
+        let bottom = if ui.w < 1430.0 { ui.r(5.0) } else { ui.r(1.0) };
+        let w = inner_w + 2.0 * pad;
+        let t = ((now - since) / 0.5) as f32;
+        let slide = if t < 1.0 {
+            keyframes(&[(0.0, 0.0), (0.5, 1.0), (1.0, 0.0)], t) * w
+        } else {
+            0.0
+        };
+        let x = ui.r(1.0) - slide;
+        let y = ui.h - bottom - h;
+        canvas.rounded_rect(
+            S,
+            Rect::new(x, y, w, h),
+            ui.r(0.6),
+            Rgba::from_rgba(51, 52, 59, 0.9),
+        );
+        let mut top = y + pad;
+        text_line(
+            canvas,
+            &strings::interactive_tutorial::TITLE.to_uppercase(),
+            x + pad,
+            top,
+            line_h,
+            font,
+            false,
+            Rgba::WHITE.with_alpha(0.5),
+            Align::Left,
+        );
+        top += line_h;
+        for line in &lines {
+            for frag in line {
+                let color = if frag.bold { BLUE } else { Rgba::hex(0xeeeeee) };
+                text_line(
+                    canvas,
+                    &frag.text,
+                    x + pad + frag.x,
+                    top,
+                    line_h,
+                    font,
+                    DOM_BOLD,
+                    color,
+                    Align::Left,
+                );
+            }
+            top += line_h;
+        }
+        top += ui.r(0.5);
+        let px = gif.round().max(1.0) as u32;
+        let rel = format!("interactive_tutorial.noinline/{hint}.gif");
+        if let Some(frame) = canvas
+            .assets
+            .ui_gif_frame(&rel, px, ui.r(0.6), (now - since) * 1000.0)
+        {
+            canvas.sprite(S, &frame, Rect::new(x + pad, top, gif, gif), Rgba::WHITE);
         }
     }
 
@@ -1474,7 +1946,7 @@ impl Hud {
                 rect.y + ui.r(0.8) - ui.r(1.3) / 2.0,
                 ui.r(1.3),
                 ui.r(1.0),
-                true,
+                DOM_BOLD,
                 color,
                 Align::Left,
             );
@@ -1571,7 +2043,7 @@ impl Hud {
             let tier_text = strings::SHOP_TIER
                 .replace("<x>", &roman(level + 1))
                 .to_uppercase();
-            let tier_w = canvas.measure(S, &tier_text, r(1.3), true).max(r(5.0)) + r(1.0);
+            let tier_w = canvas.measure(S, &tier_text, r(1.3), DOM_BOLD).max(r(5.0)) + r(1.0);
             let pill = Rect::new(x0, y0 + (r(2.0) - r(1.7)) / 2.0, tier_w, r(1.7));
             let pill_color = TIER_COLORS.get(level as usize).copied().unwrap_or(GREEN);
             canvas.rounded_rect(S, pill, r(0.6), pill_color);
@@ -1582,7 +2054,7 @@ impl Hud {
                 pill.y,
                 r(1.7),
                 r(1.3),
-                true,
+                DOM_BOLD,
                 Rgba::WHITE,
                 Align::Center,
             );
@@ -1886,6 +2358,22 @@ impl Hud {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rich_text_breaks_at_br_and_marks_strong() {
+        let mut assets = shapez_render::assets::Assets::load_default().expect("assets");
+        let mut list = shapez_render::draw::DrawList::default();
+        let camera = shapez_render::camera::Camera::new([1280.0, 720.0]);
+        let canvas = Canvas::new(&mut list, &mut assets, camera, 1.0);
+        let lines = layout_rich_text(&canvas, "a <strong>b</strong><br><br>c", 14.0, 500.0);
+        assert_eq!(lines.len(), 3);
+        assert!(lines[1].is_empty());
+        let first: Vec<(&str, bool)> = lines[0].iter().map(|f| (f.text.as_str(), f.bold)).collect();
+        assert!(first.contains(&("b", true)));
+        assert!(first.iter().any(|&(t, b)| t.starts_with('a') && !b));
+        assert_eq!(lines[2][0].text, "c");
+        assert_eq!(lines[2][0].x, 0.0);
+    }
 
     #[test]
     fn rem_matches_upstream() {

@@ -24,6 +24,7 @@ pub mod rng;
 pub mod save;
 pub mod shape;
 pub mod time;
+pub mod tutorial;
 pub mod underground;
 pub mod world;
 pub mod worldgen;

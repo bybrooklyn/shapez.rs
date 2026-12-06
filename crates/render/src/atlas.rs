@@ -139,6 +139,33 @@ impl Atlas {
         Some(r)
     }
 
+    /// Replaces the pixels under `key` with `image` when it is the same
+    /// size (an animation drawn into one slot), otherwise adds it like
+    /// [`Atlas::insert`].
+    pub fn overwrite(&mut self, key: &str, image: &Image) -> Option<Region> {
+        let Some(r) = self.regions.get(key).copied() else {
+            return self.insert(key, image);
+        };
+        if (r.w, r.h) != (image.width, image.height) {
+            return None;
+        }
+        let a = self.align();
+        let gutter = a;
+        let pw = (image.width + 2 * gutter).next_multiple_of(a);
+        let ph = (image.height + 2 * gutter).next_multiple_of(a);
+        let mut levels = vec![pad(image, gutter, pw, ph)];
+        for _ in 1..self.mip_levels {
+            let next = levels.last().unwrap().half();
+            levels.push(next);
+        }
+        self.uploads.push(Upload {
+            x: r.x - gutter,
+            y: r.y - gutter,
+            levels,
+        });
+        Some(r)
+    }
+
     fn allocate(&mut self, w: u32, h: u32) -> Option<(u32, u32)> {
         if w > self.size || h > self.size {
             return None;

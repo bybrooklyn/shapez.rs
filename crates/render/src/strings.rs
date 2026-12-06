@@ -158,6 +158,9 @@ pub const LEVEL_UNLOCK_TEXT: &str = "Unlocked <reward>!";
 pub const LEVEL_BUTTON_NEXT: &str = "Next Level";
 /// `T.ingame.notifications.*`.
 pub const NOTIFICATION_NEW_UPGRADE: &str = "A new upgrade is available!";
+
+/// `ingame.waypoints.hub`: the hub's row in the waypoint list.
+pub const WAYPOINTS_HUB: &str = "HUB";
 pub const NOTIFICATION_GAME_SAVED: &str = "Your game has been saved.";
 pub const NOTIFICATION_FREEPLAY_LEVEL_COMPLETE: &str = "Level <level> has been completed!";
 
@@ -175,4 +178,51 @@ pub mod keybindings_overlay {
     pub const PLANNER_SWITCH_SIDE: &str = "Flip planner side";
     pub const PIPETTE: &str = "Pipette";
     pub const SWITCH_LAYERS: &str = "Switch layers";
+}
+
+/// `ingame.interactiveTutorial`: the tutorial panel's title and hints, in
+/// upstream's rich text (`<strong>` and `<br>` only).
+pub mod interactive_tutorial {
+    pub const TITLE: &str = "Tutorial";
+    pub const HOLD_AND_DRAG: &str = "Hold and drag";
+
+    /// The hint text for a hint id (`1_1_extractor`, ...).
+    pub fn hint(id: &str) -> Option<&'static str> {
+        Some(match id {
+            "1_1_extractor" => {
+                "Place an <strong>extractor</strong> on top of a <strong>circle shape</strong> to extract it!"
+            }
+            "1_2_conveyor" => {
+                "Connect the extractor with a <strong>conveyor belt</strong> to your hub!<br><br>Tip: <strong>Click and drag</strong> the belt with your mouse!"
+            }
+            "1_3_expand" => {
+                "This is <strong>NOT</strong> an idle game! Build more extractors and belts to finish the goal quicker.<br><br>Tip: Hold <strong>SHIFT</strong> to place multiple extractors, and use <strong>R</strong> to rotate them."
+            }
+            "2_1_place_cutter" => {
+                "Now place a <strong>Cutter</strong> to cut the circles in two halves!<br><br> PS: The cutter always cuts from <strong>top to bottom</strong> regardless of its orientation."
+            }
+            "2_2_place_trash" => {
+                "The cutter can <strong>clog and stall</strong>!<br><br> Use a <strong>trash</strong> to get rid of the currently (!) not needed waste."
+            }
+            "2_3_more_cutters" => {
+                "Good job! Now place <strong>2 more cutters</strong> to speed up this slow process!<br><br> PS: Use the <strong>0-9 hotkeys</strong> to access buildings faster!"
+            }
+            "3_1_rectangles" => {
+                "Now let's extract some rectangles! <strong>Build 4 extractors</strong> and connect them to the hub.<br><br> PS: Hold <strong>SHIFT</strong> while dragging a belt to activate the belt planner!"
+            }
+            "21_1_place_quad_painter" => {
+                "Place the <strong>quad painter</strong> and get some <strong>circles</strong>, <strong>white</strong> and <strong>red</strong> color!"
+            }
+            "21_2_switch_to_wires" => {
+                "Switch to the wires layer by pressing <strong>E</strong>!<br><br> Then <strong>connect all four inputs</strong> of the painter with cables!"
+            }
+            "21_3_place_button" => {
+                "Awesome! Now place a <strong>Switch</strong> and connect it with wires!"
+            }
+            "21_4_press_button" => {
+                "Press the switch to make it <strong>emit a truthy signal</strong> and thus activate the painter.<br><br> PS: You don't have to connect all inputs! Try wiring only two."
+            }
+            _ => return None,
+        })
+    }
 }

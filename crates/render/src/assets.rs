@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use shapez_sim::{Color, Shape};
 
 use crate::atlas::{Atlas, Region};
-use crate::image::{Image, ImageError};
+use crate::image::{GifFrame, Image, ImageError};
 use crate::shapes::rasterize_shape;
 use crate::text::Font;
 
@@ -121,7 +121,10 @@ pub struct Assets {
     pub font: Font,
     white: Region,
     shapes: HashMap<(Shape, u32), Region>,
-    glyphs: HashMap<(char, u32, bool), Option<Glyph>>,
+    glyphs: HashMap<(char, u32, bool, u8), Option<Glyph>>,
+    /// The animated GIF last asked for, its frames already scaled and
+    /// clipped: `(key, frames, frame in the atlas slot, atlas generation)`.
+    gif: Option<(String, Vec<GifFrame>, usize, u64)>,
     upstream: PathBuf,
 }
 
@@ -213,6 +216,7 @@ impl Assets {
             shapes: HashMap::new(),
             upstream: upstream.to_path_buf(),
             glyphs: HashMap::new(),
+            gif: None,
         })
     }
 
@@ -299,17 +303,99 @@ impl Assets {
         Some(self.cached(&key, || image))
     }
 
-    /// `c` rasterized at `px` pixels (rounded), or `None` for blank glyphs.
-    pub fn glyph(&mut self, c: char, px: f32, bold: bool) -> Option<Glyph> {
+    /// The frame showing `t_ms` milliseconds into an animated GIF from
+    /// upstream's `res/ui`, scaled to `size` x `size` pixels (the GIFs are
+    /// square, so `background-size: cover` is a plain scale) with corners
+    /// rounded by `radius`. Every frame shares one atlas slot. Only one GIF
+    /// is kept decoded at a time.
+    pub fn ui_gif_frame(&mut self, rel: &str, size: u32, radius: f32, t_ms: f64) -> Option<Region> {
+        let key = format!("res_ui_gif/{rel}@{size}r{}", (radius * 100.0).round());
+        if self.gif.as_ref().is_none_or(|g| g.0 != key) {
+            let frames = Image::load_gif(&self.upstream.join("res/ui").join(rel)).ok()?;
+            let frames = frames
+                .into_iter()
+                .map(|f| {
+                    let mut image = f.image.resized(size, size);
+                    image.round_corners(radius);
+                    GifFrame {
+                        image,
+                        delay_ms: f.delay_ms,
+                    }
+                })
+                .collect();
+            self.gif = Some((key.clone(), frames, usize::MAX, 0));
+        }
+        let generation = self.atlas.generation;
+        let (_, frames, shown, shown_gen) = self.gif.as_mut()?;
+        let total: u32 = frames.iter().map(|f| f.delay_ms).sum();
+        let mut t = t_ms.max(0.0) as u64 % total.max(1) as u64;
+        let mut index = 0;
+        for (i, f) in frames.iter().enumerate() {
+            if t < f.delay_ms as u64 {
+                index = i;
+                break;
+            }
+            t -= f.delay_ms as u64;
+        }
+        if *shown == index
+            && *shown_gen == generation
+            && let Some(r) = self.atlas.get(&key)
+        {
+            return Some(r);
+        }
+        let image = frames[index].image.clone();
+        *shown = index;
+        let region = match self.atlas.overwrite(&key, &image) {
+            Some(r) => r,
+            None => {
+                self.atlas.reset_dynamic();
+                self.shapes.clear();
+                self.glyphs.clear();
+                self.atlas.insert(&key, &image)?
+            }
+        };
+        if let Some(g) = self.gif.as_mut() {
+            g.3 = self.atlas.generation;
+        }
+        Some(region)
+    }
+
+    /// A white CSS `box-shadow` mask (see [`Image::box_shadow`]) for a box
+    /// of `w` x `h` pixels, and the margin around the box inside it.
+    pub fn box_shadow(
+        &mut self,
+        w: f32,
+        h: f32,
+        radius: f32,
+        spread: f32,
+        blur: f32,
+    ) -> (Region, f32) {
+        let q = |v: f32| (v * 4.0).round() as i32;
+        let key = format!(
+            "box_shadow/{}x{}/{}/{}/{}",
+            q(w),
+            q(h),
+            q(radius),
+            q(spread),
+            q(blur)
+        );
+        let region = self.cached(&key, || Image::box_shadow(w, h, radius, spread, blur).0);
+        (region, Image::box_shadow_margin(spread, blur))
+    }
+
+    /// `c` rasterized at `px` pixels (rounded) with luminance bucket
+    /// `lum`'s coverage table, or `None` for blank glyphs.
+    pub fn glyph(&mut self, c: char, px: f32, bold: bool, lum: u8) -> Option<Glyph> {
         let px_key = (px.round() as u32).clamp(4, 256);
-        if let Some(g) = self.glyphs.get(&(c, px_key, bold)) {
+        if let Some(g) = self.glyphs.get(&(c, px_key, bold, lum)) {
             return *g;
         }
-        let raster = self.font.rasterize_glyph(c, px_key as f32, bold);
+        let mut raster = self.font.rasterize_glyph(c, px_key as f32, bold);
+        crate::text::apply_coverage_table(&mut raster.image, &crate::text::coverage_table(lum));
         let glyph = if raster.image.width == 0 || raster.image.height == 0 {
             None
         } else {
-            let key = format!("glyph/{}/{px_key}/{bold}", c as u32);
+            let key = format!("glyph/{}/{px_key}/{bold}/{lum}", c as u32);
             let region = match self.atlas.insert(&key, &raster.image) {
                 Some(r) => r,
                 None => {
@@ -326,7 +412,7 @@ impl Assets {
                 advance: raster.advance,
             })
         };
-        self.glyphs.insert((c, px_key, bold), glyph);
+        self.glyphs.insert((c, px_key, bold, lum), glyph);
         glyph
     }
 }

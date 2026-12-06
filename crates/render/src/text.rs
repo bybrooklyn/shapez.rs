@@ -36,8 +36,58 @@ pub struct GlyphImage {
     pub advance: f32,
 }
 
-/// Skia's fake-bold outset as a fraction of the size: 1/24 at 9px and
-/// below, 1/32 at 36px and above, linear in between.
+/// Skia's text gamma and contrast in Chromium's Linux builds
+/// (`SK_GAMMA_EXPONENT=1.2`, `SK_GAMMA_CONTRAST=0.2`): glyph coverage is
+/// remapped per text luminance so text keeps its weight after blending.
+pub const TEXT_GAMMA: f32 = 1.2;
+pub const TEXT_CONTRAST: f32 = 0.2;
+
+/// `SkColorSpaceLuminance::computeLuminance` reduced to the 3 bits
+/// `SkMaskGamma` keeps: which of 8 coverage tables text of color `rgb`
+/// (straight, 0 to 1) uses.
+pub fn luminance_bucket(rgb: [f32; 3]) -> u8 {
+    let to = |v: f32| v.clamp(0.0, 1.0).powf(TEXT_GAMMA);
+    let luma = 0.2126 * to(rgb[0]) + 0.7152 * to(rgb[1]) + 0.0722 * to(rgb[2]);
+    let lum = (luma.powf(1.0 / TEXT_GAMMA) * 255.0).round() as u32;
+    (lum.min(255) >> 5) as u8
+}
+
+/// `SkTMaskGamma_build_correcting_lut` for luminance bucket `bucket`:
+/// maps raw coverage to the coverage Skia blends with.
+pub fn coverage_table(bucket: u8) -> [u8; 256] {
+    let b = bucket as u32 & 7;
+    let src = ((b << 5) | (b << 2) | (b >> 1)) as f32 / 255.0;
+    let lin_src = src.powf(TEXT_GAMMA);
+    let dst = 1.0 - src;
+    let lin_dst = dst.powf(TEXT_GAMMA);
+    let contrast = TEXT_CONTRAST * lin_dst;
+    let apply = |a: f32| a + (1.0 - a) * contrast * a;
+    let mut table = [0u8; 256];
+    for (i, t) in table.iter_mut().enumerate() {
+        let raw = i as f32 / 255.0;
+        let srca = apply(raw);
+        let v = if (src - dst).abs() < 1.0 / 256.0 {
+            srca
+        } else {
+            let lin_out = lin_src * srca + (1.0 - srca) * lin_dst;
+            let out = lin_out.powf(1.0 / TEXT_GAMMA);
+            (out - dst) / (src - dst)
+        };
+        *t = (v * 255.0).round().clamp(0.0, 255.0) as u8;
+    }
+    table
+}
+
+/// Remaps a glyph image's coverage through `table`.
+pub fn apply_coverage_table(image: &mut Image, table: &[u8; 256]) {
+    for px in image.data.as_chunks_mut::<4>().0 {
+        let a = table[px[3] as usize];
+        *px = [a; 4];
+    }
+}
+
+/// Skia's fake-bold stroke width as a fraction of the size: 1/24 at 9px
+/// and below, 1/32 at 36px and above, linear in between.
 pub fn fake_bold_extra(px: f32) -> f32 {
     let t = ((px - 9.0) / 27.0).clamp(0.0, 1.0);
     px * (1.0 / 24.0 + (1.0 / 32.0 - 1.0 / 24.0) * t)
@@ -93,10 +143,11 @@ impl Font {
         self.font.horizontal_kern(a, b, px).unwrap_or(0.0)
     }
 
-    /// The advance of `c` at `px`, including the bold outset.
-    pub fn advance(&self, c: char, px: f32, bold: bool) -> f32 {
-        let m = self.face(c).metrics(c, px);
-        m.advance_width + if bold { fake_bold_extra(px) } else { 0.0 }
+    /// The advance of `c` at `px`.
+    pub fn advance(&self, c: char, px: f32, _bold: bool) -> f32 {
+        // Fake bold keeps the advance (canvas text upstream measures the
+        // same bold or not).
+        self.face(c).metrics(c, px).advance_width
     }
 
     /// The width of `text` at `px`.
@@ -124,18 +175,19 @@ impl Font {
                 advance: m.advance_width,
             };
         }
-        // Rasterize at twice the size, dilate by the outset, halve.
-        let extra = fake_bold_extra(px);
-        let (m, coverage) = self.face(c).rasterize(c, px * 2.0);
-        let r = (extra).round().max(1.0) as u32;
+        // Skia strokes the outline `extra` wide (an outset of half that) and
+        // keeps the advance. Rasterize at four times the size so the outset
+        // rounds to a quarter pixel, dilate, then halve twice.
+        let outset = fake_bold_extra(px) / 2.0;
+        let (m, coverage) = self.face(c).rasterize(c, px * 4.0);
+        let r = (outset * 4.0).round().max(1.0) as u32;
         let src = coverage_image(m.width as u32, m.height as u32, &coverage);
-        let dilated = dilate(&src, r);
-        let half = dilated.half();
+        let image = dilate(&src, r).half().half();
         GlyphImage {
-            image: half,
-            left: (m.xmin as f32 - r as f32) / 2.0,
-            top: ((m.height as i32 + m.ymin) as f32 + r as f32) / 2.0,
-            advance: m.advance_width / 2.0 + extra,
+            image,
+            left: (m.xmin as f32 - r as f32) / 4.0,
+            top: ((m.height as i32 + m.ymin) as f32 + r as f32) / 4.0,
+            advance: m.advance_width / 4.0,
         }
     }
 }
@@ -182,6 +234,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn coverage_tables_keep_the_ends_and_thicken_light_text() {
+        for b in 0..8 {
+            let t = coverage_table(b);
+            assert_eq!((t[0], t[255]), (0, 255));
+        }
+        assert_eq!(luminance_bucket([1.0; 3]), 7);
+        assert_eq!(luminance_bucket([0.0; 3]), 0);
+        // White text is drawn heavier, dark text near as rasterized.
+        assert!(coverage_table(7)[128] > 138);
+        assert!(coverage_table(0)[128] < coverage_table(7)[128]);
+        assert!(coverage_table(0)[128].abs_diff(128) < 20);
+    }
+
+    #[test]
     fn the_arrow_comes_from_the_fallback() {
         let font = Font::new();
         let g = font.rasterize_glyph('→', 20.0, false);
@@ -194,7 +260,8 @@ mod tests {
         let font = Font::new();
         let w = font.measure("Deliver", 10.0, false);
         assert!(w > 25.0 && w < 45.0, "{w}");
-        assert!(font.measure("Deliver", 10.0, true) > w);
+        // Fake bold keeps advances.
+        assert_eq!(font.measure("Deliver", 10.0, true), w);
         let g = font.rasterize_glyph('A', 20.0, false);
         assert!(g.image.width > 5 && g.image.height > 10);
         assert!(g.top > 10.0);

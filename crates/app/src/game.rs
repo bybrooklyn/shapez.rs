@@ -68,6 +68,11 @@ impl Game {
         dpr: f32,
         savegame: Option<Savegame>,
     ) -> Game {
+        let mut world = world;
+        // InGameState's `stage5FirstUpdate`: one logic update before the
+        // game starts, without advancing the clock, which fills the caches
+        // drawing relies on (a miner's mined item, belt paths' acceptors).
+        world.update_logic();
         let mut camera = Camera::new(viewport);
         camera.center = [extras.camera.center.x as f32, extras.camera.center.y as f32];
         camera.zoom = extras.camera.zoom_level as f32;
@@ -166,6 +171,9 @@ impl Game {
             Some(HudAction::Select(building)) => {
                 self.placer.set_current(building, &self.world);
                 self.hud.on_selection_changed(building);
+            }
+            Some(HudAction::MoveTo { center, zoom }) => {
+                self.controls.move_to(center, zoom);
             }
             Some(HudAction::Save) => {
                 if let Err(e) = self.save() {
