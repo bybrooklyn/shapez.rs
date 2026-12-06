@@ -34,6 +34,8 @@ pub enum Purpose {
     MassDelete,
     /// The mass selector's cut of many buildings (`ok` cuts).
     MassCut,
+    /// The main menu's delete of a savegame (`delete` deletes).
+    DeleteSavegame,
 }
 
 /// `info` or `warning` (`showInfo`, `showWarning`). The type only adds a
@@ -324,7 +326,7 @@ impl Dialogs {
         let layout = Self::layout(canvas, ui, dialog);
         let inner = layout.inner;
         // box-shadow: 0 0.5rem 1.5rem rgba(0, 0, 0, 0.1)
-        let (shadow, margin) = canvas.assets.box_shadow(inner.w, inner.h, r(0.6), 0.0, r(1.5));
+        let (shadow, margin) = canvas.assets.box_shadow(inner.w, inner.h, r(0.6), 0.0, r(1.5), r(0.5));
         canvas.sprite(
             S,
             &shadow,

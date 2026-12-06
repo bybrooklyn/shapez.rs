@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use shapez_sim::{Color, Shape};
 
 use crate::atlas::{Atlas, Region};
+use crate::bg_video::BgVideo;
 use crate::image::{GifFrame, Image, ImageError};
 use crate::resources::Resources;
 use crate::shapes::rasterize_shape;
@@ -348,6 +349,38 @@ impl Assets {
         Some(self.cached(&key, || image))
     }
 
+    /// A PNG anywhere in upstream's checkout (`path` from its root, e.g.
+    /// `res/logo.png`), scaled to `w` x `h` pixels.
+    pub fn res_image(&mut self, path: &str, w: u32, h: u32) -> Option<Region> {
+        let key = format!("res/{path}@{w}x{h}");
+        if let Some(r) = self.atlas.get(&key) {
+            return Some(r);
+        }
+        let image = load(&self.resources, path, Some((w, h))).ok()?;
+        Some(self.cached(&key, || image))
+    }
+
+    /// An SVG in upstream's checkout (`path` from its root) rendered at
+    /// `w` x `h` pixels.
+    pub fn svg(&mut self, path: &str, w: u32, h: u32) -> Option<Region> {
+        let key = format!("svg/{path}@{w}x{h}");
+        if let Some(r) = self.atlas.get(&key) {
+            return Some(r);
+        }
+        let bytes = self.resources.read(path)?;
+        let image = Image::render_svg(&bytes, path, w, h).ok()?;
+        Some(self.cached(&key, || image))
+    }
+
+    /// Frame `index` of the main menu's background video, in one atlas
+    /// slot that each new frame overwrites.
+    pub fn bg_video_frame(&mut self, video: &BgVideo, index: usize) -> Region {
+        self.versioned("bg_render", index as u64, || {
+            Image::decode_jpeg_bytes(video.jpeg(index), "bg_render.pack")
+                .expect("the built-in video frames decode")
+        })
+    }
+
     /// [`Assets::ui_image`] through CSS `filter: invert(1)`.
     pub fn ui_image_inverted(&mut self, rel: &str, w: u32, h: u32) -> Option<Region> {
         let key = format!("res_ui_inverted/{rel}@{w}x{h}");
@@ -425,7 +458,8 @@ impl Assets {
     }
 
     /// A white CSS `box-shadow` mask (see [`Image::box_shadow`]) for a box
-    /// of `w` x `h` pixels, and the margin around the box inside it.
+    /// of `w` x `h` pixels whose shadow is drawn `offset_y` lower, and the
+    /// margin around the box inside it.
     pub fn box_shadow(
         &mut self,
         w: f32,
@@ -433,17 +467,21 @@ impl Assets {
         radius: f32,
         spread: f32,
         blur: f32,
+        offset_y: f32,
     ) -> (Region, f32) {
         let q = |v: f32| (v * 4.0).round() as i32;
         let key = format!(
-            "box_shadow/{}x{}/{}/{}/{}",
+            "box_shadow/{}x{}/{}/{}/{}/{}",
             q(w),
             q(h),
             q(radius),
             q(spread),
-            q(blur)
+            q(blur),
+            q(offset_y)
         );
-        let region = self.cached(&key, || Image::box_shadow(w, h, radius, spread, blur).0);
+        let region = self.cached(&key, || {
+            Image::box_shadow(w, h, radius, spread, blur, offset_y).0
+        });
         (region, Image::box_shadow_margin(spread, blur))
     }
 

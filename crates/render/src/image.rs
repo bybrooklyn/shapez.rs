@@ -107,6 +107,57 @@ impl Image {
         })
     }
 
+    /// Decodes a JPEG (opaque, so premultiplied is plain RGB).
+    pub fn decode_jpeg_bytes(bytes: &[u8], name: &str) -> Result<Image, ImageError> {
+        use zune_jpeg::JpegDecoder;
+        use zune_jpeg::zune_core::bytestream::ZCursor;
+        use zune_jpeg::zune_core::colorspace::ColorSpace;
+        use zune_jpeg::zune_core::options::DecoderOptions;
+        let err = |message: String| ImageError {
+            path: name.to_string(),
+            message,
+        };
+        let options = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::RGBA);
+        let mut decoder = JpegDecoder::new_with_options(ZCursor::new(bytes), options);
+        let data = decoder.decode().map_err(|e| err(format!("{e:?}")))?;
+        let (w, h) = decoder.dimensions().ok_or_else(|| err("no size".into()))?;
+        Ok(Image {
+            width: w as u32,
+            height: h as u32,
+            data,
+        })
+    }
+
+    /// Renders an SVG at `width` x `height` pixels, stretched like an
+    /// `<img>` with both sizes set (`preserveAspectRatio` aside).
+    pub fn render_svg(
+        bytes: &[u8],
+        name: &str,
+        width: u32,
+        height: u32,
+    ) -> Result<Image, ImageError> {
+        let err = |message: String| ImageError {
+            path: name.to_string(),
+            message,
+        };
+        let tree = resvg::usvg::Tree::from_data(bytes, &resvg::usvg::Options::default())
+            .map_err(|e| err(e.to_string()))?;
+        let mut pixmap = resvg::tiny_skia::Pixmap::new(width.max(1), height.max(1))
+            .ok_or_else(|| err("empty size".into()))?;
+        let size = tree.size();
+        let transform = resvg::tiny_skia::Transform::from_scale(
+            width as f32 / size.width(),
+            height as f32 / size.height(),
+        );
+        resvg::render(&tree, transform, &mut pixmap.as_mut());
+        // tiny-skia keeps premultiplied RGBA8, as Image does.
+        Ok(Image {
+            width: width.max(1),
+            height: height.max(1),
+            data: pixmap.take(),
+        })
+    }
+
     /// Writes the image (un-premultiplied) as an RGBA PNG.
     pub fn to_png(&self) -> Vec<u8> {
         let mut out = Vec::new();
@@ -346,7 +397,14 @@ impl Image {
     /// shape blurred with a Gaussian of sigma `blur / 2`, cut out where the
     /// box itself is (outer shadows never show under their element). The
     /// box sits at `(margin, margin)`, where `margin` is the returned value.
-    pub fn box_shadow(w: f32, h: f32, radius: f32, spread: f32, blur: f32) -> (Image, f32) {
+    pub fn box_shadow(
+        w: f32,
+        h: f32,
+        radius: f32,
+        spread: f32,
+        blur: f32,
+        offset_y: f32,
+    ) -> (Image, f32) {
         let sigma = (blur / 2.0).max(0.01);
         let margin = Image::box_shadow_margin(spread, blur);
         let iw = (w + 2.0 * margin).ceil() as usize;
@@ -392,11 +450,13 @@ impl Image {
         let mut image = Image::new(iw as u32, ih as u32);
         for y in 0..ih {
             for x in 0..iw {
+                // CSS clips an outer shadow to outside the box itself,
+                // which sits `offset_y` above the shadow.
                 let inside = rounded_rect_coverage(
                     x as f32 + 0.5,
                     y as f32 + 0.5,
                     margin,
-                    margin,
+                    margin - offset_y,
                     w,
                     h,
                     radius,

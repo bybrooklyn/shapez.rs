@@ -1,0 +1,85 @@
+//! Renders the main menu offscreen, for comparing with upstream's
+//! (`tools/parity/upstream_shot.mjs` with `MAIN_MENU=1`).
+//!
+//!   menu_shot SAVES_DIR OUT.png [MS [W H]] [move X Y]
+//!
+//! Runs `MS` milliseconds of frames (default 3000) and prints the boxes of
+//! the main parts as JSON.
+
+use std::path::PathBuf;
+
+use shapez_app::input::MouseButton;
+use shapez_app::shell::{Screen, Shell};
+use shapez_render::assets::{ATLAS_MIPS, ATLAS_SIZE, Assets};
+use shapez_render::canvas::Canvas;
+use shapez_render::draw::DrawList;
+use shapez_render::gpu::{Gpu, SpriteRenderer, render_offscreen};
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    if args.len() < 3 {
+        eprintln!("usage: menu_shot SAVES_DIR OUT.png [MS [W H]] [move X Y] [click X Y]");
+        std::process::exit(2);
+    }
+    let ms: f64 = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(3000.0);
+    let w: f32 = args.get(4).and_then(|s| s.parse().ok()).unwrap_or(1280.0);
+    let h: f32 = args.get(5).and_then(|s| s.parse().ok()).unwrap_or(720.0);
+    let assets = Assets::load_default().expect("assets");
+    let mut shell =
+        Shell::menu(PathBuf::from(&args[1]), assets, [w, h], 1.0, 1234).expect("open saves");
+    let frame: f64 = 1000.0 / 60.0;
+    let mut i = 6;
+    while i + 2 < args.len() {
+        let (x, y) = (args[i + 1].parse().unwrap(), args[i + 2].parse().unwrap());
+        match args[i].as_str() {
+            "move" => shell.mouse_move([x, y]),
+            "click" => {
+                shell.mouse_move([x, y]);
+                shell.mouse_down([x, y], MouseButton::Left);
+                shell.mouse_up([x, y], MouseButton::Left);
+            }
+            other => panic!("can't read {other}"),
+        }
+        i += 3;
+    }
+    let mut left = ms;
+    while left > 0.0 {
+        shell.frame(frame.min(left));
+        left -= frame;
+    }
+    let gpu = Gpu::headless().expect("gpu");
+    let mut renderer = SpriteRenderer::new(
+        &gpu,
+        wgpu::TextureFormat::Rgba8Unorm,
+        ATLAS_SIZE,
+        ATLAS_MIPS,
+    );
+    shell.draw();
+    let uploads = shell.assets_mut().atlas.take_uploads();
+    renderer.upload(&gpu, &uploads);
+    let camera = shell.camera();
+    let image = render_offscreen(
+        &gpu,
+        &mut renderer,
+        w as u32,
+        h as u32,
+        [0.0; 4],
+        &camera,
+        shell.list(),
+    );
+    std::fs::write(&args[2], image.to_png()).expect("write png");
+    println!("state {}", shell.state_name());
+    if let Screen::Menu(menu) = &shell.screen {
+        let mut list = DrawList::default();
+        let mut assets = Assets::load_default().expect("assets");
+        let canvas = Canvas::new(&mut list, &mut assets, camera, 1.0);
+        for name in [
+            "main", "import", "new_game", "mods", "settings", "exit", "puzzle", "resume:0",
+            "delete:0",
+        ] {
+            if let Some(r) = menu.rect_of(&canvas, name) {
+                println!("{name:10} [{:.1}, {:.1}, {:.1}, {:.1}]", r.x, r.y, r.w, r.h);
+            }
+        }
+    }
+}

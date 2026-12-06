@@ -328,7 +328,7 @@ pub(crate) fn text_line(
 }
 
 /// Breaks `text` into lines no wider than `max_w` (at `\n` and spaces).
-fn wrap(canvas: &Canvas, text: &str, size: f32, bold: bool, max_w: f32) -> Vec<String> {
+pub(crate) fn wrap(canvas: &Canvas, text: &str, size: f32, bold: bool, max_w: f32) -> Vec<String> {
     let mut lines = Vec::new();
     for para in text.split('\n') {
         let mut line = String::new();
@@ -1767,7 +1767,7 @@ impl Hud {
         let (shadow, margin) =
             canvas
                 .assets
-                .box_shadow(rect.w, rect.h, ui.r(0.6), ui.r(0.5), ui.r(1.0));
+                .box_shadow(rect.w, rect.h, ui.r(0.6), ui.r(0.5), ui.r(1.0), 0.0);
         canvas.sprite(
             S,
             &shadow,

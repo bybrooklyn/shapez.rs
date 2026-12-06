@@ -1,6 +1,7 @@
 //! The shapez.rs renderer.
 pub mod assets;
 pub mod atlas;
+pub mod bg_video;
 pub mod camera;
 pub mod canvas;
 pub mod draw;

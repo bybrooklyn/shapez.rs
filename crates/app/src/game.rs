@@ -178,6 +178,12 @@ impl Game {
         ))
     }
 
+    /// Ends the game, handing back what outlives it: the assets and where
+    /// it was saved.
+    pub fn into_parts(self) -> (Assets, Option<Savegame>) {
+        (self.assets, self.savegame)
+    }
+
     pub fn resize(&mut self, viewport: [f32; 2], dpr: f32) {
         self.camera.viewport = viewport;
         self.dpr = dpr;

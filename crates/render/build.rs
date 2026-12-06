@@ -11,8 +11,11 @@ const SHADERS: &[&str] = &["sprite", "backdrop"];
 /// submodule, and the file types kept from them.
 const EMBEDDED: &[(&str, &[&str])] = &[
     ("res_raw/sprites", &["png"]),
-    ("res/ui", &["png", "gif"]),
+    ("res/ui", &["png", "gif", "svg"]),
 ];
+
+/// Single files from upstream's `res` the main menu draws.
+const EMBEDDED_FILES: &[&str] = &["res/logo.png", "res/logo-tobspr-games.svg"];
 
 fn main() {
     for shader in SHADERS {
@@ -52,6 +55,14 @@ fn embed_resources() {
                 files.push((rel, path.canonicalize().unwrap()));
             }
         });
+    }
+    for rel in EMBEDDED_FILES {
+        let path = upstream.join(rel);
+        println!("cargo:rerun-if-changed={}", path.display());
+        let path = path
+            .canonicalize()
+            .unwrap_or_else(|_| panic!("upstream's {rel} is missing"));
+        files.push((rel.to_string(), path));
     }
     files.sort();
     let mut out = String::from("pub static FILES: &[(&str, &[u8])] = &[\n");

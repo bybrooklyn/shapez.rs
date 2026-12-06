@@ -1,8 +1,9 @@
-//! The game window: `shapez [--saves DIR] [--new]`.
+//! The game window: `shapez [--saves DIR] [--new | --continue]`.
 //!
-//! Opens the most recent savegame in the saves folder (or starts a new game
-//! there), runs the game loop at the display's refresh rate and saves when
-//! the window closes.
+//! Opens on the main menu with the savegames in the saves folder (`--new`
+//! starts a new game there instead, `--continue` the most recent one), runs
+//! the game loop at the display's refresh rate and saves when the window
+//! closes.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -10,6 +11,7 @@ use std::time::Instant;
 
 use shapez_app::game::{Game, Savegame};
 use shapez_app::input::{Key, MouseButton};
+use shapez_app::shell::{Shell, ShellRequest, open_url};
 use shapez_render::assets::{ATLAS_MIPS, ATLAS_SIZE, Assets};
 use shapez_render::gpu::{Gpu, SpriteRenderer};
 use shapez_save::store::SaveStore;
@@ -23,6 +25,7 @@ use winit::window::{Window, WindowId};
 struct Options {
     saves: PathBuf,
     new_game: bool,
+    continue_game: bool,
     /// Close after this many frames (for smoke tests).
     frames: Option<u64>,
 }
@@ -30,12 +33,14 @@ struct Options {
 fn options() -> Result<Options, String> {
     let mut saves = shapez_save::store::default_saves_dir();
     let mut new_game = false;
+    let mut continue_game = false;
     let mut frames = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--saves" => saves = Some(args.next().ok_or("--saves needs a folder")?.into()),
             "--new" => new_game = true,
+            "--continue" => continue_game = true,
             "--frames" => {
                 frames = Some(
                     args.next()
@@ -44,7 +49,7 @@ fn options() -> Result<Options, String> {
                 )
             }
             "-h" | "--help" => {
-                println!("usage: shapez [--saves DIR] [--new]");
+                println!("usage: shapez [--saves DIR] [--new | --continue]");
                 std::process::exit(0);
             }
             other => return Err(format!("unknown argument {other}")),
@@ -53,6 +58,7 @@ fn options() -> Result<Options, String> {
     Ok(Options {
         saves: saves.ok_or("no folder for savegames; pass --saves DIR")?,
         new_game,
+        continue_game,
         frames,
     })
 }
@@ -65,7 +71,7 @@ struct Running {
     view_format: wgpu::TextureFormat,
     gpu: Gpu,
     renderer: SpriteRenderer,
-    game: Game,
+    shell: Shell,
     /// Whether the surface is configured and can be drawn into.
     surface_ok: bool,
     last_frame: Instant,
@@ -146,15 +152,19 @@ impl App {
         let dpr = window.scale_factor() as f32;
         let viewport = logical(size.width, size.height, dpr);
         let seed = (shapez_save::store::now_ms() as i64) % 1_000_000_000;
-        let game = if self.options.new_game {
+        let dir = self.options.saves.clone();
+        let shell = if self.options.new_game {
             let mut game = Game::new_game(seed, assets, viewport, dpr);
             game.savegame = Some(Savegame {
-                store: SaveStore::open(self.options.saves.clone()).map_err(|e| e.to_string())?,
+                store: SaveStore::open(dir.clone()).map_err(|e| e.to_string())?,
                 internal_id: None,
             });
-            game
+            Shell::game(dir, game, seed)
+        } else if self.options.continue_game {
+            let game = Game::open_latest(dir.clone(), assets, viewport, dpr, seed)?;
+            Shell::game(dir, game, seed)
         } else {
-            Game::open_latest(self.options.saves.clone(), assets, viewport, dpr, seed)?
+            Shell::menu(dir, assets, viewport, dpr, seed)?
         };
         Ok(Running {
             window,
@@ -163,7 +173,7 @@ impl App {
             view_format,
             gpu,
             renderer,
-            game,
+            shell,
             surface_ok: true,
             last_frame: Instant::now(),
             frames: 0,
@@ -249,14 +259,14 @@ impl Running {
         let dt = now.duration_since(self.last_frame).as_secs_f64() * 1000.0;
         self.last_frame = now;
         if self.wheel_delta != 0.0 {
-            self.game.wheel(self.wheel_delta);
+            self.shell.wheel(self.wheel_delta);
             self.wheel_delta = 0.0;
         }
-        self.game.frame(dt);
-        let camera = self.game.camera;
-        self.game.draw();
-        self.renderer
-            .upload(&self.gpu, &self.game.assets.atlas.take_uploads());
+        self.shell.frame(dt);
+        self.shell.draw();
+        let camera = self.shell.camera();
+        let uploads = self.shell.assets_mut().atlas.take_uploads();
+        self.renderer.upload(&self.gpu, &uploads);
         self.frames += 1;
         if !self.surface_ok {
             return;
@@ -279,7 +289,7 @@ impl Running {
                     [self.config.width, self.config.height],
                     [0.0, 0.0, 0.0, 1.0],
                     &camera,
-                    &self.game.list,
+                    self.shell.list(),
                 );
                 self.gpu.queue.submit([encoder.finish()]);
                 self.window.pre_present_notify();
@@ -339,7 +349,7 @@ impl ApplicationHandler for App {
         let Some(r) = &mut self.running else { return };
         match event {
             WindowEvent::CloseRequested | WindowEvent::Destroyed => {
-                if let Err(e) = r.game.save() {
+                if let Err(e) = r.shell.save() {
                     eprintln!("saving failed: {e}");
                 }
                 event_loop.exit();
@@ -349,34 +359,29 @@ impl ApplicationHandler for App {
                 r.config.height = size.height.max(1);
                 r.reconfigure();
                 let dpr = r.window.scale_factor() as f32;
-                r.game.resize(logical(size.width, size.height, dpr), dpr);
+                r.shell.resize(logical(size.width, size.height, dpr), dpr);
                 r.window.request_redraw();
             }
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
                 let size = r.window.inner_size();
                 let dpr = scale_factor as f32;
-                r.game.resize(logical(size.width, size.height, dpr), dpr);
+                r.shell.resize(logical(size.width, size.height, dpr), dpr);
             }
-            WindowEvent::Focused(focused) => {
-                r.game.focused = focused;
-                if !focused {
-                    r.game.release_all_keys();
-                }
-            }
+            WindowEvent::Focused(focused) => r.shell.set_focused(focused),
             WindowEvent::KeyboardInput { event, .. } => {
                 if let Some(key) = key_of(event.physical_key, &event.logical_key) {
                     match event.state {
-                        ElementState::Pressed => r.game.key_down(key),
-                        ElementState::Released => r.game.key_up(key),
+                        ElementState::Pressed => r.shell.key_down(key),
+                        ElementState::Released => r.shell.key_up(key),
                     }
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
                 let dpr = r.window.scale_factor();
-                r.game
+                r.shell
                     .mouse_move([(position.x / dpr) as f32, (position.y / dpr) as f32]);
             }
-            WindowEvent::CursorLeft { .. } => r.game.mouse_left(),
+            WindowEvent::CursorLeft { .. } => r.shell.mouse_left(),
             WindowEvent::MouseInput { state, button, .. } => {
                 let button = match button {
                     winit::event::MouseButton::Left => MouseButton::Left,
@@ -384,10 +389,10 @@ impl ApplicationHandler for App {
                     winit::event::MouseButton::Middle => MouseButton::Middle,
                     _ => return,
                 };
-                let Some(pos) = r.game.mouse else { return };
+                let Some(pos) = r.shell.mouse else { return };
                 match state {
-                    ElementState::Pressed => r.game.mouse_down(pos, button),
-                    ElementState::Released => r.game.mouse_up(pos, button),
+                    ElementState::Pressed => r.shell.mouse_down(pos, button),
+                    ElementState::Released => r.shell.mouse_up(pos, button),
                 }
             }
             WindowEvent::MouseWheel { delta, .. } => {
@@ -402,7 +407,7 @@ impl ApplicationHandler for App {
                 // Catches modifiers pressed or released while another
                 // window had focus.
                 let state = mods.state();
-                r.game
+                r.shell
                     .sync_modifiers(state.shift_key(), state.control_key(), state.alt_key());
             }
             WindowEvent::RedrawRequested => {
@@ -411,9 +416,9 @@ impl ApplicationHandler for App {
                     println!(
                         "ran {} frames, {} sprites in the last one",
                         r.frames,
-                        r.game.list.len()
+                        r.shell.list().len()
                     );
-                    if let Err(e) = r.game.save() {
+                    if let Err(e) = r.shell.save() {
                         eprintln!("saving failed: {e}");
                     }
                     event_loop.exit();
@@ -422,6 +427,17 @@ impl ApplicationHandler for App {
                 r.window.request_redraw();
             }
             _ => {}
+        }
+        for request in std::mem::take(&mut r.shell.requests) {
+            match request {
+                ShellRequest::Exit => {
+                    if let Err(e) = r.shell.save() {
+                        eprintln!("saving failed: {e}");
+                    }
+                    event_loop.exit();
+                }
+                ShellRequest::OpenUrl(url) => open_url(url),
+            }
         }
     }
 }

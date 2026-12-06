@@ -1,0 +1,1404 @@
+//! `MainMenuState` (`states/main_menu.js`, `css/states/main_menu.scss`):
+//! the screen the game opens on. The blurred background video, the logo,
+//! the social links and the top-right buttons, the play/continue box with
+//! the savegame list, the puzzle DLC box and the footer.
+
+use std::collections::HashMap;
+
+use shapez_render::bg_video::BgVideo;
+use shapez_render::canvas::Canvas;
+use shapez_render::draw::{Rect, Rgba};
+use shapez_render::image::Image;
+use shapez_render::text::Align;
+use shapez_save::file::SavegameMetadata;
+use shapez_save::store::SaveStore;
+
+use crate::dialogs::{Dialogs, Purpose};
+use crate::hud::{BODY_TEXT, GREEN, S, Ui, text_line, wrap};
+use crate::input::Key;
+
+/// `#bbc2cf`: the state's background under the video.
+const BACKGROUND: Rgba = Rgba::hex(0xbbc2cf);
+/// `$colorBlueBright`: a plain `.styledButton`.
+const BLUE: Rgba = Rgba::from_rgba(74, 151, 223, 1.0);
+/// `$modsColor`.
+const MODS: Rgba = Rgba::from_rgba(214, 60, 228, 1.0);
+/// The continue button's hover color: `$colorGreenBright` 4% darker.
+const GREEN_HOVER: Rgba = Rgba::from_rgba(88, 181, 92, 1.0);
+/// `#44484a`: the resume button.
+const DARK: Rgba = Rgba::hex(0x44484a);
+/// The social links' label color.
+const LINK_TEXT: Rgba = Rgba::from_rgba(57, 55, 71, 1.0);
+/// The puzzle DLC's play button and its text.
+const PUZZLE_GREEN: Rgba = Rgba::hex(0x47c599);
+const PUZZLE_TEXT: Rgba = Rgba::hex(0x111215);
+/// CSS transitions on hover: `0.12s ease-in-out`.
+const HOVER_SECONDS: f64 = 0.12;
+/// `videoElement.playbackRate`.
+const VIDEO_RATE: f64 = 0.9;
+/// `.fullscreenBackgroundVideo.loaded` opacity.
+const VIDEO_OPACITY: f32 = 0.4;
+
+/// `THIRDPARTY_URLS` and the other links.
+pub const URL_PATREON: &str = "https://www.patreon.com/tobsprgames";
+pub const URL_GITHUB: &str = "https://github.com/tobspr-games/shapez.io";
+pub const URL_DISCORD: &str = "https://discord.gg/HN7EVzV";
+pub const URL_REDDIT: &str = "https://www.reddit.com/r/shapezio";
+pub const URL_TRANSLATE: &str =
+    "https://github.com/tobspr-games/shapez.io/blob/master/translations";
+pub const URL_TOBSPR: &str = "https://tobspr.io";
+
+/// The social links, left to right: label, logo, `background-size`, the
+/// logo's vertical `background-position` (%), link.
+const SOCIAL: [(&str, &str, f32, f32, &str); 4] = [
+    (
+        "Patreon",
+        "res/ui/main_menu/patreon.svg",
+        0.60,
+        0.5,
+        URL_PATREON,
+    ),
+    (
+        "GitHub",
+        "res/ui/main_menu/github.svg",
+        0.66,
+        0.48,
+        URL_GITHUB,
+    ),
+    (
+        "Discord",
+        "res/ui/main_menu/discord.svg",
+        0.66,
+        0.5,
+        URL_DISCORD,
+    ),
+    (
+        "Reddit",
+        "res/ui/main_menu/reddit.svg",
+        0.85,
+        0.5,
+        URL_REDDIT,
+    ),
+];
+
+mod t {
+    pub const PLAY: &str = "Play";
+    pub const CONTINUE: &str = "Continue";
+    pub const NEW_GAME: &str = "New Game";
+    pub const IMPORT: &str = "Import";
+    pub const MODS: &str = "Mods";
+    pub const HELP_TRANSLATE: &str = "Help translate!";
+    pub const CHANGELOG: &str = "Changelog";
+    pub const NO_SAVEGAMES: &str = "No active savegames found - Click play to start a new game!";
+    pub const LEVEL: &str = "Level <x>";
+    pub const LEVEL_UNKNOWN: &str = "Unknown Level";
+    pub const UNNAMED: &str = "Unnamed";
+    pub const DELETE_TITLE: &str = "Confirm deletion";
+    pub const DELETE_TEXT: &str = "Are you sure you want to delete the following game?<br><br> '<savegameName>' at level <savegameLevel><br><br> This can not be undone!";
+    pub const DELETE_ERROR_TITLE: &str = "Failed to delete";
+    pub const DELETE_ERROR_TEXT: &str = "Failed to delete the savegame:";
+    pub const LOAD_FAILURE_TITLE: &str = "Game is broken";
+    pub const LOAD_FAILURE_TEXT: &str = "Failed to load your savegame:";
+    pub const PUZZLE_TITLE: &str = "Recommendation";
+    pub const PUZZLE_TEXT: &str = "I <strong>strongly</strong> recommend playing the normal game to level 12 before attempting the puzzle DLC, otherwise you may encounter mechanics not yet introduced. Do you still want to continue?";
+}
+
+/// `formatSecondsToTimeAgo`.
+pub fn time_ago(secs: f64) -> String {
+    let seconds = secs.floor() as i64;
+    let minutes = seconds.div_euclid(60);
+    let hours = minutes.div_euclid(60);
+    let days = hours.div_euclid(24);
+    let (one, many, x) = if seconds < 60 {
+        ("one second ago", "<x> seconds ago", seconds)
+    } else if minutes < 60 {
+        ("one minute ago", "<x> minutes ago", minutes)
+    } else if hours < 24 {
+        ("one hour ago", "<x> hours ago", hours)
+    } else {
+        ("one day ago", "<x> days ago", days)
+    };
+    if x == 1 {
+        one.to_string()
+    } else {
+        many.replace("<x>", &x.to_string())
+    }
+}
+
+/// What the main menu asks of the app.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MenuAction {
+    /// `onPlayButtonClicked`: a new savegame.
+    NewGame,
+    /// `resumeGame` (and `onContinueButtonClicked` with the newest one).
+    Resume(String),
+    /// `onSettingsButtonClicked`.
+    Settings,
+    /// `onExitAppButtonClicked` and the back button.
+    Exit,
+    /// `openExternalLink`.
+    OpenUrl(&'static str),
+}
+
+/// Something on the menu that can be hovered or clicked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Target {
+    Social(usize),
+    Language,
+    Settings,
+    Exit,
+    /// The big button: play, or continue when there are savegames.
+    Main,
+    Import,
+    NewGame,
+    Mods,
+    Rename(usize),
+    Download(usize),
+    Delete(usize),
+    Resume(usize),
+    Puzzle,
+    Changelog,
+    HelpTranslate,
+    Tobspr,
+}
+
+/// A CSS transition between two values.
+#[derive(Debug, Clone, Copy)]
+struct Fade {
+    from: f32,
+    to: f32,
+    at: f64,
+}
+
+impl Fade {
+    fn get(&self, now: f64) -> f32 {
+        let k = (((now - self.at) / HOVER_SECONDS) as f32).clamp(0.0, 1.0);
+        // ease-in-out
+        let e = k * k * (3.0 - 2.0 * k);
+        self.from + (self.to - self.from) * e
+    }
+}
+
+/// Where everything is, for one window size and savegame count.
+#[derive(Debug, Clone)]
+struct Layout {
+    logo: Rect,
+    social: [Rect; 4],
+    /// Whether the social links show their labels (wide windows; narrow
+    /// ones move them into the footer without labels).
+    social_labels: bool,
+    language: Rect,
+    settings: Rect,
+    exit: Rect,
+    container: Rect,
+    buttons_area: Rect,
+    main: Rect,
+    /// Import, new game (with savegames) and mods.
+    outer: Vec<(Target, Rect)>,
+    /// The savegame list's visible box, and the height of all its rows.
+    list: Rect,
+    list_content: f32,
+    /// The "no savegames" text box.
+    none: Rect,
+    puzzle: Rect,
+    puzzle_play: Rect,
+    changelog: Rect,
+    help_translate: Rect,
+    tobspr: Rect,
+}
+
+pub struct MainMenu {
+    pub store: SaveStore,
+    pub dialogs: Dialogs,
+    video: BgVideo,
+    /// Real time the menu was entered at (the video starts then).
+    entered_at: f64,
+    /// The target under a press.
+    pressed: Option<Option<Target>>,
+    fades: HashMap<Target, Fade>,
+    hovered: Option<Target>,
+    /// How far the savegame list is scrolled.
+    scroll: f32,
+    /// The savegame a delete dialog is asking about.
+    pending_delete: Option<String>,
+    pub mouse: Option<[f32; 2]>,
+}
+
+impl MainMenu {
+    pub fn new(store: SaveStore, now: f64) -> MainMenu {
+        MainMenu {
+            store,
+            dialogs: Dialogs::default(),
+            video: BgVideo::new(),
+            entered_at: now,
+            pressed: None,
+            fades: HashMap::new(),
+            hovered: None,
+            scroll: 0.0,
+            pending_delete: None,
+            mouse: None,
+        }
+    }
+
+    /// `getSavegamesMetaData()`.
+    pub fn games(&self) -> &[SavegameMetadata] {
+        self.store.savegames()
+    }
+
+    fn layout(&self, canvas: &Canvas, ui: &Ui) -> Layout {
+        let r = |v: f32| ui.r(v);
+        let (w, h) = (ui.w, ui.h);
+        let games = self.games();
+        let n = games.len();
+        // `grid-template-rows: 9.5rem 1fr 10rem`.
+        let row1 = r(9.5);
+        let row3 = r(10.0);
+        let row2 = (h - row1 - row3).max(0.0);
+        // `.logo img`: 710 x 180 CSS px at a third, where 10 px are 1rem.
+        let (logo_w, logo_h) = (r(71.0 / 3.0), r(6.0));
+        let logo = Rect::new(
+            (w - logo_w) / 2.0 - r(0.8),
+            (row1 - logo_h) / 2.0,
+            logo_w,
+            logo_h,
+        );
+        // `.topButtons`: 2.5rem from the corner, 3.5rem buttons 0.9rem apart.
+        let b = r(3.5);
+        let exit = Rect::new(w - r(2.5) - b, r(2.5), b, b);
+        let settings = Rect::new(exit.x - r(0.9) - b, r(2.5), b, b);
+        let language = Rect::new(settings.x - r(0.9) - b, r(2.5), b, b);
+        // The footer: `padding: 1.5rem 2.5rem 1.5rem 2rem`, `gap: 3rem`.
+        // Below an aspect ratio of 1.46 the social links join it.
+        let social_labels = w / h > 1460.0 / 1000.0;
+        let footer_h = if social_labels { r(5.0) } else { r(6.5) };
+        let footer_top = h - footer_h;
+        let footer_mid = footer_top + footer_h / 2.0;
+        let social: [Rect; 4] = if social_labels {
+            std::array::from_fn(|i| Rect::new(r(2.5) + i as f32 * (b + r(0.9)), r(2.5), b, b))
+        } else {
+            std::array::from_fn(|i| {
+                Rect::new(r(2.0) + i as f32 * (b + r(0.9)), footer_mid - b / 2.0, b, b)
+            })
+        };
+        let mut x = if social_labels {
+            r(2.0)
+        } else {
+            social[3].x + b + r(3.0)
+        };
+        // `.footerGrow > a`: SuperSmallText with 0.2rem padding, 1.5rem apart.
+        let link_h = r(1.3) + r(0.4);
+        let link = |x: f32, text: &str| {
+            let tw = canvas.measure(S, text, r(1.0), false);
+            Rect::new(x, footer_mid - link_h / 2.0, tw + r(0.4), link_h)
+        };
+        let changelog = link(x, t::CHANGELOG);
+        x = changelog.x + changelog.w + r(1.5);
+        let help_translate = link(x, t::HELP_TRANSLATE);
+        // `.author img`: 6rem wide, 82 x 25 at 0.8 (2rem tall as laid out).
+        let tobspr = Rect::new(w - r(2.5) - r(6.0), footer_mid - r(1.0), r(6.0), r(2.0));
+
+        // `.mainWrapper`: 29rem and the side column (the 25rem puzzle box)
+        // 2rem apart, centered, 1.5rem below the top of the middle row.
+        let wrapper_w = r(29.0) + r(2.0) + r(25.0);
+        let x0 = (w - wrapper_w) / 2.0;
+        // The buttons row: the big button beside a column of 2 or 3.
+        let outer_ids: Vec<(Target, &str, Rgba)> = if n > 0 {
+            vec![
+                (Target::Import, t::IMPORT, BLUE),
+                (Target::NewGame, t::NEW_GAME, BLUE),
+                (Target::Mods, t::MODS, MODS),
+            ]
+        } else {
+            vec![
+                (Target::Import, t::IMPORT, BLUE),
+                (Target::Mods, t::MODS, MODS),
+            ]
+        };
+        let ob_h = r(0.6) + r(1.8);
+        let outer_h = outer_ids.len() as f32 * ob_h + (outer_ids.len() as f32 - 1.0) * r(0.5);
+        let (main_font, main_line) = self.main_font(ui);
+        let main_natural = r(3.0) + main_line;
+        let row_h = outer_h.max(main_natural);
+        // `grid-template-columns: auto auto`: each column's widest content,
+        // the space left shared out equally.
+        let main_text = self.main_label().to_uppercase();
+        let main_max = spaced_width(canvas, &main_text, main_font, 0.1 * main_font) + r(2.0);
+        let outer_max = outer_ids
+            .iter()
+            .map(|(_, label, _)| canvas.measure(S, &label.to_uppercase(), r(1.4), false))
+            .fold(0.0, f32::max)
+            + r(1.2);
+        let avail = r(29.0) - r(2.0) - r(1.0);
+        let extra = ((avail - main_max - outer_max) / 2.0).max(0.0);
+        let main_w = main_max + extra;
+        let outer_w = outer_max + extra;
+        let buttons_h = r(2.0) + row_h;
+        // The savegame list: rows of 0.5rem padding around a name line and
+        // a level line (the 1.5rem delete button sets its height), 0.5rem
+        // apart, at most 15rem tall; the mount is at least 15rem.
+        let row = r(1.0) + r(1.7) + r(0.1) + r(1.5);
+        let list_content = if n > 0 {
+            n as f32 * row + (n as f32 - 1.0) * r(0.5)
+        } else {
+            0.0
+        };
+        let list_h = list_content.min(r(15.0));
+        let mount_h = (r(2.0) + list_h).max(r(15.0));
+        let container_h = buttons_h + mount_h;
+        let content_h = r(1.5) + container_h.max(r(11.8));
+        let top = row1 + ((row2 - content_h) / 2.0).max(0.0) + r(1.5);
+        let container = Rect::new(x0, top, r(29.0), container_h);
+        let buttons_area = Rect::new(x0, top, r(29.0), buttons_h);
+        let main = Rect::new(x0 + r(1.0), top + r(1.0), main_w, row_h);
+        let ox = main.x + main_w + r(1.0);
+        let ob_gap = r(0.5);
+        let ob_each = (row_h - (outer_ids.len() as f32 - 1.0) * ob_gap) / outer_ids.len() as f32;
+        let outer = outer_ids
+            .iter()
+            .enumerate()
+            .map(|(i, (id, _, _))| {
+                (
+                    *id,
+                    Rect::new(ox, main.y + i as f32 * (ob_each + ob_gap), outer_w, ob_each),
+                )
+            })
+            .collect();
+        // `width: 100%; padding-right: 0.5rem; margin-right: -0.5rem`: the
+        // box reaches into the mount's padding.
+        let list = Rect::new(x0 + r(1.0), top + buttons_h + r(1.0), r(27.5), list_h);
+        let none = Rect::new(
+            x0 + r(1.0) + r(2.0),
+            top + buttons_h + r(1.0),
+            r(23.0),
+            mount_h - r(2.0),
+        );
+        let puzzle = Rect::new(x0 + r(29.0) + r(2.0), top, r(25.0), r(11.8));
+        let play_w = canvas.measure(S, &t::PLAY.to_uppercase(), r(1.3), false) + r(2.0);
+        let play_h = r(0.8) + r(1.7);
+        let puzzle_play = Rect::new(
+            puzzle.x + puzzle.w - r(0.1) - r(1.0) - play_w,
+            puzzle.y + r(0.1) + r(1.0),
+            play_w,
+            play_h,
+        );
+        Layout {
+            logo,
+            social,
+            social_labels,
+            language,
+            settings,
+            exit,
+            container,
+            buttons_area,
+            main,
+            outer,
+            list,
+            list_content,
+            none,
+            puzzle,
+            puzzle_play,
+            changelog,
+            help_translate,
+            tobspr,
+        }
+    }
+
+    fn main_label(&self) -> &'static str {
+        if self.games().is_empty() {
+            t::PLAY
+        } else {
+            t::CONTINUE
+        }
+    }
+
+    /// The big button's font size and line height: `SuperHeading` for
+    /// play, `Heading` for continue.
+    fn main_font(&self, ui: &Ui) -> (f32, f32) {
+        if self.games().is_empty() {
+            (ui.r(2.5), ui.r(2.4))
+        } else {
+            (ui.r(1.9), ui.r(2.1))
+        }
+    }
+
+    /// The savegame row `i`'s box and its buttons: (row, rename, download,
+    /// delete, resume).
+    fn row_rects(
+        &self,
+        canvas: &Canvas,
+        ui: &Ui,
+        l: &Layout,
+        i: usize,
+    ) -> (Rect, Rect, Rect, Rect, Rect) {
+        let r = |v: f32| ui.r(v);
+        let row_h = r(1.0) + r(1.7) + r(0.1) + r(1.5);
+        // A scrollbar (0.6rem, at the box's right edge) narrows the rows.
+        let scrolls = l.list_content > l.list.h + 0.5;
+        let row_w = r(27.0) - if scrolls { r(0.6) } else { 0.0 };
+        let y = l.list.y + i as f32 * (row_h + r(0.5)) - self.scroll;
+        let row = Rect::new(l.list.x, y, row_w, row_h);
+        let inner = Rect::new(
+            row.x + r(0.5),
+            row.y + r(0.5),
+            row.w - r(1.0),
+            row.h - r(1.0),
+        );
+        // `grid-template-columns: 1fr 1fr auto auto` with 0.4rem gaps; the
+        // resume button is 3.2rem plus a 0.4rem margin.
+        let resume = Rect::new(inner.x + inner.w - r(3.2), inner.y, r(3.2), inner.h);
+        let col3 = resume.x - r(0.4) - r(0.4) - r(1.5);
+        let download = Rect::new(col3, inner.y, r(1.5), r(1.5));
+        let delete = Rect::new(col3, inner.y + inner.h - r(1.5), r(1.5), r(1.5));
+        let name = self.display_name(i);
+        let name_w = canvas.measure(S, &name, r(1.3), false).min(r(14.0));
+        let rename = Rect::new(
+            inner.x + name_w + r(0.4),
+            inner.y + (r(1.7) - r(1.0)) / 2.0,
+            r(1.0),
+            r(1.0),
+        );
+        (row, rename, download, delete, resume)
+    }
+
+    fn display_name(&self, i: usize) -> String {
+        self.games()[i]
+            .name
+            .clone()
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| t::UNNAMED.to_string())
+    }
+
+    fn target_at(&self, canvas: &Canvas, pos: [f32; 2]) -> Option<Target> {
+        let ui = Ui::new(canvas.camera.viewport);
+        let l = self.layout(canvas, &ui);
+        let [x, y] = pos;
+        let hit = |r: &Rect| r.contains(x, y);
+        let circle = |r: &Rect| {
+            let (cx, cy) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
+            (x - cx).powi(2) + (y - cy).powi(2) <= (r.w / 2.0).powi(2)
+        };
+        if circle(&l.language) {
+            return Some(Target::Language);
+        }
+        if circle(&l.settings) {
+            return Some(Target::Settings);
+        }
+        if circle(&l.exit) {
+            return Some(Target::Exit);
+        }
+        for (i, s) in l.social.iter().enumerate() {
+            // The link's box runs under the logo to the label.
+            let mut b = *s;
+            if l.social_labels {
+                b.h += ui.r(0.3) + ui.r(1.3);
+            }
+            if hit(&b) {
+                return Some(Target::Social(i));
+            }
+        }
+        if hit(&l.main) {
+            return Some(Target::Main);
+        }
+        for (id, rect) in &l.outer {
+            if hit(rect) {
+                return Some(*id);
+            }
+        }
+        if hit(&l.list) {
+            for i in 0..self.games().len() {
+                let (row, rename, download, delete, resume) = self.row_rects(canvas, &ui, &l, i);
+                if !hit(&row) {
+                    continue;
+                }
+                for (rect, target) in [
+                    (rename, Target::Rename(i)),
+                    (download, Target::Download(i)),
+                    (delete, Target::Delete(i)),
+                    (resume, Target::Resume(i)),
+                ] {
+                    if hit(&rect) {
+                        return Some(target);
+                    }
+                }
+            }
+        }
+        if hit(&l.puzzle_play) {
+            return Some(Target::Puzzle);
+        }
+        if hit(&l.changelog) {
+            return Some(Target::Changelog);
+        }
+        if hit(&l.help_translate) {
+            return Some(Target::HelpTranslate);
+        }
+        if hit(&l.tobspr) {
+            return Some(Target::Tobspr);
+        }
+        None
+    }
+
+    /// The pointer moved: hover transitions follow it.
+    pub fn mouse_move(&mut self, canvas: &Canvas, pos: [f32; 2], now: f64) {
+        self.mouse = Some(pos);
+        let target = if self.dialogs.is_open() {
+            None
+        } else {
+            self.target_at(canvas, pos)
+        };
+        self.set_hover(target, now);
+    }
+
+    pub fn mouse_left(&mut self, now: f64) {
+        self.mouse = None;
+        self.set_hover(None, now);
+    }
+
+    fn set_hover(&mut self, target: Option<Target>, now: f64) {
+        if target == self.hovered {
+            return;
+        }
+        for (t, on) in [(self.hovered, false), (target, true)] {
+            if let Some(t) = t {
+                let from = self.hover_amount(t, now);
+                self.fades.insert(
+                    t,
+                    Fade {
+                        from,
+                        to: if on { 1.0 } else { 0.0 },
+                        at: now,
+                    },
+                );
+            }
+        }
+        self.hovered = target;
+    }
+
+    /// 0 (not hovered) to 1 (hovered), mid-transition in between.
+    fn hover_amount(&self, t: Target, now: f64) -> f32 {
+        self.fades.get(&t).map_or(0.0, |f| f.get(now))
+    }
+
+    pub fn mouse_down(&mut self, canvas: &Canvas, pos: [f32; 2], now: f64) {
+        if self.dialogs.is_open() {
+            self.dialogs.mouse_down(canvas, pos, now);
+            return;
+        }
+        self.pressed = Some(self.target_at(canvas, pos));
+    }
+
+    pub fn mouse_up(&mut self, canvas: &Canvas, pos: [f32; 2], now: f64) -> Option<MenuAction> {
+        if self.dialogs.is_open() {
+            let answer = self.dialogs.mouse_up(canvas, pos, now)?;
+            return self.on_answer(answer.purpose, answer.button, now);
+        }
+        let pressed = self.pressed.take()??;
+        if self.target_at(canvas, pos) != Some(pressed) {
+            return None;
+        }
+        self.click(pressed, now)
+    }
+
+    pub fn wheel(&mut self, canvas: &Canvas, pos: [f32; 2], dy: f64) {
+        if self.dialogs.is_open() {
+            return;
+        }
+        let ui = Ui::new(canvas.camera.viewport);
+        let l = self.layout(canvas, &ui);
+        if l.list.contains(pos[0], pos[1]) {
+            let max = (l.list_content - l.list.h).max(0.0);
+            self.scroll = (self.scroll + dy as f32).clamp(0.0, max);
+        }
+    }
+
+    pub fn key_down(&mut self, key: Key, now: f64) -> Option<MenuAction> {
+        if self.dialogs.is_open() {
+            let answer = self.dialogs.key_down(key)?;
+            return self.on_answer(answer.purpose, answer.button, now);
+        }
+        // `onBackButton`: Escape leaves the app.
+        (key == Key::Escape).then_some(MenuAction::Exit)
+    }
+
+    fn click(&mut self, target: Target, now: f64) -> Option<MenuAction> {
+        match target {
+            Target::Social(i) => Some(MenuAction::OpenUrl(SOCIAL[i].4)),
+            Target::Settings => Some(MenuAction::Settings),
+            Target::Exit => Some(MenuAction::Exit),
+            Target::Main => {
+                if self.games().is_empty() {
+                    Some(MenuAction::NewGame)
+                } else {
+                    // `onContinueButtonClicked`: the latest `lastUpdate`.
+                    let mut latest: Option<&SavegameMetadata> = None;
+                    for g in self.games() {
+                        if g.last_update > latest.map_or(0.0, |l| l.last_update) {
+                            latest = Some(g);
+                        }
+                    }
+                    latest.map(|g| MenuAction::Resume(g.internal_id.clone()))
+                }
+            }
+            Target::NewGame => Some(MenuAction::NewGame),
+            Target::Resume(i) => Some(MenuAction::Resume(self.games()[i].internal_id.clone())),
+            Target::Delete(i) => {
+                let game = &self.games()[i];
+                let text = t::DELETE_TEXT
+                    .replace("<savegameName>", &self.display_name(i))
+                    .replace("<savegameLevel>", &game.level.to_string());
+                self.pending_delete = Some(game.internal_id.clone());
+                self.dialogs.show_warning(
+                    Purpose::DeleteSavegame,
+                    t::DELETE_TITLE,
+                    &text,
+                    &["cancel:good", "delete:bad:timeout"],
+                    now,
+                );
+                None
+            }
+            Target::Puzzle => {
+                // `onPuzzleModeButtonClicked`: recommends level 12 first.
+                // The puzzle mode itself (an online service) isn't ported.
+                if !self.games().iter().any(|g| g.level >= 12) {
+                    self.dialogs.show_warning(
+                        Purpose::Info,
+                        t::PUZZLE_TITLE,
+                        t::PUZZLE_TEXT,
+                        &["cancel:good", "ok:bad:timeout"],
+                        now,
+                    );
+                }
+                None
+            }
+            Target::HelpTranslate => Some(MenuAction::OpenUrl(URL_TRANSLATE)),
+            Target::Tobspr => Some(MenuAction::OpenUrl(URL_TOBSPR)),
+            // Not ported yet (see docs/PARITY.md): the language chooser,
+            // importing, downloading and renaming savegames, the mods and
+            // changelog screens.
+            Target::Language
+            | Target::Import
+            | Target::Mods
+            | Target::Rename(_)
+            | Target::Download(_)
+            | Target::Changelog => None,
+        }
+    }
+
+    /// A dialog's button was pressed.
+    fn on_answer(&mut self, purpose: Purpose, button: &str, now: f64) -> Option<MenuAction> {
+        if purpose == Purpose::DeleteSavegame {
+            let id = self.pending_delete.take()?;
+            if button == "delete" {
+                if let Err(e) = self.store.delete(&id) {
+                    self.dialogs.show_warning(
+                        Purpose::Info,
+                        t::DELETE_ERROR_TITLE,
+                        &format!("{}<br><br>{e}", t::DELETE_ERROR_TEXT),
+                        &["ok:good"],
+                        now,
+                    );
+                }
+                let ui_max = self.games().len();
+                if ui_max == 0 {
+                    self.scroll = 0.0;
+                }
+            }
+        }
+        None
+    }
+
+    /// `resumeGame`'s failure: the savegame couldn't be read.
+    pub fn show_load_failure(&mut self, error: &str, now: f64) {
+        self.dialogs.show_warning(
+            Purpose::Info,
+            t::LOAD_FAILURE_TITLE,
+            &format!("{}<br><br>{error}", t::LOAD_FAILURE_TEXT),
+            &["ok:good"],
+            now,
+        );
+    }
+
+    pub fn draw(&self, canvas: &mut Canvas, now: f64, now_ms: f64) {
+        let ui = Ui::new(canvas.camera.viewport);
+        let r = |v: f32| ui.r(v);
+        let (w, h) = (ui.w, ui.h);
+        let full = Rect::new(0.0, 0.0, w, h);
+        canvas.fill(S, full, BACKGROUND);
+        // The video: natural size, or scaled up to cover; centered.
+        let [vw, vh] = BgVideo::NATURAL_SIZE;
+        let scale = (w / vw).max(h / vh).max(1.0);
+        let (dw, dh) = (vw * scale, vh * scale);
+        let t_ms = (now - self.entered_at) * 1000.0 * VIDEO_RATE;
+        let frame = self.video.frame_at(t_ms);
+        let region = canvas.assets.bg_video_frame(&self.video, frame);
+        // Fades in over 0.1s once it can play.
+        let k = (((now - self.entered_at) / 0.1) as f32).clamp(0.0, 1.0);
+        canvas.sprite(
+            S,
+            &region,
+            Rect::new((w - dw) / 2.0, (h - dh) / 2.0, dw, dh),
+            Rgba::WHITE.with_alpha(VIDEO_OPACITY * k),
+        );
+        // `&::after`: the strong vignette over the video.
+        let dpr = canvas.dpr;
+        let px = |v: f32| (v * dpr).round().max(1.0) as u32;
+        if let Some(v) = canvas
+            .assets
+            .ui_image("vignette-strong.lossless.png", px(w), px(h))
+        {
+            canvas.sprite(S, &v, full, Rgba::WHITE);
+        }
+        let l = self.layout(canvas, &ui);
+        let hover = |t: Target| self.hover_amount(t, now);
+        let pressed = |t: Target| {
+            matches!(self.pressed, Some(Some(p)) if p == t)
+                && self
+                    .mouse
+                    .is_some_and(|m| self.target_at_rect(&l, &ui, t).contains(m[0], m[1]))
+        };
+        let scaled = |rect: Rect, t: Target| {
+            if pressed(t) {
+                scale_rect(rect, 0.98)
+            } else {
+                rect
+            }
+        };
+
+        // The logo.
+        if let Some(logo) = canvas
+            .assets
+            .res_image("res/logo.png", px(l.logo.w), px(l.logo.h))
+        {
+            canvas.sprite(S, &logo, l.logo, Rgba::WHITE);
+        }
+
+        // The social links.
+        for (i, (label, svg, size, pos_y, _)) in SOCIAL.iter().enumerate() {
+            let t = Target::Social(i);
+            let c = scaled(l.social[i], t);
+            circle_shadow(canvas, &ui, c, 1.0);
+            circle(canvas, c, Rgba::from_rgba(255, 255, 255, 0.9));
+            let lw = c.w * size;
+            if let Some(logo) = canvas.assets.svg(svg, px(lw), px(lw)) {
+                let lx = c.x + (c.w - lw) / 2.0;
+                let ly = c.y + (c.h - lw) * pos_y;
+                canvas.sprite(S, &logo, Rect::new(lx, ly, lw, lw), Rgba::WHITE);
+            }
+            if l.social_labels {
+                let a = hover(t);
+                if a > 0.0 {
+                    text_line(
+                        canvas,
+                        &label.to_uppercase(),
+                        c.x + c.w / 2.0,
+                        l.social[i].y + l.social[i].h + r(0.3),
+                        r(1.3),
+                        r(1.0),
+                        false,
+                        LINK_TEXT.with_alpha(a),
+                        Align::Center,
+                    );
+                }
+            }
+        }
+
+        // The top-right buttons.
+        {
+            let t = Target::Language;
+            let c = scale_rect(scaled(l.language, t), 0.98);
+            let a = 0.8 + 0.2 * hover(t);
+            circle_shadow(canvas, &ui, c, a);
+            circle(canvas, c, Rgba::hex(0x222428).with_alpha(a));
+            if let Some(flag) = canvas
+                .assets
+                .svg("res/ui/languages/en.svg", px(c.w), px(c.h))
+            {
+                canvas.sprite(S, &flag, c, Rgba::WHITE.with_alpha(a));
+            }
+        }
+        for (t, rect, icon, size) in [
+            (
+                Target::Settings,
+                l.settings,
+                "icons/main_menu_settings.png",
+                0.7,
+            ),
+            (Target::Exit, l.exit, "icons/main_menu_exit.png", 0.56),
+        ] {
+            let c = scaled(rect, t);
+            let a = 0.85 + 0.15 * hover(t);
+            circle_shadow(canvas, &ui, c, a);
+            circle(canvas, c, Rgba::WHITE.with_alpha(a));
+            let iw = c.w * size;
+            if let Some(img) = canvas.assets.ui_image(icon, px(iw), px(iw)) {
+                canvas.sprite(
+                    S,
+                    &img,
+                    Rect::new(c.x + (c.w - iw) / 2.0, c.y + (c.h - iw) / 2.0, iw, iw),
+                    Rgba::WHITE.with_alpha(a),
+                );
+            }
+        }
+
+        // The main box: `box-shadow: 0 0.9rem 1.5rem rgba(0, 0, 0, 0.2)`.
+        let c = l.container;
+        let (shadow, margin) = canvas
+            .assets
+            .box_shadow(c.w, c.h, r(0.6), 0.0, r(1.5), r(0.9));
+        canvas.sprite(
+            S,
+            &shadow,
+            Rect::new(
+                c.x - margin,
+                c.y + r(0.9) - margin,
+                shadow.w as f32 / canvas.dpr,
+                shadow.h as f32 / canvas.dpr,
+            ),
+            Rgba::from_rgba(0, 0, 0, 0.2),
+        );
+        canvas.rounded_rect(S, c, r(0.6), Rgba::from_rgba(255, 255, 255, 0.9));
+        canvas.rounded_rect_corners(
+            S,
+            l.buttons_area,
+            r(0.6),
+            [true, true, false, false],
+            Rgba::from_rgba(0, 20, 40, 0.05),
+        );
+        // The big button.
+        {
+            let t = Target::Main;
+            let rect = scaled(l.main, t);
+            let k = hover(t);
+            let bg = mix(GREEN, GREEN_HOVER, k);
+            canvas.rounded_rect(S, rect, r(0.48), bg);
+            let (font, line) = self.main_font(&ui);
+            let label = self.main_label().to_uppercase();
+            let spacing = 0.1 * font;
+            let tw = spaced_width(canvas, &label, font, spacing);
+            spaced_text(
+                canvas,
+                &label,
+                rect.x + (rect.w - tw) / 2.0 + spacing / 2.0,
+                rect.y + (rect.h - line) / 2.0,
+                line,
+                font,
+                spacing,
+                Rgba::WHITE,
+            );
+        }
+        for (t, rect) in &l.outer {
+            let color = if *t == Target::Mods { MODS } else { BLUE };
+            let label = match t {
+                Target::Import => t::IMPORT,
+                Target::NewGame => t::NEW_GAME,
+                _ => t::MODS,
+            };
+            styled_button(
+                canvas,
+                &ui,
+                scaled(*rect, *t),
+                &label.to_uppercase(),
+                r(1.4),
+                r(1.8),
+                color,
+                Rgba::WHITE,
+                hover(*t),
+            );
+        }
+
+        // The savegame list.
+        let games = self.games();
+        if games.is_empty() {
+            let lines = wrap(canvas, t::NO_SAVEGAMES, r(1.3), false, l.none.w);
+            let total = lines.len() as f32 * r(1.7);
+            let mut y = l.none.y + (l.none.h - total) / 2.0;
+            for line in lines {
+                text_line(
+                    canvas,
+                    &line,
+                    l.none.x + l.none.w / 2.0,
+                    y,
+                    r(1.7),
+                    r(1.3),
+                    false,
+                    BODY_TEXT.with_alpha(0.5),
+                    Align::Center,
+                );
+                y += r(1.7);
+            }
+        } else {
+            let old_clip = canvas.list.clip;
+            canvas.list.clip = Some(l.list);
+            for (i, game) in games.iter().enumerate() {
+                let (row, rename, download, delete, resume) = self.row_rects(canvas, &ui, &l, i);
+                if row.y + row.h < l.list.y || row.y > l.list.y + l.list.h {
+                    continue;
+                }
+                canvas.rounded_rect(S, row, r(0.6), Rgba::hex(0xeeeeee));
+                let inner_x = row.x + r(0.5);
+                let top = row.y + r(0.5);
+                // The name, cut at 14rem.
+                let name = self.display_name(i);
+                let name_clip = Rect::new(inner_x, top, r(14.0), r(1.7));
+                canvas.list.clip = Some(intersect(l.list, name_clip));
+                text_line(
+                    canvas,
+                    &name,
+                    inner_x,
+                    top,
+                    r(1.7),
+                    r(1.3),
+                    false,
+                    BODY_TEXT,
+                    Align::Left,
+                );
+                canvas.list.clip = Some(l.list);
+                let col_w = (download.x - r(0.4) - inner_x - r(0.4)) / 2.0;
+                let level = if game.level > 0 {
+                    t::LEVEL.replace("<x>", &game.level.to_string())
+                } else {
+                    t::LEVEL_UNKNOWN.to_string()
+                };
+                let line2 = top + r(1.7) + r(0.1);
+                text_line(
+                    canvas,
+                    &level,
+                    inner_x,
+                    line2,
+                    r(1.3),
+                    r(1.0),
+                    false,
+                    BODY_TEXT.with_alpha(0.5),
+                    Align::Left,
+                );
+                let ago = time_ago((now_ms - game.last_update) / 1000.0);
+                text_line(
+                    canvas,
+                    &ago,
+                    inner_x + col_w + r(0.4),
+                    line2,
+                    r(1.3),
+                    r(1.0),
+                    false,
+                    BODY_TEXT.with_alpha(0.5),
+                    Align::Left,
+                );
+                // The small icon buttons: 0.4 opacity, 0.5 on hover.
+                for (t, rect, icon, size) in [
+                    (Target::Rename(i), rename, "icons/edit_key.png", 0.9),
+                    (Target::Download(i), download, "icons/download.png", 0.8),
+                    (Target::Delete(i), delete, "icons/delete.png", 0.8),
+                ] {
+                    let rect = scaled(rect, t);
+                    let a = 0.4 + 0.1 * hover(t);
+                    let iw = rect.w * size;
+                    if let Some(img) = canvas.assets.ui_image(icon, px(iw), px(iw)) {
+                        canvas.sprite(
+                            S,
+                            &img,
+                            Rect::new(
+                                rect.x + (rect.w - iw) / 2.0,
+                                rect.y + (rect.h - iw) / 2.0,
+                                iw,
+                                iw,
+                            ),
+                            Rgba::WHITE.with_alpha(a),
+                        );
+                    }
+                }
+                let t = Target::Resume(i);
+                let rect = scaled(resume, t);
+                let a = 1.0 - 0.1 * hover(t);
+                canvas.rounded_rect(S, rect, r(0.48), DARK.with_alpha(a));
+                let iw = rect.w * 0.4;
+                if let Some(img) = canvas.assets.ui_image("icons/play.png", px(iw), px(iw)) {
+                    canvas.sprite(
+                        S,
+                        &img,
+                        Rect::new(
+                            rect.x + (rect.w - iw) / 2.0,
+                            rect.y + (rect.h - iw) / 2.0,
+                            iw,
+                            iw,
+                        ),
+                        Rgba::WHITE.with_alpha(a),
+                    );
+                }
+            }
+            canvas.list.clip = old_clip;
+            // The scrollbar: 0.6rem at the list's right edge.
+            if l.list_content > l.list.h + 0.5 {
+                let track = Rect::new(l.list.x + l.list.w - r(0.6), l.list.y, r(0.6), l.list.h);
+                canvas.fill(S, track, Rgba::from_rgba(0, 0, 0, 0.05));
+                let th = (l.list.h * l.list.h / l.list_content).max(r(1.0));
+                let max = l.list_content - l.list.h;
+                let ty = track.y + (track.h - th) * (self.scroll / max);
+                canvas.rounded_rect(
+                    S,
+                    Rect::new(track.x, ty, track.w, th),
+                    r(0.3),
+                    Rgba::hex(0xcdd0d4),
+                );
+            }
+        }
+
+        // The puzzle DLC box.
+        {
+            let p = l.puzzle;
+            let (shadow, margin) = canvas
+                .assets
+                .box_shadow(p.w, p.h, r(0.6), 0.0, r(1.0), r(0.5));
+            canvas.sprite(
+                S,
+                &shadow,
+                Rect::new(
+                    p.x - margin,
+                    p.y + r(0.5) - margin,
+                    shadow.w as f32 / canvas.dpr,
+                    shadow.h as f32 / canvas.dpr,
+                ),
+                Rgba::from_rgba(0, 0, 0, 0.4),
+            );
+            let (pw, ph) = (px(p.w), px(p.h));
+            let dpr = canvas.dpr;
+            let key = format!("main_menu/puzzle@{pw}x{ph}");
+            let bytes = canvas
+                .assets
+                .ui_image("puzzle_460x215_15.png", 460, 215)
+                .is_some();
+            if bytes {
+                let source = shapez_render::resources::Resources::default_source()
+                    .read("res/ui/puzzle_460x215_15.png");
+                if let Some(source) = source
+                    && let Ok(src) = Image::decode_png_bytes(&source, "puzzle")
+                {
+                    let region = canvas.assets.cached(&key, || {
+                        puzzle_box(
+                            &src,
+                            pw,
+                            ph,
+                            ui.r(0.1) * dpr,
+                            ui.r(0.5) * dpr,
+                            ui.r(0.6) * dpr,
+                        )
+                    });
+                    canvas.sprite(S, &region, p, Rgba::WHITE);
+                }
+            }
+            let t = Target::Puzzle;
+            let b = scaled(l.puzzle_play, t);
+            let (shadow, margin) = canvas
+                .assets
+                .box_shadow(b.w, b.h, r(0.48), 0.0, r(0.9), r(0.2));
+            canvas.sprite(
+                S,
+                &shadow,
+                Rect::new(
+                    b.x - margin,
+                    b.y + r(0.2) - margin,
+                    shadow.w as f32 / canvas.dpr,
+                    shadow.h as f32 / canvas.dpr,
+                ),
+                Rgba::from_rgba(0, 0, 0, 0.4),
+            );
+            styled_button(
+                canvas,
+                &ui,
+                b,
+                &t::PLAY.to_uppercase(),
+                r(1.3),
+                r(1.7),
+                PUZZLE_GREEN,
+                PUZZLE_TEXT,
+                hover(t),
+            );
+        }
+
+        // The footer.
+        for (t, rect, label) in [
+            (Target::Changelog, l.changelog, t::CHANGELOG),
+            (Target::HelpTranslate, l.help_translate, t::HELP_TRANSLATE),
+        ] {
+            let a = 0.6 + 0.4 * hover(t);
+            let rect = scaled(rect, t);
+            text_line(
+                canvas,
+                label,
+                rect.x + r(0.2),
+                rect.y + r(0.2),
+                r(1.3),
+                r(1.0),
+                false,
+                Rgba::from_rgba(0, 0, 0, a),
+                Align::Left,
+            );
+        }
+        {
+            let t = Target::Tobspr;
+            let rect = scaled(l.tobspr, t);
+            let a = 0.75 + 0.1 * hover(t);
+            let (iw, ih) = (px(rect.w), px(rect.h));
+            let key = format!("main_menu/tobspr@{iw}x{ih}");
+            if let Some(bytes) = shapez_render::resources::Resources::default_source()
+                .read("res/logo-tobspr-games.svg")
+            {
+                let region = canvas.assets.cached(&key, || {
+                    // `filter: invert(100%)`, premultiplied: a - c.
+                    let mut img = Image::render_svg(&bytes, "tobspr", iw, ih)
+                        .unwrap_or_else(|_| Image::new(1, 1));
+                    for p in img.data.as_chunks_mut::<4>().0 {
+                        for c in 0..3 {
+                            p[c] = p[3].saturating_sub(p[c]);
+                        }
+                    }
+                    img
+                });
+                canvas.sprite(S, &region, rect, Rgba::WHITE.with_alpha(a));
+            }
+        }
+
+        self.dialogs.draw(canvas, self.mouse, now);
+    }
+
+    /// The box `t` is hit-tested and drawn in (for the press scale).
+    fn target_at_rect(&self, l: &Layout, ui: &Ui, t: Target) -> Rect {
+        match t {
+            Target::Social(i) => l.social[i],
+            Target::Language => l.language,
+            Target::Settings => l.settings,
+            Target::Exit => l.exit,
+            Target::Main => l.main,
+            Target::Import | Target::NewGame | Target::Mods => l
+                .outer
+                .iter()
+                .find(|(id, _)| *id == t)
+                .map_or(Rect::new(0.0, 0.0, 0.0, 0.0), |(_, r)| *r),
+            Target::Puzzle => l.puzzle_play,
+            Target::Changelog => l.changelog,
+            Target::HelpTranslate => l.help_translate,
+            Target::Tobspr => l.tobspr,
+            // Row buttons: the whole list (a press only scales one of them).
+            Target::Rename(_) | Target::Download(_) | Target::Delete(_) | Target::Resume(_) => {
+                let _ = ui;
+                l.list
+            }
+        }
+    }
+
+    /// The box of a clickable part, for tests and tools: `"main"`,
+    /// `"new_game"`, `"settings"`, `"exit"`, `"resume:N"`, `"delete:N"`,
+    /// `"puzzle"`.
+    pub fn rect_of(&self, canvas: &Canvas, name: &str) -> Option<Rect> {
+        let ui = Ui::new(canvas.camera.viewport);
+        let l = self.layout(canvas, &ui);
+        let (what, index) = match name.split_once(':') {
+            Some((a, b)) => (a, b.parse::<usize>().ok()?),
+            None => (name, 0),
+        };
+        let outer = |t: Target| l.outer.iter().find(|(id, _)| *id == t).map(|(_, r)| *r);
+        Some(match what {
+            "main" => l.main,
+            "import" => outer(Target::Import)?,
+            "new_game" => outer(Target::NewGame)?,
+            "mods" => outer(Target::Mods)?,
+            "settings" => l.settings,
+            "exit" => l.exit,
+            "language" => l.language,
+            "puzzle" => l.puzzle_play,
+            "resume" | "delete" | "rename" | "download" => {
+                if index >= self.games().len() {
+                    return None;
+                }
+                let (_, rename, download, delete, resume) = self.row_rects(canvas, &ui, &l, index);
+                match what {
+                    "resume" => resume,
+                    "delete" => delete,
+                    "rename" => rename,
+                    _ => download,
+                }
+            }
+            _ => return None,
+        })
+    }
+}
+
+/// A `.styledButton`: rounded, 0.9 opacity on hover, centered label.
+#[allow(clippy::too_many_arguments)]
+fn styled_button(
+    canvas: &mut Canvas,
+    ui: &Ui,
+    rect: Rect,
+    label: &str,
+    size: f32,
+    line: f32,
+    bg: Rgba,
+    fg: Rgba,
+    hover: f32,
+) {
+    let a = 1.0 - 0.1 * hover;
+    canvas.rounded_rect(S, rect, ui.r(0.48), bg.with_alpha(a));
+    text_line(
+        canvas,
+        label,
+        rect.x + rect.w / 2.0,
+        rect.y + (rect.h - line) / 2.0,
+        line,
+        size,
+        false,
+        fg.with_alpha(a),
+        Align::Center,
+    );
+}
+
+fn circle(canvas: &mut Canvas, rect: Rect, color: Rgba) {
+    canvas.rounded_rect(S, rect, rect.w / 2.0, color);
+}
+
+/// `box-shadow: 0 0.2rem 0.3rem rgba(0, 0, 0, 0.1)` on a circle.
+fn circle_shadow(canvas: &mut Canvas, ui: &Ui, rect: Rect, opacity: f32) {
+    let (shadow, margin) =
+        canvas
+            .assets
+            .box_shadow(rect.w, rect.h, rect.w / 2.0, 0.0, ui.r(0.3), ui.r(0.2));
+    canvas.sprite(
+        S,
+        &shadow,
+        Rect::new(
+            rect.x - margin,
+            rect.y + ui.r(0.2) - margin,
+            shadow.w as f32 / canvas.dpr,
+            shadow.h as f32 / canvas.dpr,
+        ),
+        Rgba::from_rgba(0, 0, 0, 0.1 * opacity),
+    );
+}
+
+fn scale_rect(r: Rect, k: f32) -> Rect {
+    let (w, h) = (r.w * k, r.h * k);
+    Rect::new(r.x + (r.w - w) / 2.0, r.y + (r.h - h) / 2.0, w, h)
+}
+
+fn intersect(a: Rect, b: Rect) -> Rect {
+    let x0 = a.x.max(b.x);
+    let y0 = a.y.max(b.y);
+    let x1 = (a.x + a.w).min(b.x + b.w);
+    let y1 = (a.y + a.h).min(b.y + b.h);
+    Rect::new(x0, y0, (x1 - x0).max(0.0), (y1 - y0).max(0.0))
+}
+
+fn mix(a: Rgba, b: Rgba, k: f32) -> Rgba {
+    let mut out = a;
+    for i in 0..4 {
+        out.0[i] = a.0[i] + (b.0[i] - a.0[i]) * k;
+    }
+    out
+}
+
+/// The width of `text` with `letter-spacing` (after every letter).
+fn spaced_width(canvas: &Canvas, text: &str, size: f32, spacing: f32) -> f32 {
+    text.chars()
+        .map(|c| canvas.measure(S, &c.to_string(), size, false) + spacing)
+        .sum()
+}
+
+/// `text` with `letter-spacing`, in a line box of `line_h` at `top`.
+#[allow(clippy::too_many_arguments)]
+fn spaced_text(
+    canvas: &mut Canvas,
+    text: &str,
+    x: f32,
+    top: f32,
+    line_h: f32,
+    size: f32,
+    spacing: f32,
+    color: Rgba,
+) {
+    let mut pen = x - spacing / 2.0;
+    for c in text.chars() {
+        let s = c.to_string();
+        text_line(
+            canvas,
+            &s,
+            pen,
+            top,
+            line_h,
+            size,
+            false,
+            color,
+            Align::Left,
+        );
+        pen += canvas.measure(S, &s, size, false) + spacing;
+    }
+}
+
+/// The puzzle DLC box's picture: `background: url() center -0.5rem /
+/// cover repeat` inside a 0.1rem `rgba(0, 0, 0, 0.1)` border, corners
+/// rounded (`overflow: hidden`), `w` x `h` device pixels.
+fn puzzle_box(src: &Image, w: u32, h: u32, border: f32, shift: f32, radius: f32) -> Image {
+    // The background is laid out in the padding box (inside the border)
+    // and painted under the border too.
+    let (pw, ph) = (w as f32 - 2.0 * border, h as f32 - 2.0 * border);
+    let scale = (pw / src.width as f32).max(ph / src.height as f32);
+    let (sw, sh) = (
+        (src.width as f32 * scale).round().max(1.0) as u32,
+        (src.height as f32 * scale).round().max(1.0) as u32,
+    );
+    let scaled = src.resized(sw, sh);
+    let ox = border + (pw - sw as f32) / 2.0;
+    let oy = border - shift;
+    let mut out = Image::new(w, h);
+    for y in 0..h {
+        for x in 0..w {
+            // `repeat`: tiles in both directions.
+            let sx = ((x as f32 - ox).floor() as i64).rem_euclid(sw as i64) as u32;
+            let sy = ((y as f32 - oy).floor() as i64).rem_euclid(sh as i64) as u32;
+            let mut p = scaled.pixel(sx, sy);
+            // Inside the rounded box, and the border's tint.
+            let d =
+                rounded_box_distance(x as f32 + 0.5, y as f32 + 0.5, w as f32, h as f32, radius);
+            let coverage = (0.5 - d).clamp(0.0, 1.0);
+            if d > -border {
+                let tint = (border + d.min(0.0)).clamp(0.0, 1.0).min(1.0);
+                let k = 0.1
+                    * if d > -border + 1.0 {
+                        1.0
+                    } else {
+                        tint.max(0.0)
+                    };
+                for c in &mut p[..3] {
+                    *c = (*c as f32 * (1.0 - k)).round() as u8;
+                }
+            }
+            for c in &mut p {
+                *c = (*c as f32 * coverage).round() as u8;
+            }
+            let i = ((y * w + x) * 4) as usize;
+            out.data[i..i + 4].copy_from_slice(&p);
+        }
+    }
+    out
+}
+
+/// Signed distance from `(x, y)` to the edge of a `w` x `h` box with
+/// corners rounded by `r` (negative inside).
+fn rounded_box_distance(x: f32, y: f32, w: f32, h: f32, r: f32) -> f32 {
+    let qx = (x - w / 2.0).abs() - (w / 2.0 - r);
+    let qy = (y - h / 2.0).abs() - (h / 2.0 - r);
+    let outside = (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt();
+    outside + qx.max(qy).min(0.0) - r
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn time_ago_matches_upstream() {
+        assert_eq!(time_ago(0.5), "0 seconds ago");
+        assert_eq!(time_ago(1.0), "one second ago");
+        assert_eq!(time_ago(59.9), "59 seconds ago");
+        assert_eq!(time_ago(60.0), "one minute ago");
+        assert_eq!(time_ago(600.0), "10 minutes ago");
+        assert_eq!(time_ago(3600.0), "one hour ago");
+        assert_eq!(time_ago(86400.0 * 3.0), "3 days ago");
+    }
+}
