@@ -723,21 +723,21 @@ impl Game {
             }
             MassAction::BlueprintsNotUnlocked => self.dialogs.show_info(
                 Purpose::Info,
-                T::BLUEPRINTS_NOT_UNLOCKED_TITLE,
-                T::BLUEPRINTS_NOT_UNLOCKED_DESC,
+                &T::blueprints_not_unlocked_title(),
+                &T::blueprints_not_unlocked_desc(),
                 self.realtime,
             ),
             MassAction::ConfirmDelete(n) => self.dialogs.show_warning(
                 Purpose::MassDelete,
-                T::MASS_DELETE_CONFIRM_TITLE,
-                &T::MASS_DELETE_CONFIRM_DESC.replace("<count>", &count(n)),
+                &T::mass_delete_confirm_title(),
+                &T::mass_delete_confirm_desc().replace("<count>", &count(n)),
                 &["cancel:good:escape", "ok:bad:enter"],
                 self.realtime,
             ),
             MassAction::ConfirmCut(n) => self.dialogs.show_warning(
                 Purpose::MassCut,
-                T::MASS_CUT_CONFIRM_TITLE,
-                &T::MASS_CUT_CONFIRM_DESC.replace("<count>", &count(n)),
+                &T::mass_cut_confirm_title(),
+                &T::mass_cut_confirm_desc().replace("<count>", &count(n)),
                 &["cancel:good:escape", "ok:bad:enter"],
                 self.realtime,
             ),

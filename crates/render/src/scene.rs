@@ -1211,7 +1211,7 @@ impl Frame<'_, '_, '_> {
             canvas.text(Space::World, s, wx, wy, size * SCALE, bold, color, align);
         };
         if goals.is_end_of_demo_reached() {
-            let s = strings::HUB_END_OF_DEMO.to_uppercase();
+            let s = strings::hub_end_of_demo().to_uppercase();
             text(
                 self.canvas,
                 &s,
@@ -1232,7 +1232,7 @@ impl Frame<'_, '_, '_> {
         let (tx, ty) = (70.0, 61.0);
         if goal.throughput_only {
             let s =
-                strings::SHAPES_PER_SECOND.replace("<shapes>", &format_big_number(goal.required));
+                strings::shapes_per_second().replace("<shapes>", &format_big_number(goal.required));
             text(self.canvas, &s, tx, ty, 12.0, true, grey, Align::Left);
         } else {
             let delivered = goals.current_goal_delivered(&self.world.analytics);
@@ -1296,7 +1296,7 @@ impl Frame<'_, '_, '_> {
         );
         text(
             self.canvas,
-            strings::HUB_LEVEL_SHORTCUT,
+            &strings::hub_level_shortcut(),
             27.0,
             22.0,
             6.0,
@@ -1305,7 +1305,7 @@ impl Frame<'_, '_, '_> {
             Align::Center,
         );
 
-        let deliver = strings::HUB_DELIVER.to_uppercase();
+        let deliver = strings::hub_deliver().to_uppercase();
         text(
             self.canvas,
             &deliver,
@@ -1316,7 +1316,7 @@ impl Frame<'_, '_, '_> {
             grey,
             Align::Center,
         );
-        let unlock = strings::HUB_TO_UNLOCK.to_uppercase();
+        let unlock = strings::hub_to_unlock().to_uppercase();
         let size = if unlock.chars().count() > 15 {
             8.0
         } else {

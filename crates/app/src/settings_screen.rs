@@ -316,7 +316,7 @@ impl SettingsScreen {
             version: format!(
                 "{} @ {} @ {}",
                 env!("CARGO_PKG_VERSION"),
-                T::VERSION_PROD,
+                T::version_prod(),
                 commit
             ),
             built_ms: option_env!("SHAPEZ_BUILD_TIME").and_then(|s| s.parse().ok()),
@@ -361,8 +361,9 @@ impl SettingsScreen {
         // `.other` block's (the about and privacy buttons side by side with
         // a space between), held to 21rem..32rem.
         let space = canvas.measure(S, " ", r(1.6), false);
-        let content_w =
-            Self::button_w(canvas, ui, T::ABOUT) + space + Self::button_w(canvas, ui, T::PRIVACY);
+        let content_w = Self::button_w(canvas, ui, &T::about())
+            + space
+            + Self::button_w(canvas, ui, T::PRIVACY);
         let sidebar_w = content_w.clamp(r(21.0), r(32.0));
         let button_h = r(2.4);
         let pitch = button_h + r(0.3);
@@ -416,7 +417,7 @@ impl SettingsScreen {
     }
 
     fn range_label(value: f64) -> String {
-        T::RANGE_SLIDER_PERCENTAGE
+        T::range_slider_percentage()
             .replace("<amount>", &((value * 100.0).round() as i64).to_string())
     }
 
@@ -451,7 +452,7 @@ impl SettingsScreen {
                 r(10.0),
                 r(1.6),
             );
-            let desc_lines = wrap(canvas, T::label(id).1, r(1.0), false, row_w)
+            let desc_lines = wrap(canvas, &T::label(id).1, r(1.0), false, row_w)
                 .len()
                 .max(1);
             let desc_top = row.y + row_h + r(0.5);
@@ -728,7 +729,7 @@ impl SettingsScreen {
                         let active = values.iter().position(|v| *v == current);
                         self.dialogs.show_option_chooser(
                             Purpose::SettingOption,
-                            T::label(id).0,
+                            &T::label(id).0,
                             texts,
                             active,
                             now,
@@ -819,7 +820,7 @@ impl SettingsScreen {
         }
         text_line(
             canvas,
-            &T::TITLE.to_uppercase(),
+            &T::title().to_uppercase(),
             l.title_x,
             l.title_top,
             r(2.4),
@@ -833,20 +834,20 @@ impl SettingsScreen {
         canvas.rounded_rect(S, l.container, r(0.6), p.container);
 
         // The sidebar.
-        let mut buttons: Vec<(Target, Rect, &str)> = l
+        let mut buttons: Vec<(Target, Rect, String)> = l
             .sidebar_buttons
             .iter()
             .map(|(t, rect)| {
                 let label = match t {
                     Target::Category(i) => T::category(CATEGORIES[*i].0),
-                    Target::Keybindings => T::KEYBINDINGS,
-                    _ => T::MODS,
+                    Target::Keybindings => T::keybindings(),
+                    _ => T::mods(),
                 };
                 (*t, *rect, label)
             })
             .collect();
-        buttons.push((Target::About, l.about, T::ABOUT));
-        buttons.push((Target::Privacy, l.privacy, T::PRIVACY));
+        buttons.push((Target::About, l.about, T::about()));
+        buttons.push((Target::Privacy, l.privacy, T::PRIVACY.to_string()));
         for (t, rect, label) in buttons {
             let active = t == Target::Category(self.category);
             let (bg, fg) = if active {
@@ -878,7 +879,7 @@ impl SettingsScreen {
         );
         let lines = [
             self.version.clone(),
-            T::BUILD_DATE.replace("<at-date>", &built),
+            T::build_date().replace("<at-date>", &built),
         ];
         for (i, line) in lines.iter().enumerate() {
             text_line(
@@ -918,7 +919,7 @@ impl SettingsScreen {
                 p.text,
                 Align::Left,
             );
-            for (k, line) in wrap(canvas, desc, r(1.0), false, card.row.w)
+            for (k, line) in wrap(canvas, &desc, r(1.0), false, card.row.w)
                 .iter()
                 .enumerate()
             {
@@ -1106,8 +1107,8 @@ fn enum_text(id: &str, value: &str) -> String {
             "en" | "auto-detect" => "English".to_string(),
             other => other.to_string(),
         },
-        "refreshRate" => T::TICKRATE_HZ.replace("<amount>", value),
-        _ => T::option(id, value).map_or_else(|| value.to_string(), str::to_string),
+        "refreshRate" => T::tickrate_hz().replace("<amount>", value),
+        _ => T::option(id, value).unwrap_or_else(|| value.to_string()),
     }
 }
 

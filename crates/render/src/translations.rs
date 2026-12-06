@@ -74,6 +74,11 @@ fn current() -> Arc<Translations> {
     t
 }
 
+/// Whether upstream has a string at `path`.
+pub fn has(path: &str) -> bool {
+    current().get(path).is_some()
+}
+
 /// `T.<path>` in the current language; the path itself when upstream has
 /// no such string.
 pub fn t(path: &str) -> String {

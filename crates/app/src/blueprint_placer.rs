@@ -246,7 +246,7 @@ pub(crate) fn draw_cost(canvas: &mut Canvas, ui: &Ui, display: CostDisplay) {
     let cx = x + w / 2.0;
     text_line(
         canvas,
-        &strings::blueprint_placer::COST.to_uppercase(),
+        &strings::blueprint_cost().to_uppercase(),
         cx,
         y + pad,
         label_h,

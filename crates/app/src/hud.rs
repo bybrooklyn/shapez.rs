@@ -660,7 +660,7 @@ fn keybinding_rows(
     world: &World,
     placing: Placing,
     map_overview: bool,
-) -> Vec<(Vec<KbItem>, &'static str)> {
+) -> Vec<(Vec<KbItem>, String)> {
     use KbItem::*;
     use strings::keybindings_overlay as t;
     let building = if map_overview { None } else { placing.current };
@@ -683,83 +683,83 @@ fn keybinding_rows(
     };
     let mut with_mouse = vec![LeftMouse, Divider];
     with_mouse.extend(wasd.iter().cloned());
-    add(!any_placement, with_mouse, t::MOVE_MAP);
-    add(any_placement, wasd.to_vec(), t::MOVE_MAP);
+    add(!any_placement, with_mouse, t("moveMap"));
+    add(any_placement, wasd.to_vec(), t("moveMap"));
     add(
         map_overview && !blueprint,
         vec![RightMouse],
-        t::CREATE_MARKER,
+        t("createMarker"),
     );
-    add(any_placement, vec![RightMouse], t::STOP_PLACEMENT);
+    add(any_placement, vec![RightMouse], t("stopPlacement"));
     add(
         !any_placement && !map_overview && !placing.anything_selected,
         vec![RightMouse],
-        t::DELETE,
+        t("delete"),
     );
     add(
         !map_overview && !blueprint,
         vec![Key(bindings::pipette())],
-        t::PIPETTE,
+        t("pipette"),
     );
     let selected = placing.anything_selected;
     add(
         !any_placement && !selected,
         vec![Key(bindings::mass_select_start()), Plus, LeftMouse],
-        t::SELECT_BUILDINGS,
+        t("selectBuildings"),
     );
-    add(any_placement, vec![LeftMouse], t::PLACE_BUILDING);
+    add(any_placement, vec![LeftMouse], t("placeBuilding"));
     add(
         any_placement && !planner_active,
         vec![Key(bindings::rotate_while_placing())],
-        t::ROTATE_BUILDING,
+        t("rotateBuilding"),
     );
     add(
         planner_active,
         vec![Key(bindings::switch_direction_lock_side())],
-        t::PLANNER_SWITCH_SIDE,
+        t("plannerSwitchSide"),
     );
     add(
         !blueprint && placing.last_blueprint,
         vec![Key(bindings::paste_last_blueprint())],
-        t::PASTE_LAST_BLUEPRINT,
+        t("pasteLastBlueprint"),
     );
     add(
         planner_available && !planner_active,
         vec![Key(bindings::lock_belt_direction())],
-        t::LOCK_BELT_DIRECTION,
+        t("lockBeltDirection"),
     );
     add(
         selected,
         vec![Key(bindings::confirm_mass_delete())],
-        t::DELETE,
+        t("delete"),
     );
-    add(selected, vec![Key(bindings::back())], t::CLEAR_SELECTION);
+    add(selected, vec![Key(bindings::back())], t("clearSelection"));
     add(
         selected,
         vec![Key(bindings::mass_select_cut())],
-        t::CUT_SELECTION,
+        t("cutSelection"),
     );
     add(
         selected,
         vec![Key(bindings::mass_select_copy())],
-        t::COPY_SELECTION,
+        t("copySelection"),
     );
     add(
         selected,
         vec![Key(bindings::mass_select_clear())],
-        t::CLEAR_BELTS,
+        t("clearBelts"),
     );
     add(
         world
             .hub_goals
             .is_reward_unlocked(Reward::WiresPainterAndLevers),
         vec![Key(bindings::switch_layers())],
-        t::SWITCH_LAYERS,
+        t("switchLayers"),
     );
     add(
         !placing.always_multiplace && any_placement && !stays,
         vec![Key(bindings::place_multiple())],
-        t::PLACE_MULTIPLE,
+        t("placeMultiple"),
     );
     rows
 }
@@ -803,7 +803,7 @@ impl Hud {
     pub fn on_game_saved(&mut self, now: f64) {
         self.saved_at = Some(now);
         self.notify(
-            strings::NOTIFICATION_GAME_SAVED,
+            strings::notification_game_saved(),
             NotificationKind::Saved,
             now,
         );
@@ -839,7 +839,7 @@ impl Hud {
             let index = completed as usize - 1;
             audio::play_ui(Sound::LevelComplete);
             if index >= REGULAR_MODE_LEVELS.len() {
-                let text = strings::NOTIFICATION_FREEPLAY_LEVEL_COMPLETE
+                let text = strings::notification_freeplay_level_complete()
                     .replace("<level>", &completed.to_string());
                 self.notify(text, NotificationKind::Success, now);
             } else {
@@ -864,7 +864,7 @@ impl Hud {
             if amount > self.last_badge {
                 audio::play_ui(Sound::BadgeNotification);
                 self.notify(
-                    strings::NOTIFICATION_NEW_UPGRADE,
+                    strings::notification_new_upgrade(),
                     NotificationKind::Upgrade,
                     now,
                 );
@@ -1134,7 +1134,7 @@ impl Hud {
         );
         let content_top = title_top + r(2.1) + r(1.0);
         let content_left = dialog.x + r(1.2);
-        let button_text = strings::SHOP_BUTTON_UNLOCK.to_uppercase();
+        let button_text = strings::shop_button_unlock().to_uppercase();
         let button_w = canvas.measure(S, &button_text, r(1.4), false) + r(2.0);
         let goals = &world.hub_goals;
         let rows = UpgradeId::ALL
@@ -1210,7 +1210,7 @@ impl Hud {
         let desc_top = subtitle_top + r(1.7) + r(2.0);
         let desc_lines = wrap(
             canvas,
-            strings::reward_description(screen.reward),
+            &strings::reward_description(screen.reward),
             r(1.3),
             false,
             r(40.0),
@@ -1230,7 +1230,7 @@ impl Hud {
             })
             .collect::<Vec<_>>();
         let images_h = if pictures.is_empty() { 0.0 } else { r(20.0) };
-        let button_text = strings::LEVEL_BUTTON_NEXT.to_uppercase();
+        let button_text = strings::level_button_next().to_uppercase();
         let button_w = canvas.measure(S, &button_text, r(1.4), false) + r(2.0);
         let button = Rect::new(
             ui.w / 2.0 - button_w / 2.0,
@@ -1774,7 +1774,7 @@ impl Hud {
             extras.waypoints[i]
                 .label
                 .clone()
-                .unwrap_or_else(|| strings::WAYPOINTS_HUB.to_string())
+                .unwrap_or_else(|| strings::waypoints_hub().to_string())
         };
         // sortWaypoints: the hub first, then by label padded with zeros.
         order.sort_by(
@@ -2014,7 +2014,7 @@ impl Hud {
         let line_h = ui.r(1.3);
         let pad = ui.r(0.7);
         let inner_w = ui.r(15.0);
-        let lines = layout_rich_text(canvas, text, font, inner_w);
+        let lines = layout_rich_text(canvas, &text, font, inner_w);
         let gif = ui.r(15.0);
         let h = pad + line_h + lines.len() as f32 * line_h + ui.r(0.5) + gif + pad;
         let bottom = if ui.w < 1430.0 { ui.r(5.0) } else { ui.r(1.0) };
@@ -2036,7 +2036,7 @@ impl Hud {
         let mut top = y + pad;
         text_line(
             canvas,
-            &strings::interactive_tutorial::TITLE.to_uppercase(),
+            &strings::interactive_tutorial::title().to_uppercase(),
             x + pad,
             top,
             line_h,
@@ -2166,7 +2166,7 @@ impl Hud {
                 });
                 (
                     rate,
-                    strings::SHAPES_PER_SECOND.replace("<shapes>", &js_number(rate)),
+                    strings::shapes_per_second().replace("<shapes>", &js_number(rate)),
                 )
             } else {
                 let stored = world.hub_goals.stored_shapes.get(&row.key) as f64;
@@ -2281,7 +2281,7 @@ impl Hud {
         let title_start = canvas.list.len();
         text_line(
             canvas,
-            &strings::SHOP_TITLE.to_uppercase(),
+            &strings::shop_title().to_uppercase(),
             layout.dialog.x + r(1.2),
             layout.title_top,
             r(2.1),
@@ -2312,7 +2312,7 @@ impl Hud {
             let current = world.improvements.get(row.id);
 
             // Title: the tier pill, then the name.
-            let tier_text = strings::SHOP_TIER
+            let tier_text = strings::shop_tier()
                 .replace("<x>", &roman(level + 1))
                 .to_uppercase();
             let tier_w = canvas.measure(S, &tier_text, r(1.3), DOM_BOLD).max(r(5.0)) + r(1.0);
@@ -2332,7 +2332,7 @@ impl Hud {
             );
             text_line(
                 canvas,
-                strings::upgrade_name(row.id),
+                &strings::upgrade_name(row.id),
                 pill.x + pill.w + r(0.9),
                 pill.y,
                 r(1.7),
@@ -2344,7 +2344,7 @@ impl Hud {
 
             let tiers = &upgrades()[row.id.index()];
             let Some(requirements) = &row.requirements else {
-                let text = strings::SHOP_MAXIMUM_LEVEL
+                let text = strings::shop_maximum_level()
                     .replace("<currentMult>", &format_big_number(current));
                 text_line(
                     canvas,
@@ -2360,7 +2360,7 @@ impl Hud {
                 continue;
             };
             let tier = &tiers[level as usize];
-            let description = strings::UPGRADE_DESCRIPTION
+            let description = strings::upgrade_description(row.id)
                 .replace("<currentMult>", &js_to_fixed(current, 2))
                 .replace("<newMult>", &js_to_fixed(current + tier.improvement, 2));
             text_line(
@@ -2476,7 +2476,14 @@ impl Hud {
             if buyable && hover(&row.buy) {
                 opacity *= 0.9;
             }
-            Self::styled_button(canvas, ui, rect, strings::SHOP_BUTTON_UNLOCK, bg, opacity);
+            Self::styled_button(
+                canvas,
+                ui,
+                rect,
+                &strings::shop_button_unlock(),
+                bg,
+                opacity,
+            );
         }
     }
 
@@ -2496,7 +2503,7 @@ impl Hud {
         );
         let layout = Self::unlock_layout(ui, canvas, screen);
         let cx = ui.w / 2.0;
-        let title = strings::LEVEL_TITLE
+        let title = strings::level_title()
             .replace("<level>", &format!("{:02}", screen.level))
             .to_uppercase();
         text_line(
@@ -2512,7 +2519,7 @@ impl Hud {
         );
         text_line(
             canvas,
-            &strings::LEVEL_COMPLETED.to_uppercase(),
+            &strings::level_completed().to_uppercase(),
             cx,
             layout.subtitle_top,
             r(1.7),
@@ -2559,7 +2566,7 @@ impl Hud {
             canvas,
             ui,
             layout.button,
-            strings::LEVEL_BUTTON_NEXT,
+            &strings::level_button_next(),
             BLUE,
             opacity,
         );
@@ -2685,7 +2692,7 @@ mod tests {
     #[test]
     fn keybinding_hints_follow_upstreams_conditions() {
         let world = World::new_game(1, 60.0, Default::default());
-        let labels = |placing: Placing, overview: bool| -> Vec<&str> {
+        let labels = |placing: Placing, overview: bool| -> Vec<String> {
             keybinding_rows(&world, placing, overview)
                 .into_iter()
                 .map(|(_, l)| l)
@@ -2729,7 +2736,7 @@ mod tests {
             current: Some(MetaBuilding::Miner),
             ..Placing::default()
         };
-        assert!(labels(miner, false).contains(&"Place multiple"));
+        assert!(labels(miner, false).contains(&"Place multiple".to_string()));
         assert_eq!(
             labels(Placing::default(), true),
             ["Move", "Create marker", "Select area"]

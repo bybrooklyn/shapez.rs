@@ -6,7 +6,7 @@
 use shapez_render::canvas::Canvas;
 use shapez_render::draw::{Rect, Rgba};
 use shapez_render::format::format_big_number_full;
-use shapez_render::strings::{X_MINUTES, settings_menu as T};
+use shapez_render::strings::{settings_menu as T, x_minutes};
 use shapez_render::text::Align;
 use shapez_sim::World;
 
@@ -134,16 +134,16 @@ impl SettingsMenu {
         // (`PlainText`, uppercase, half opacity) over a value (`Heading`).
         let stats = [
             (
-                T::BELTS_PLACED,
+                T::belts_placed(),
                 format_big_number_full(self.stats.belts as u64),
             ),
             (
-                T::BUILDINGS_PLACED,
+                T::buildings_placed(),
                 format_big_number_full(self.stats.buildings as u64),
             ),
             (
-                T::PLAYTIME,
-                X_MINUTES.replace("<x>", &self.stats.minutes.to_string()),
+                T::playtime(),
+                x_minutes().replace("<x>", &self.stats.minutes.to_string()),
             ),
         ];
         let col_w = (ui.w - r(6.0)) / 3.0;

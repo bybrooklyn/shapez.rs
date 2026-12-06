@@ -523,7 +523,7 @@ impl Statistics {
             source => {
                 let rate = world.analytics.current_shape_rate_raw(source, shape) as f64
                     / ANALYTICS_SLICE_DURATION_SECONDS;
-                T::DISPLAY_UNITS[self.unit]
+                T::display_unit(self.unit)
                     .replace("<shapes>", &format_big_number(rate * UNITS[self.unit]))
             }
         }
@@ -579,7 +579,7 @@ impl Statistics {
         let title_start = canvas.list.len();
         text_line(
             canvas,
-            &T::TITLE.to_uppercase(),
+            &T::title().to_uppercase(),
             x0,
             layout.title_top,
             r(2.1),
@@ -653,7 +653,7 @@ impl Statistics {
         // `.sourceExplanation`: `SuperSmallText`, #aaa.
         text_line(
             canvas,
-            source_description(self.source),
+            &source_description(self.source),
             x0,
             layout.explanation_top,
             r(1.3),
@@ -681,7 +681,7 @@ impl Statistics {
             // `.noEntries`: centered in the box, `PlainText`, #aaa.
             text_line(
                 canvas,
-                T::NO_SHAPES_PRODUCED,
+                &T::no_shapes_produced(),
                 content.x + layout.rows_w / 2.0,
                 content.y + (content.h - r(1.7)) / 2.0,
                 r(1.7),
@@ -852,19 +852,19 @@ pub fn graph_image(values: &[i64], w: u32, h: u32) -> Image {
     }
 }
 
-fn source_title(source: DataSource) -> &'static str {
+fn source_title(source: DataSource) -> String {
     match source {
-        DataSource::Produced => T::PRODUCED_TITLE,
-        DataSource::Delivered => T::DELIVERED_TITLE,
-        DataSource::Stored => T::STORED_TITLE,
+        DataSource::Produced => T::source_title("produced"),
+        DataSource::Delivered => T::source_title("delivered"),
+        DataSource::Stored => T::source_title("stored"),
     }
 }
 
-fn source_description(source: DataSource) -> &'static str {
+fn source_description(source: DataSource) -> String {
     match source {
-        DataSource::Produced => T::PRODUCED_DESCRIPTION,
-        DataSource::Delivered => T::DELIVERED_DESCRIPTION,
-        DataSource::Stored => T::STORED_DESCRIPTION,
+        DataSource::Produced => T::source_description("produced"),
+        DataSource::Delivered => T::source_description("delivered"),
+        DataSource::Stored => T::source_description("stored"),
     }
 }
 
