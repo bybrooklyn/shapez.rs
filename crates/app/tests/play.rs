@@ -1300,3 +1300,90 @@ fn hovering_a_miner_chain_shows_its_output() {
     game.draw();
     assert!(!take_text_log().contains(&three));
 }
+
+/// `BeltUnderlaysSystem`: a balancer shows the belt running under each
+/// tile towards whichever sides are connected.
+#[test]
+fn balancers_show_the_belt_under_them_towards_connected_sides() {
+    use shapez_render::scene::belt_underlay_clip;
+
+    let dir = temp_dir("underlays");
+    let mut game = new_game(&dir);
+    let w = &mut game.world;
+    let place = |w: &mut World, b: MetaBuilding, x: i32, y: i32| {
+        w.place_building_like_player(b, TileVec::new(x, y), Rotation::R0, Variant::Default)
+            .expect("placed")
+    };
+    place(w, MetaBuilding::Balancer, 5, 5);
+    let (left, right) = (TileVec::new(5, 5), TileVec::new(6, 5));
+    assert_eq!(belt_underlay_clip(w, left, Direction::Top), None);
+    place(w, MetaBuilding::Belt, 5, 6);
+    assert_eq!(
+        belt_underlay_clip(w, left, Direction::Top),
+        Some((0.5, 0.5))
+    );
+    place(w, MetaBuilding::Belt, 5, 4);
+    assert_eq!(
+        belt_underlay_clip(w, left, Direction::Top),
+        Some((0.0, 1.0))
+    );
+    assert_eq!(belt_underlay_clip(w, right, Direction::Top), None);
+    place(w, MetaBuilding::Belt, 6, 4);
+    assert_eq!(
+        belt_underlay_clip(w, right, Direction::Top),
+        Some((0.0, 0.5))
+    );
+}
+
+/// `itemConsumptionAnimations`: an item a building takes keeps sliding
+/// into it for half a tile, from a belt and straight from a miner.
+#[test]
+fn items_slide_into_the_building_that_takes_them() {
+    let dir = temp_dir("acceptor-anim");
+    let mut game = new_game(&dir);
+    let w = &mut game.world;
+    let free = |w: &World, x: i32, y: i32| {
+        w.map
+            .chunk_at_tile(x, y)
+            .and_then(|c| c.lower_layer_at(x, y))
+            .is_some()
+            && w.map.layer_content_xy(x, y, Layer::Regular).is_none()
+    };
+    // A miner on a patch, a trash right of it, and a second miner feeding
+    // a belt into another trash.
+    let empty = |w: &World, x: i32, y: i32| w.map.layer_content_xy(x, y, Layer::Regular).is_none();
+    let (x, y) = (-20..20)
+        .flat_map(|y| (-20..20).map(move |x| (x, y)))
+        .find(|&(x, y)| {
+            free(w, x, y)
+                && free(w, x, y + 2)
+                && empty(w, x + 1, y)
+                && empty(w, x + 1, y + 2)
+                && empty(w, x + 2, y + 2)
+        })
+        .expect("resources");
+    let put = |w: &mut World, b: MetaBuilding, tx: i32, ty: i32, r: Rotation| {
+        w.place_building_like_player(b, TileVec::new(tx, ty), r, Variant::Default)
+            .expect("placed")
+    };
+    put(w, MetaBuilding::Miner, x, y, Rotation::R90);
+    let direct = put(w, MetaBuilding::Trash, x + 1, y, Rotation::R0);
+    put(w, MetaBuilding::Miner, x, y + 2, Rotation::R90);
+    put(w, MetaBuilding::Belt, x + 1, y + 2, Rotation::R90);
+    let via_belt = put(w, MetaBuilding::Trash, x + 2, y + 2, Rotation::R0);
+
+    let mut seen = std::collections::HashSet::new();
+    for _ in 0..60 * 8 {
+        game.frame(FRAME);
+        for (id, anims) in &game.world.acceptor_animations.by_entity {
+            for a in anims {
+                // 0 right after an ejector hands over (it runs after the acceptors).
+                assert!((0.0..=1.0).contains(&a.anim_progress));
+                assert_eq!(a.direction, Direction::Left, "from the left, locally");
+            }
+            seen.insert(*id);
+        }
+    }
+    assert!(seen.contains(&direct), "from the miner's ejector");
+    assert!(seen.contains(&via_belt), "from the belt");
+}

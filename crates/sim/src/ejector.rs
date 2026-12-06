@@ -252,8 +252,20 @@ impl World {
                         .can_accept_item(dest_slot, &item);
                     // tryPassOverItem: a target with a belt component would go
                     // to its path, but belts have no acceptor slots to match.
-                    can_accept && self.pass_over_to_building(dest, dest_slot, item)
-                    // (Upstream then starts the acceptor's render animation.)
+                    let accepted = can_accept && self.pass_over_to_building(dest, dest_slot, item);
+                    if accepted {
+                        let direction = self
+                            .entities
+                            .get(dest)
+                            .expect("target")
+                            .item_acceptor
+                            .as_ref()
+                            .expect("acceptor")
+                            .slots[dest_slot]
+                            .direction;
+                        self.on_item_accepted(dest, dest_slot, direction, item, 0.0);
+                    }
+                    accepted
                 } else {
                     false
                 };

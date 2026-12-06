@@ -164,7 +164,8 @@ pub struct AcceptorSlot {
     pub filter: Option<ItemType>,
 }
 
-/// `ItemAcceptorComponent` (logic only; consumption animations are render state).
+/// `ItemAcceptorComponent` (its consumption animations live in
+/// [`crate::acceptor_anim`]).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ItemAcceptor {
     pub slots: Vec<AcceptorSlot>,

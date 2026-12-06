@@ -47,6 +47,8 @@ pub enum BoundAcceptor {
         target: EntityId,
         slot_index: usize,
         filter: Option<ItemType>,
+        /// `matchingDirection`, for the consumption animation.
+        direction: Direction,
     },
 }
 
@@ -133,6 +135,7 @@ fn compute_accepting_entity_and_slot(
             target: target_id,
             slot_index,
             filter: acceptor.slots[slot_index].filter,
+            direction: ejecting_direction.inverted(),
         };
     }
     BoundAcceptor::None
@@ -879,6 +882,7 @@ impl World {
         acceptor: BoundAcceptor,
         item: Item,
         belt_progress_per_tick: f64,
+        remaining_progress: f64,
     ) -> bool {
         match acceptor {
             BoundAcceptor::None => false,
@@ -903,14 +907,18 @@ impl World {
                 target,
                 slot_index,
                 filter,
+                direction,
             } => {
                 if let Some(f) = filter {
                     if item.item_type() != f {
                         return false;
                     }
                 }
-                // (Upstream then starts the acceptor's consumption animation.)
-                self.pass_over_to_building(target, slot_index, item)
+                let accepted = self.pass_over_to_building(target, slot_index, item);
+                if accepted {
+                    self.on_item_accepted(target, slot_index, direction, item, remaining_progress);
+                }
+                accepted
             }
         }
     }
@@ -948,10 +956,19 @@ impl World {
             path.spacing_to_first_item += clamped_progress;
 
             if is_first_item_processed && path.items[idx].0 < 1e-7 {
-                let _excess_velocity = belt_speed - clamped_progress; // animation timing only
+                // The velocity lost at the end: the acceptor's animation
+                // starts that much later.
+                let excess_velocity = belt_speed - clamped_progress;
                 let item = path.items[idx].1;
                 if acceptor != BoundAcceptor::None
-                    && self.belt_call_acceptor(&mut path, id, acceptor, item, belt_speed)
+                    && self.belt_call_acceptor(
+                        &mut path,
+                        id,
+                        acceptor,
+                        item,
+                        belt_speed,
+                        excess_velocity,
+                    )
                 {
                     path.items.pop();
                     let behind = last_item_processed - 1;
@@ -989,7 +1006,7 @@ impl World {
         if let Some(&(distance, item)) = path.items.last() {
             if distance == 0.0
                 && acceptor != BoundAcceptor::None
-                && self.belt_call_acceptor(&mut path, id, acceptor, item, belt_speed)
+                && self.belt_call_acceptor(&mut path, id, acceptor, item, belt_speed, 0.0)
             {
                 path.items.pop();
                 path.num_compressed_items_after_first_item =

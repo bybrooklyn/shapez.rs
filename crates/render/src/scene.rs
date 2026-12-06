@@ -14,9 +14,6 @@
 //!    (`map.drawWiresForegroundLayer`).
 //!
 //! Below zoom 0.9 the map overview fades in instead (`drawOverlay`).
-//!
-//! Not drawn yet: belt underlays (balancer), item acceptor animations (the
-//! simulation doesn't track them).
 
 use std::collections::HashSet;
 use std::f32::consts::PI;
@@ -294,6 +291,70 @@ pub fn wires_overview_tile(theme: &Theme, entity: &Entity) -> (Vec<[f32; 4]>, u3
 }
 
 type Matrix = [u8; 9];
+
+/// `BeltUnderlaysSystem.checkIsAcceptorConnected(tile, fromDirection)`.
+fn acceptor_connected(world: &World, tile: shapez_sim::TileVec, from: Direction) -> bool {
+    let Some(id) = world.map.layer_content_xy(tile.x, tile.y, Layer::Regular) else {
+        return false;
+    };
+    let entity = live(world, id);
+    let sm = &entity.static_map;
+    if entity.belt.is_some() {
+        return sm.local_direction_to_world(Direction::Bottom) == from;
+    }
+    entity.item_acceptor.as_ref().is_some_and(|acceptor| {
+        acceptor.slots.iter().any(|slot| {
+            sm.local_tile_to_world(slot.pos) == tile
+                && sm.local_direction_to_world(slot.direction) == from
+        })
+    })
+}
+
+/// `BeltUnderlaysSystem.checkIsEjectorConnected(tile, toDirection)`.
+fn ejector_connected(world: &World, tile: shapez_sim::TileVec, to: Direction) -> bool {
+    let Some(id) = world.map.layer_content_xy(tile.x, tile.y, Layer::Regular) else {
+        return false;
+    };
+    let entity = live(world, id);
+    let sm = &entity.static_map;
+    if let Some(belt) = entity.belt {
+        return sm.local_direction_to_world(belt.direction) == to;
+    }
+    entity.item_ejector.as_ref().is_some_and(|ejector| {
+        ejector.slots.iter().any(|slot| {
+            sm.local_tile_to_world(slot.pos) == tile
+                && sm.local_direction_to_world(slot.direction) == to
+        })
+    })
+}
+
+/// `computeBeltUnderlayType` for the underlay tile at `pos` facing
+/// `direction` (world): the part of the belt sprite drawn, as (y, height)
+/// of the tile, or `None` when neither side is connected.
+pub fn belt_underlay_clip(
+    world: &World,
+    pos: shapez_sim::TileVec,
+    direction: Direction,
+) -> Option<(f32, f32)> {
+    let v = direction.to_vector();
+    let top = acceptor_connected(
+        world,
+        shapez_sim::TileVec::new(pos.x + v.x, pos.y + v.y),
+        direction.inverted(),
+    );
+    let bottom = ejector_connected(
+        world,
+        shapez_sim::TileVec::new(pos.x - v.x, pos.y - v.y),
+        direction,
+    );
+    // `enumUnderlayTypeToClipRect`.
+    match (top, bottom) {
+        (true, true) => Some((0.0, 1.0)),
+        (true, false) => Some((0.0, 0.5)),
+        (false, true) => Some((0.5, 0.5)),
+        (false, false) => None,
+    }
+}
 
 /// `rotateFlatMatrix3x3`: a quarter turn clockwise.
 fn rotate_matrix(m: Matrix) -> Matrix {
@@ -597,6 +658,7 @@ impl Frame<'_, '_, '_> {
         }
         for (cx, cy) in self.chunks(1) {
             self.draw_map_resources(cx, cy);
+            self.draw_belt_underlays(cx, cy, realtime);
             self.draw_belts(cx, cy, realtime);
         }
     }
@@ -711,6 +773,70 @@ impl Frame<'_, '_, '_> {
             let (x, y) = rect.center();
             self.canvas
                 .item(Space::World, &item, x, y, DEFAULT_ITEM_DIAMETER, 0.5);
+        }
+    }
+
+    /// `BeltUnderlaysSystem.drawChunk`: the belt running under a balancer
+    /// or a reader, its half towards each connected side (the whole tile
+    /// when both are). Every underlay tile faces up locally: both tiles of
+    /// the 2x1 balancer, the one tile of the merger, splitter and reader.
+    fn draw_belt_underlays(&mut self, cx: i32, cy: i32, realtime: f64) {
+        let Some(chunk) = self.world.map.chunk(cx, cy) else {
+            return;
+        };
+        let (tx0, ty0) = (chunk.tile_x, chunk.tile_y);
+        // `computeBeltUnderlayType` is cached upstream until a neighbour
+        // changes, so working it out each frame gives the same answer.
+        let speed = self.world.improvements.belt_base_speed().min(10.0);
+        let index = ((realtime * speed * BELT_ANIM_COUNT as f64 * 126.0 / 42.0)
+            * ITEM_SPACING_ON_BELTS)
+            .floor() as i64;
+        let region = self.canvas.assets.sprite(&format!(
+            "belt/forward_{}",
+            index.rem_euclid(BELT_ANIM_COUNT as i64)
+        ));
+        let mut draws = Vec::new();
+        for &id in &chunk.contained_regular {
+            let entity = live(self.world, id);
+            let sm = &entity.static_map;
+            let meta = building_data(sm.code).meta;
+            if !matches!(meta, MetaBuilding::Balancer | MetaBuilding::Reader) {
+                continue;
+            }
+            for x in 0..sm.tile_size().x {
+                let pos = sm.local_tile_to_world(shapez_sim::TileVec::new(x, 0));
+                if pos.x < tx0
+                    || pos.x >= tx0 + CHUNK_SIZE
+                    || pos.y < ty0
+                    || pos.y >= ty0 + CHUNK_SIZE
+                {
+                    continue;
+                }
+                let (dx, dy) = (pos.x as f32 * TILE_SIZE, pos.y as f32 * TILE_SIZE);
+                if !Rect::new(dx, dy, TILE_SIZE, TILE_SIZE).intersects(&self.visible) {
+                    continue;
+                }
+                let direction = sm.local_direction_to_world(Direction::Top);
+                let Some(clip) = belt_underlay_clip(self.world, pos, direction) else {
+                    continue;
+                };
+                draws.push((dx, dy, direction, clip));
+            }
+        }
+        for (dx, dy, direction, (cy0, ch)) in draws {
+            let [u0, v0, u1, v1] = region.uv;
+            let mut part = region;
+            part.uv = [u0, v0 + (v1 - v0) * cy0, u1, v0 + (v1 - v0) * (cy0 + ch)];
+            let rect = Rect::new(dx, dy + TILE_SIZE * cy0, TILE_SIZE, TILE_SIZE * ch);
+            let angle = direction.to_angle().degrees() as f32 * PI / 180.0;
+            self.canvas.list.sprite_rotated(
+                Space::World,
+                &part,
+                rect,
+                (dx + HALF_TILE, dy + HALF_TILE),
+                angle,
+                Rgba::WHITE,
+            );
         }
     }
 
@@ -835,6 +961,7 @@ impl Frame<'_, '_, '_> {
             // Simplified belts skip the ejector's floating items.
             if !self.settings.simplified_belts {
                 self.draw_ejected_items(cx, cy);
+                self.draw_acceptor_animations(cx, cy);
             }
             self.draw_miners(cx, cy);
         }
@@ -895,6 +1022,49 @@ impl Frame<'_, '_, '_> {
         for (item, x, y) in draws {
             self.canvas
                 .item(Space::World, &item, x, y, DEFAULT_ITEM_DIAMETER, 1.0);
+        }
+    }
+
+    /// `ItemAcceptorSystem.drawChunk`: items handed to a building sliding
+    /// the last half tile into it.
+    fn draw_acceptor_animations(&mut self, cx: i32, cy: i32) {
+        let Some(chunk) = self.world.map.chunk(cx, cy) else {
+            return;
+        };
+        let (tx0, ty0) = (chunk.tile_x, chunk.tile_y);
+        let mut draws = Vec::new();
+        for &id in &chunk.contained_regular {
+            let entity = live(self.world, id);
+            let Some(acceptor) = &entity.item_acceptor else {
+                continue;
+            };
+            let Some(anims) = self.world.acceptor_animations.by_entity.get(&id) else {
+                continue;
+            };
+            let sm = &entity.static_map;
+            for anim in anims {
+                let slot = &acceptor.slots[anim.slot_index];
+                let real = sm.local_tile_to_world(slot.pos);
+                if real.x < tx0
+                    || real.x >= tx0 + CHUNK_SIZE
+                    || real.y < ty0
+                    || real.y >= ty0 + CHUNK_SIZE
+                {
+                    continue;
+                }
+                let fade = sm.local_direction_to_world(anim.direction).to_vector();
+                let shift = anim.anim_progress / 2.0 - 0.5;
+                let x = (real.x as f64 - fade.x as f64 * shift + 0.5) as f32 * TILE_SIZE;
+                let y = (real.y as f64 - fade.y as f64 * shift + 0.5) as f32 * TILE_SIZE;
+                draws.push((anim.item, x, y));
+            }
+        }
+        for (item, x, y) in draws {
+            // `drawItemCenteredClipped`.
+            if self.visible_circle(x, y, DEFAULT_ITEM_DIAMETER / 2.0) {
+                self.canvas
+                    .item(Space::World, &item, x, y, DEFAULT_ITEM_DIAMETER, 1.0);
+            }
         }
     }
 

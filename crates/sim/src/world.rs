@@ -79,6 +79,13 @@ pub struct World {
     pub wires: WireSystem,
     /// `root.currentLayer`: the layer the player edits (not saved).
     pub current_layer: Layer,
+    /// The acceptors' consumption animations (render state, not saved).
+    pub acceptor_animations: crate::acceptor_anim::AcceptorAnimations,
+    /// The setting `simplifiedBelts`: no consumption animations.
+    pub simplified_belts: bool,
+    /// `camera.getIsMapOverlayActive()`, set by the app each frame: the
+    /// acceptor animations hold their ticks while it is.
+    pub map_overview_active: bool,
 }
 
 impl World {
@@ -104,6 +111,9 @@ impl World {
             analytics,
             wires: WireSystem::default(),
             current_layer: Layer::Regular,
+            acceptor_animations: Default::default(),
+            simplified_belts: false,
+            map_overview_active: false,
         }
     }
 
@@ -398,6 +408,8 @@ impl World {
     pub fn update_logic(&mut self) {
         // entityMgr.update(): processDestroyList. Buildings are destroyed
         // immediately by try_delete_building, so the list is always empty.
+        // The acceptors before the belts, which start their animations.
+        self.acceptor_update();
         self.belt_update();
         self.underground_update();
         self.miner_update();

@@ -7,6 +7,7 @@
 //! See `docs/ARCHITECTURE.md` and `docs/PARITY.md` in the repository root for
 //! how modules here map onto upstream shapez-community-edition subsystems.
 
+pub mod acceptor_anim;
 pub mod analytics;
 pub mod belt;
 pub mod blueprint;

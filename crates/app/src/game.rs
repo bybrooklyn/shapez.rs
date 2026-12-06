@@ -289,6 +289,7 @@ impl Game {
         self.assets
             .set_low_quality(settings.bool("lowQualityTextures"));
         self.world.enable_tunnel_smartplace = settings.bool("enableTunnelSmartplace");
+        self.world.simplified_belts = settings.bool("simplifiedBelts");
         self.scene.settings = ViewSettings {
             tile_grid: !settings.bool("disableTileGrid"),
             chunk_borders: settings.bool("displayChunkBorders"),
@@ -1160,6 +1161,7 @@ impl Game {
         // canvas (`shouldPauseRendering`).
         let paused = self.settings_menu.visible;
         if !paused {
+            self.world.map_overview_active = self.map_overview();
             let meter = &mut self.meter;
             self.world.advance_with(dt_ms, |world| {
                 let started = meter.begin_tick(world.tickrate.current_tick_rate);

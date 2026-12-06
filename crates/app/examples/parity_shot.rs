@@ -86,6 +86,41 @@ fn save(scene: &str, dir: PathBuf) {
                 .world_to_screen((x + 1) as f32 * 32.0 + 16.0, y as f32 * 32.0 + 16.0);
             eprintln!("middle miner at {sx} {sy} (tile {}, {y})", x + 1);
         }
+        // Balancers, a merger, a splitter and a reader with belts under
+        // and over them (the belt underlays).
+        "balancers" => {
+            let world = &mut game.world;
+            world
+                .hub_goals
+                .gained_rewards
+                .extend(shapez_sim::levels::Reward::ALL);
+            let mut place = |meta, variant, x, y| {
+                world
+                    .place_building_like_player(meta, TileVec::new(x, y), Rotation::R0, variant)
+                    .expect("placed");
+            };
+            // The 2x1 balancer: in and out on its left, out only on its right.
+            place(MetaBuilding::Balancer, Variant::Default, 4, -4);
+            place(MetaBuilding::Belt, Variant::Default, 4, -3);
+            place(MetaBuilding::Belt, Variant::Default, 4, -5);
+            place(MetaBuilding::Belt, Variant::Default, 5, -5);
+            // Merger and splitter: in and out; a reader: in only.
+            for (i, (meta, variant)) in [
+                (MetaBuilding::Balancer, Variant::Merger),
+                (MetaBuilding::Balancer, Variant::Splitter),
+                (MetaBuilding::Reader, Variant::Default),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let x = 8 + 3 * i as i32;
+                place(meta, variant, x, -4);
+                place(MetaBuilding::Belt, Variant::Default, x, -3);
+                if meta != MetaBuilding::Reader {
+                    place(MetaBuilding::Belt, Variant::Default, x, -5);
+                }
+            }
+        }
         other => panic!("unknown scene {other}"),
     }
     game.save().expect("save");
