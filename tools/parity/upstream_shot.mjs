@@ -1,6 +1,6 @@
 // Screenshots a savegame in upstream shapez CE's desktop build.
 //
-//   [SETUP=js | MAIN_MENU=1 [CLICKS=sel|sel]] [MOUSE_X=x MOUSE_Y=y] node upstream_shot.mjs CONFIG_DIR OUT.png [SETTLE_MS] [CSS_SELECTOR]
+//   [SETUP=js | MAIN_MENU=1 [CLICKS=sel|sel]] [MOUSE_X=x MOUSE_Y=y] [WIDTH=w HEIGHT=h] node upstream_shot.mjs CONFIG_DIR OUT.png [SETTLE_MS] [CSS_SELECTOR]
 //
 // With a selector, also prints the layout of every element it matches (and
 // their descendants): boxes, text and the computed styles that matter for
@@ -30,7 +30,9 @@ const app = await electron.launch({
 });
 const win = await app.firstWindow();
 win.on("pageerror", e => console.error("upstream page error:", e.message));
-await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1280, 720));
+// $WIDTH x $HEIGHT: the window's content size (1280 x 720).
+const size = [+(process.env.WIDTH || 1280), +(process.env.HEIGHT || 720)];
+await app.evaluate(({ BrowserWindow }, [w, h]) => BrowserWindow.getAllWindows()[0].setContentSize(w, h), size);
 await win.waitForSelector(".resumeGame", { timeout: 60000 });
 await win.waitForTimeout(1000);
 // $MAIN_MENU: stay on the main menu (no game is loaded).

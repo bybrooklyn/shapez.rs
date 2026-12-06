@@ -260,6 +260,9 @@ struct Layout {
     container: Rect,
     /// Categories, keybindings, mods.
     sidebar_buttons: Vec<(Target, Rect)>,
+    /// Below `$layoutBreak` (1000px): the sidebar is a three-column grid of
+    /// centred buttons above the list.
+    narrow: bool,
     about: Rect,
     privacy: Rect,
     version_top: f32,
@@ -360,39 +363,76 @@ impl SettingsScreen {
             container.w - r(2.0),
             container.h - r(2.0),
         );
-        // The sidebar's `auto` column: its max-content width, which is the
-        // `.other` block's (the about and privacy buttons side by side with
-        // a space between), held to 21rem..32rem.
-        let space = canvas.measure(S, " ", r(1.6), false);
-        let content_w = Self::button_w(canvas, ui, &T::about())
-            + space
-            + Self::button_w(canvas, ui, T::PRIVACY);
-        let sidebar_w = content_w.clamp(r(21.0), r(32.0));
-        let button_h = r(2.4);
-        let pitch = button_h + r(0.3);
-        let mut sidebar_buttons = Vec::new();
-        let mut y = inner.y;
-        for i in 0..CATEGORIES.len() {
-            sidebar_buttons.push((
-                Target::Category(i),
-                Rect::new(inner.x, y, sidebar_w, button_h),
-            ));
-            y += pitch;
-        }
-        for t in [Target::Keybindings, Target::Mods] {
-            sidebar_buttons.push((t, Rect::new(inner.x, y, sidebar_w, button_h)));
-            y += pitch;
-        }
-        // `.other`: at the bottom; two buttons, `1rem`, the two-line
-        // version bar.
-        let version_h = 2.0 * r(1.3);
-        let other_h = 2.0 * pitch + r(1.0) + version_h;
-        let other_y = inner.y + inner.h - other_h;
-        let about = Rect::new(inner.x, other_y, sidebar_w, button_h);
-        let privacy = Rect::new(inner.x, other_y + pitch, sidebar_w, button_h);
-        let version_top = other_y + 2.0 * pitch + r(1.0);
-        let list_x = inner.x + sidebar_w + r(1.0);
-        let list = Rect::new(list_x, inner.y, inner.x + inner.w - list_x, inner.h);
+        let narrow = ui.w < 1000.0;
+        let (sidebar_buttons, about, privacy, version_top, list) = if narrow {
+            // `grid-template-columns: 1fr 1fr 1fr; grid-gap: 0.5rem`, the
+            // buttons `3rem` high keeping their `0.3rem` bottom margin;
+            // `.other` spans two columns as its own two-column grid, the
+            // version bar (still shown: its `display: grid` comes later)
+            // in its second row after a `1rem` margin. The list takes the
+            // `1fr` row `1rem` below.
+            let gap = r(0.5);
+            let col_w = (inner.w - 2.0 * gap) / 3.0;
+            let button_h = r(3.0);
+            let pitch = button_h + r(0.3) + gap;
+            let cell = |i: usize| {
+                Rect::new(
+                    inner.x + (i % 3) as f32 * (col_w + gap),
+                    inner.y + (i / 3) as f32 * pitch,
+                    col_w,
+                    button_h,
+                )
+            };
+            let buttons: Vec<(Target, Rect)> = (0..CATEGORIES.len())
+                .map(Target::Category)
+                .chain([Target::Keybindings, Target::Mods])
+                .enumerate()
+                .map(|(i, t)| (t, cell(i)))
+                .collect();
+            let rows = buttons.len().div_ceil(3);
+            let other_y = inner.y + rows as f32 * pitch;
+            let about = Rect::new(inner.x, other_y, col_w, button_h);
+            let privacy = Rect::new(inner.x + col_w + gap, other_y, col_w, button_h);
+            let version_top = other_y + button_h + gap + r(1.0);
+            let list_y = version_top + 2.0 * r(1.3) + r(1.0);
+            let list = Rect::new(inner.x, list_y, inner.w, inner.y + inner.h - list_y);
+            (buttons, about, privacy, version_top, list)
+        } else {
+            // The sidebar's `auto` column: its max-content width, which is
+            // the `.other` block's (the about and privacy buttons side by
+            // side with a space between), held to 21rem..32rem.
+            let space = canvas.measure(S, " ", r(1.6), false);
+            let content_w = Self::button_w(canvas, ui, &T::about())
+                + space
+                + Self::button_w(canvas, ui, T::PRIVACY);
+            let sidebar_w = content_w.clamp(r(21.0), r(32.0));
+            let button_h = r(2.4);
+            let pitch = button_h + r(0.3);
+            let mut sidebar_buttons = Vec::new();
+            let mut y = inner.y;
+            for i in 0..CATEGORIES.len() {
+                sidebar_buttons.push((
+                    Target::Category(i),
+                    Rect::new(inner.x, y, sidebar_w, button_h),
+                ));
+                y += pitch;
+            }
+            for t in [Target::Keybindings, Target::Mods] {
+                sidebar_buttons.push((t, Rect::new(inner.x, y, sidebar_w, button_h)));
+                y += pitch;
+            }
+            // `.other`: at the bottom; two buttons, `1rem`, the two-line
+            // version bar.
+            let version_h = 2.0 * r(1.3);
+            let other_h = 2.0 * pitch + r(1.0) + version_h;
+            let other_y = inner.y + inner.h - other_h;
+            let about = Rect::new(inner.x, other_y, sidebar_w, button_h);
+            let privacy = Rect::new(inner.x, other_y + pitch, sidebar_w, button_h);
+            let version_top = other_y + 2.0 * pitch + r(1.0);
+            let list_x = inner.x + sidebar_w + r(1.0);
+            let list = Rect::new(list_x, inner.y, inner.x + inner.w - list_x, inner.h);
+            (sidebar_buttons, about, privacy, version_top, list)
+        };
         // `::-webkit-scrollbar { width: 0.6rem }`, in whole pixels.
         let bar_w = r(0.6).round();
         let scrollbar = Rect::new(list.x + list.w - bar_w, list.y, bar_w, list.h);
@@ -403,6 +443,7 @@ impl SettingsScreen {
             title_top,
             container,
             sidebar_buttons,
+            narrow,
             about,
             privacy,
             version_top,
@@ -877,16 +918,23 @@ impl SettingsScreen {
                 1.0 - 0.1 * self.hover_amount(t, now)
             };
             canvas.rounded_rect(S, rect, r(0.48), bg.with_alpha(a));
+            // Narrow: `text-align: center` in a 3rem button whose 2rem
+            // content box centres the line.
+            let (x, top, align) = if l.narrow {
+                (rect.x + rect.w / 2.0, rect.y + r(0.6), Align::Center)
+            } else {
+                (rect.x + r(1.0), rect.y + r(0.3), Align::Left)
+            };
             text_line(
                 canvas,
                 &label.to_uppercase(),
-                rect.x + r(1.0),
-                rect.y + r(0.3),
+                x,
+                top,
                 r(1.8),
                 r(1.4),
                 false,
                 fg.with_alpha(a),
-                Align::Left,
+                align,
             );
         }
         let built = self.built_ms.map_or_else(
@@ -1152,5 +1200,39 @@ mod tests {
         let again = SettingsScreen::new(AppSettings::load(&dir), dir.clone());
         assert!(again.dialogs.dark);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn below_1000px_the_sidebar_becomes_a_grid_above_the_list() {
+        use shapez_render::assets::Assets;
+        use shapez_render::camera::Camera;
+        use shapez_render::draw::DrawList;
+        let screen = SettingsScreen::new(AppSettings::default(), std::env::temp_dir());
+        let mut assets = Assets::load_default().unwrap();
+        let mut list = DrawList::default();
+        let viewport = [900.0, 700.0];
+        let canvas = Canvas::new(&mut list, &mut assets, Camera::new(viewport), 1.0);
+        let l = screen.layout(&canvas, &Ui::new(viewport));
+        // Upstream's boxes at 900 x 700 (`getBoundingClientRect`). Chrome
+        // lays out in 64ths of a pixel, so a little drift adds up.
+        let near = |r: Rect, x: f32, y: f32, w: f32, h: f32| {
+            let ok = [(r.x, x), (r.y, y), (r.w, w), (r.h, h)]
+                .iter()
+                .all(|(a, b)| (a - b).abs() < 0.15);
+            assert!(ok, "{r:?} vs {x} {y} {w} {h}");
+        };
+        assert!(l.narrow);
+        near(l.sidebar_buttons[0].1, 55.84, 122.33, 258.34, 39.89);
+        near(l.sidebar_buttons[2].1, 585.81, 122.33, 258.34, 39.89);
+        near(l.sidebar_buttons[5].1, 585.81, 172.84, 258.34, 39.89);
+        near(l.about, 55.84, 223.36, 258.34, 39.89);
+        near(l.privacy, 320.83, 223.36, 258.34, 39.89);
+        assert!((l.version_top - 283.19).abs() < 0.15, "{}", l.version_top);
+        near(l.list, 55.84, 331.08, 788.31, 313.08);
+        // At 1000px and up it's the side column again.
+        let viewport = [1000.0, 700.0];
+        let canvas = Canvas::new(&mut list, &mut assets, Camera::new(viewport), 1.0);
+        let l = screen.layout(&canvas, &Ui::new(viewport));
+        assert!(!l.narrow && l.list.x > l.about.x + l.about.w);
     }
 }

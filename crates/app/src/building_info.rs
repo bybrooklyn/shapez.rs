@@ -242,7 +242,12 @@ fn info(
             canvas,
             &t(&format!("{key}.description")),
             ui.r(1.0),
-            ui.r(13.5),
+            // Below 700px the picture is gone and its `auto` column empty.
+            if shows_picture(ui) {
+                ui.r(13.5)
+            } else {
+                ui.r(23.5)
+            },
         )
     };
     let hotkey = bindings::building_key(meta.id()).map(|k| {
@@ -261,6 +266,11 @@ fn info(
         stats: additional_statistics(world, meta, variant),
         hotkey,
     }
+}
+
+/// `.buildingImage`: `display: none` on screens narrower than 700px.
+fn shows_picture(ui: &Ui) -> bool {
+    ui.w >= 700.0
 }
 
 fn layout(canvas: &Canvas, ui: &Ui, info: &Info, compact: bool) -> InfoLayout {
@@ -296,7 +306,7 @@ fn layout(canvas: &Canvas, ui: &Ui, info: &Info, compact: bool) -> InfoLayout {
         ui.r(24.0)
     };
     // The picture spans both rows: the second grows to fill its 10rem.
-    let row_h = if compact {
+    let row_h = if compact || !shows_picture(ui) {
         content_h
     } else {
         content_h.max(ui.r(10.0) - label_h)
@@ -441,7 +451,7 @@ fn draw_info(
             alpha,
         );
     }
-    if !compact && !hovered {
+    if !compact && !hovered && shows_picture(ui) {
         let size = ui.r(10.0);
         let px = size.round().max(1.0) as u32;
         if let Some(region) =
@@ -600,6 +610,42 @@ mod tests {
             "5k"
         );
         assert!(additional_statistics(&world, MetaBuilding::Trash, Variant::Default).is_empty());
+    }
+
+    #[test]
+    fn narrow_screens_drop_the_picture_and_widen_the_text() {
+        use shapez_render::assets::Assets;
+        use shapez_render::camera::Camera;
+        use shapez_render::draw::DrawList;
+        let world = World::new_game(1, 60.0, Default::default());
+        let mut assets = Assets::load_default().unwrap();
+        let mut list = DrawList::default();
+        let mut sizes = Vec::new();
+        for w in [1280.0, 699.0] {
+            let viewport = [w, 600.0];
+            let canvas = Canvas::new(&mut list, &mut assets, Camera::new(viewport), 1.0);
+            let ui = Ui::new(viewport);
+            let i = info(
+                &canvas,
+                &ui,
+                &world,
+                MetaBuilding::Cutter,
+                Variant::Default,
+                false,
+            );
+            let l = layout(&canvas, &ui, &i, false);
+            sizes.push((
+                shows_picture(&ui),
+                i.text.len(),
+                (l.label_h + l.row_h) / ui.rem,
+            ));
+        }
+        // Wide: the 10rem picture holds the panel open at least that tall;
+        // narrow: the text takes the whole 23.5rem and the panel fits it.
+        assert!(sizes[0].0 && !sizes[1].0);
+        assert!(sizes[1].1 < sizes[0].1);
+        assert!(sizes[0].2 >= 10.0, "{sizes:?}");
+        assert!(sizes[1].2 < sizes[0].2);
     }
 
     #[test]
