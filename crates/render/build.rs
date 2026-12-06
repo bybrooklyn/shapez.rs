@@ -14,6 +14,8 @@ const EMBEDDED: &[(&str, &[&str])] = &[
     ("res/ui", &["png", "gif", "svg"]),
     // The sound effects (the music is too large to build in).
     ("res_raw/sounds/sfx", &["wav"]),
+    // Every language's strings.
+    ("translations", &["yaml"]),
 ];
 
 /// Single files from upstream's `res` the main menu draws.

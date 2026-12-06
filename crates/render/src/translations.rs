@@ -40,11 +40,15 @@ impl Translations {
 
 static CURRENT: RwLock<Option<Arc<Translations>>> = RwLock::new(None);
 
-/// Reads `base-<file>.yaml` from upstream's translations.
+/// Reads `base-<file>.yaml` from upstream's translations (built in, or
+/// `$SHAPEZ_UPSTREAM`'s).
 pub fn load_file(file: &str) -> Result<Strings, String> {
-    let path = crate::assets::upstream_dir().join(format!("translations/base-{file}.yaml"));
-    let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-    parse_yaml(&text).map_err(|e| format!("{}: {e}", path.display()))
+    let rel = format!("translations/base-{file}.yaml");
+    let bytes = crate::resources::Resources::default_source()
+        .read(&rel)
+        .ok_or_else(|| format!("{rel}: missing"))?;
+    let text = std::str::from_utf8(&bytes).map_err(|e| format!("{rel}: {e}"))?;
+    parse_yaml(text).map_err(|e| format!("{rel}: {e}"))
 }
 
 /// Switches the strings to the language whose file is `base-<file>.yaml`
