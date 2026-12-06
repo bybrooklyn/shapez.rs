@@ -195,6 +195,8 @@ impl Game {
         } else {
             shapez_render::shapes::ItemTheme::LIGHT
         };
+        self.assets
+            .set_low_quality(settings.bool("lowQualityTextures"));
         self.world.enable_tunnel_smartplace = settings.bool("enableTunnelSmartplace");
         self.scene.settings = ViewSettings {
             tile_grid: !settings.bool("disableTileGrid"),

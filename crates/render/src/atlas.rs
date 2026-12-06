@@ -143,6 +143,13 @@ impl Atlas {
     /// size (an animation drawn into one slot), otherwise adds it like
     /// [`Atlas::insert`].
     pub fn overwrite(&mut self, key: &str, image: &Image) -> Option<Region> {
+        self.overwrite_levels(key, image, image)
+    }
+
+    /// [`Atlas::overwrite`] with level 0 from `top` and the smaller mips
+    /// from `mips` (both the slot's size).
+    pub fn overwrite_levels(&mut self, key: &str, top: &Image, mips: &Image) -> Option<Region> {
+        let image = mips;
         let Some(r) = self.regions.get(key).copied() else {
             return self.insert(key, image);
         };
@@ -158,6 +165,7 @@ impl Atlas {
             let next = levels.last().unwrap().half();
             levels.push(next);
         }
+        levels[0] = pad(top, gutter, pw, ph);
         self.uploads.push(Upload {
             x: r.x - gutter,
             y: r.y - gutter,
@@ -277,6 +285,21 @@ mod tests {
         assert_eq!(uploads.len(), 2);
         assert_eq!(uploads[0].levels.len(), 3);
         assert_eq!(uploads[0].levels[2].width * 4, uploads[0].levels[0].width);
+    }
+
+    #[test]
+    fn overwrite_levels_takes_the_top_from_one_image_and_mips_from_another() {
+        let mut atlas = Atlas::new(256, 3);
+        atlas.insert("a", &Image::filled(32, 32, [255; 4])).unwrap();
+        atlas.take_uploads();
+        let top = Image::filled(32, 32, [10, 10, 10, 255]);
+        let mips = Image::filled(32, 32, [200, 200, 200, 255]);
+        atlas.overwrite_levels("a", &top, &mips).unwrap();
+        let up = atlas.take_uploads().pop().unwrap();
+        let mid = |i: &Image| i.pixel(i.width / 2, i.height / 2);
+        assert_eq!(mid(&up.levels[0]), [10, 10, 10, 255]);
+        assert_eq!(mid(&up.levels[1]), [200, 200, 200, 255]);
+        assert_eq!(mid(&up.levels[2]), [200, 200, 200, 255]);
     }
 
     #[test]

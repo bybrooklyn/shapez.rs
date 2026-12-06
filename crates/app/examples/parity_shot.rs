@@ -75,6 +75,10 @@ fn shot(dir: PathBuf, out: PathBuf, w: u32, h: u32) {
         Ok(other) => panic!("unknown PARITY_OPEN {other}"),
         Err(_) => {}
     }
+    // $PARITY_ZOOM: the camera's zoom level, as run.sh sets upstream's.
+    if let Ok(z) = std::env::var("PARITY_ZOOM") {
+        game.camera.zoom = z.parse().expect("PARITY_ZOOM");
+    }
     // $MOUSE_X/$MOUSE_Y: the pointer, where upstream_shot.mjs puts it.
     if let (Ok(x), Ok(y)) = (std::env::var("MOUSE_X"), std::env::var("MOUSE_Y")) {
         game.mouse_move([x.parse().expect("MOUSE_X"), y.parse().expect("MOUSE_Y")]);

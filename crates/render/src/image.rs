@@ -208,6 +208,43 @@ impl Image {
         out
     }
 
+    /// Enlarges with bilinear filtering (pixel centers aligned, edges
+    /// clamped), as a GPU samples a smaller texture drawn larger.
+    pub fn upscaled_bilinear(&self, width: u32, height: u32) -> Image {
+        let mut out = Image::new(width, height);
+        let sx = self.width as f32 / width as f32;
+        let sy = self.height as f32 / height as f32;
+        let px = |x: u32, y: u32| {
+            let i = ((y * self.width + x) * 4) as usize;
+            [
+                self.data[i] as f32,
+                self.data[i + 1] as f32,
+                self.data[i + 2] as f32,
+                self.data[i + 3] as f32,
+            ]
+        };
+        for y in 0..height {
+            let fy = ((y as f32 + 0.5) * sy - 0.5).clamp(0.0, (self.height - 1) as f32);
+            let y0 = fy.floor() as u32;
+            let y1 = (y0 + 1).min(self.height - 1);
+            let ty = fy - y0 as f32;
+            for x in 0..width {
+                let fx = ((x as f32 + 0.5) * sx - 0.5).clamp(0.0, (self.width - 1) as f32);
+                let x0 = fx.floor() as u32;
+                let x1 = (x0 + 1).min(self.width - 1);
+                let tx = fx - x0 as f32;
+                let (a, b, c, d) = (px(x0, y0), px(x1, y0), px(x0, y1), px(x1, y1));
+                let o = ((y * width + x) * 4) as usize;
+                for k in 0..4 {
+                    let top = a[k] + (b[k] - a[k]) * tx;
+                    let bottom = c[k] + (d[k] - c[k]) * tx;
+                    out.data[o + k] = (top + (bottom - top) * ty).round() as u8;
+                }
+            }
+        }
+        out
+    }
+
     /// Resizes by repeated halving and a final box filter, so large
     /// downscales don't alias. Only shrinks; enlarging uses nearest pixels.
     pub fn resized(&self, width: u32, height: u32) -> Image {
@@ -512,6 +549,15 @@ mod tests {
         assert!(frames.iter().all(|f| f.delay_ms >= 20));
         let first = &frames[0].image;
         assert!(first.width > 0 && first.data.chunks(4).any(|p| p[3] == 255));
+    }
+
+    #[test]
+    fn bilinear_upscale_blends_between_pixel_centers() {
+        let mut image = Image::new(2, 1);
+        image.data = vec![0, 0, 0, 255, 200, 200, 200, 255];
+        let big = image.upscaled_bilinear(4, 1);
+        let reds: Vec<u8> = (0..4).map(|x| big.pixel(x, 0)[0]).collect();
+        assert_eq!(reds, [0, 50, 150, 200]);
     }
 
     #[test]

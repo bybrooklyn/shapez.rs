@@ -136,6 +136,11 @@ pub struct Assets {
     /// clipped: `(key, frames, frame in the atlas slot, atlas generation)`.
     gif: Option<(String, Vec<GifFrame>, usize, u64)>,
     resources: Resources,
+    /// The sprites from upstream's atlas, as packed, with how much smaller
+    /// its 0.25 atlas has them.
+    lq_scales: Vec<(String, u32, Image)>,
+    /// Whether they are drawn at that resolution now.
+    low_quality: bool,
 }
 
 /// A glyph in the atlas, metrics in pixels at its raster size.
@@ -180,12 +185,18 @@ impl Assets {
         };
         // Largest first packs best.
         let mut images = Vec::new();
+        // `atlas0_lq`: upstream's sprites at 0.25 of their 192 px per tile,
+        // as a fraction of the size packed here (the res/ui icons are not
+        // in its atlas).
+        let mut lq_scales: Vec<(String, u32)> = Vec::new();
+        let mut lq_sources = Vec::new();
         for name in BUILDING_SPRITES {
             let image = sprite(format!("buildings/{name}.png"), None)?;
             // 192 px per tile upstream.
             let w = image.width * SPRITE_TILE_PX / 192;
             let h = image.height * SPRITE_TILE_PX / 192;
             images.push((format!("buildings/{name}"), image.resized(w, h)));
+            lq_scales.push((format!("buildings/{name}"), 2));
         }
         // Placement previews (`sprites/blueprints/*.png`), same names.
         for name in BUILDING_SPRITES.iter().filter(|n| **n != "hub") {
@@ -193,6 +204,7 @@ impl Assets {
             let w = image.width * SPRITE_TILE_PX / 192;
             let h = image.height * SPRITE_TILE_PX / 192;
             images.push((format!("blueprints/{name}"), image.resized(w, h)));
+            lq_scales.push((format!("blueprints/{name}"), 2));
         }
         for dir in ["forward", "left", "right"] {
             for i in 0..BELT_ANIM_COUNT {
@@ -203,16 +215,19 @@ impl Assets {
                         Some((SPRITE_TILE_PX, SPRITE_TILE_PX)),
                     )?,
                 ));
+                lq_scales.push((format!("belt/{dir}_{i}"), 2));
             }
         }
         for color in Color::ALL {
             let image = sprite(format!("colors/{}.png", color.name()), None)?;
             images.push((format!("colors/{}", color.name()), image));
+            lq_scales.push((format!("colors/{}", color.name()), 4));
         }
         for name in MISC_SPRITES {
             let image = sprite(format!("misc/{name}.png"), None)?;
             let (w, h) = (image.width / 2, image.height / 2);
             images.push((format!("misc/{name}"), image.resized(w.max(1), h.max(1))));
+            lq_scales.push((format!("misc/{name}"), 2));
         }
         for name in BUILDING_ICONS {
             let rel = format!("res/ui/building_icons/{name}.png");
@@ -228,6 +243,9 @@ impl Assets {
         images.push(("ui/lock_arrow".into(), lock_arrow_image(48)));
         images.sort_by_key(|(_, i)| std::cmp::Reverse((i.height, i.width)));
         for (key, image) in images {
+            if let Some((_, scale)) = lq_scales.iter().find(|(k, _)| *k == key) {
+                lq_sources.push((key.clone(), *scale, image.clone()));
+            }
             add(&mut atlas, key, image);
         }
         atlas.seal_static();
@@ -241,7 +259,38 @@ impl Assets {
             resources: res,
             glyphs: HashMap::new(),
             gif: None,
+            lq_scales: lq_sources,
+            low_quality: false,
         })
+    }
+
+    /// `lowQualityTextures`: upstream then always draws from its 0.25
+    /// atlas. The sprites from it are redrawn blurred to that resolution
+    /// in place.
+    pub fn set_low_quality(&mut self, on: bool) {
+        if on == self.low_quality {
+            return;
+        }
+        self.low_quality = on;
+        for (key, scale, image) in &self.lq_scales {
+            let (w, h) = (image.width, image.height);
+            if on {
+                // Level 0 becomes the 0.25 atlas's sprite drawn larger;
+                // the mips stay, as upstream's zoomed-out frames already
+                // draw from that atlas.
+                let top = image
+                    .resized((w / scale).max(1), (h / scale).max(1))
+                    .upscaled_bilinear(w, h);
+                if *scale > 2 {
+                    // (Colors: packed at full size, so the mips too.)
+                    self.atlas.overwrite(key, &top);
+                } else {
+                    self.atlas.overwrite_levels(key, &top, image);
+                }
+            } else {
+                self.atlas.overwrite(key, image);
+            }
+        }
     }
 
     /// Loads the built-in pictures (or `$SHAPEZ_UPSTREAM`'s).

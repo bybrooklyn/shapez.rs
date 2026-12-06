@@ -7,7 +7,8 @@
 #
 # Scenes: fresh, factory (see crates/app/examples/parity_shot.rs).
 # $PARITY_SETTINGS (id=value,...) gives both games the same app settings;
-# $PARITY_OPEN (shop, statistics) opens that dialog in both.
+# $PARITY_OPEN (shop, statistics) opens that dialog in both; $PARITY_ZOOM
+# sets both cameras' zoom level.
 # README.md says how to build upstream for this.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
@@ -32,6 +33,7 @@ for scene in "${scenes[@]}"; do
         shop) setup="root.hud.parts.shop.show();$setup" ;;
         statistics) setup="root.hud.parts.statistics.show();$setup" ;;
     esac
+    [ -n "${PARITY_ZOOM:-}" ] && setup="root.camera.zoomLevel=$PARITY_ZOOM;root.camera.desiredZoom=null;$setup"
     SETUP="$setup" node "$here/upstream_shot.mjs" "$cfg" "$out/$scene/upstream.png" > "$out/$scene/upstream.json"
     echo "== $scene"
     python3 "$here/compare.py" "$out/$scene/upstream.png" "$out/$scene/ours.png" "$out/$scene/diff"
