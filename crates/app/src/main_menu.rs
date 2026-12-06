@@ -1412,7 +1412,13 @@ fn mix(a: Rgba, b: Rgba, k: f32) -> Rgba {
 }
 
 /// The width of `text` with `letter-spacing` (after every letter).
+/// Right-to-left text is laid out whole, without the spacing: Arabic
+/// letters join (CSS has no spacing in cursive scripts) and both read
+/// from the right.
 fn spaced_width(canvas: &Canvas, text: &str, size: f32, spacing: f32) -> f32 {
+    if shapez_render::text::has_rtl(text) {
+        return canvas.measure(S, text, size, false);
+    }
     text.chars()
         .map(|c| canvas.measure(S, &c.to_string(), size, false) + spacing)
         .sum()
@@ -1430,6 +1436,21 @@ fn spaced_text(
     spacing: f32,
     color: Rgba,
 ) {
+    if shapez_render::text::has_rtl(text) {
+        let x = x - spacing / 2.0;
+        text_line(
+            canvas,
+            text,
+            x,
+            top,
+            line_h,
+            size,
+            false,
+            color,
+            Align::Left,
+        );
+        return;
+    }
     let mut pen = x - spacing / 2.0;
     for c in text.chars() {
         let s = c.to_string();

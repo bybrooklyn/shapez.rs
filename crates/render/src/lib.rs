@@ -5,6 +5,7 @@ pub mod bg_video;
 pub mod camera;
 pub mod canvas;
 pub mod draw;
+pub mod fallback;
 pub mod format;
 pub mod gpu;
 pub mod image;

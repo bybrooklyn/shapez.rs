@@ -4,6 +4,9 @@
 //! [`rasterize_glyph`] emboldens the same way (a stroke a fraction of the
 //! font size wide, per Skia's fake-bold table).
 
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
 use crate::image::Image;
 
 /// The game font: upstream's `GameFont.woff2` is Barlow Regular (SIL Open
@@ -98,6 +101,75 @@ pub struct Font {
     font: fontdue::Font,
     fallback: fontdue::Font,
     kerning: GposKerning,
+    /// Lines laid out by [`Font::layout`], by text and pixel size.
+    layouts: Mutex<HashMap<(String, u32), Arc<Layout>>>,
+}
+
+/// One glyph of a laid-out line, in pixels from the line's start (`x`)
+/// and up from the baseline (`y`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Placed {
+    /// 0 the game font, 1 the arrows, 2 and up a system font
+    /// ([`crate::fallback`]).
+    pub face: u16,
+    pub id: u16,
+    pub x: f32,
+    pub y: f32,
+}
+
+/// A line shaped glyph by glyph, in visual order.
+#[derive(Debug, Clone, Default)]
+pub struct Layout {
+    pub glyphs: Vec<Placed>,
+    pub width: f32,
+}
+
+/// Whether `text` has right-to-left letters (Arabic, Hebrew).
+pub fn has_rtl(text: &str) -> bool {
+    text.chars().any(is_rtl)
+}
+
+/// Whether `c` is written right to left.
+fn is_rtl(c: char) -> bool {
+    use unicode_bidi::BidiClass::{AL, R};
+    matches!(unicode_bidi::bidi_class(c), R | AL)
+}
+
+/// Shapes `text` (one direction, one face) and appends its glyphs from
+/// `pen`; returns the pen after it.
+#[allow(clippy::too_many_arguments)]
+fn shape_into(
+    data: &[u8],
+    index: u32,
+    face_id: u16,
+    text: &str,
+    rtl: bool,
+    px: f32,
+    mut pen: f32,
+    out: &mut Vec<Placed>,
+) -> f32 {
+    let Some(face) = rustybuzz::Face::from_slice(data, index) else {
+        return pen;
+    };
+    let scale = px / face.units_per_em() as f32;
+    let mut buffer = rustybuzz::UnicodeBuffer::new();
+    buffer.push_str(text);
+    buffer.set_direction(if rtl {
+        rustybuzz::Direction::RightToLeft
+    } else {
+        rustybuzz::Direction::LeftToRight
+    });
+    let glyphs = rustybuzz::shape(&face, &[], buffer);
+    for (info, pos) in glyphs.glyph_infos().iter().zip(glyphs.glyph_positions()) {
+        out.push(Placed {
+            face: face_id,
+            id: info.glyph_id as u16,
+            x: pen + pos.x_offset as f32 * scale,
+            y: pos.y_offset as f32 * scale,
+        });
+        pen += pos.x_advance as f32 * scale;
+    }
+    pen
 }
 
 /// The game font's pair kerning from its GPOS `kern` feature, as a
@@ -197,6 +269,150 @@ impl Font {
             fallback: fontdue::Font::from_bytes(FALLBACK_FONT, fontdue::FontSettings::default())
                 .expect("fallback font"),
             kerning: GposKerning::new(GAME_FONT),
+            layouts: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// The face (as in [`Placed::face`]) that draws `c`: the game font,
+    /// the arrows, then the system's fonts.
+    fn face_of(&self, c: char) -> u16 {
+        if self.font.lookup_glyph_index(c) != 0 {
+            0
+        } else if self.fallback.lookup_glyph_index(c) != 0 {
+            1
+        } else {
+            crate::fallback::face_for(c).map_or(0, |i| i as u16 + 2)
+        }
+    }
+
+    fn face_has(&self, face: u16, c: char) -> bool {
+        match face {
+            0 => self.font.lookup_glyph_index(c) != 0,
+            1 => self.fallback.lookup_glyph_index(c) != 0,
+            n => crate::fallback::with_face(n as usize - 2, |data, index| {
+                ttf_parser::Face::parse(data, index)
+                    .ok()
+                    .and_then(|f| f.glyph_index(c))
+                    .is_some()
+            })
+            .unwrap_or(false),
+        }
+    }
+
+    /// Whether `text` needs [`Font::layout`]: it has characters the game
+    /// font and the arrows lack, or right-to-left ones.
+    pub fn needs_layout(&self, text: &str) -> bool {
+        text.chars().any(|c| {
+            is_rtl(c)
+                || (!c.is_control()
+                    && self.font.lookup_glyph_index(c) == 0
+                    && self.fallback.lookup_glyph_index(c) == 0)
+        })
+    }
+
+    /// `text` at `px` as a browser lays out a line of `dir="ltr"` text: the
+    /// bidi algorithm puts its runs in visual order, each run is split
+    /// where the font that draws it changes, and each piece is shaped
+    /// (Arabic letters join, marks sit on their letters).
+    pub fn layout(&self, text: &str, px: f32) -> Arc<Layout> {
+        let key = (text.to_string(), px.to_bits());
+        if let Some(l) = self.layouts.lock().unwrap().get(&key) {
+            return l.clone();
+        }
+        let mut glyphs = Vec::new();
+        let mut pen = 0.0;
+        let info = unicode_bidi::BidiInfo::new(text, Some(unicode_bidi::Level::ltr()));
+        for para in &info.paragraphs {
+            let (levels, runs) = info.visual_runs(para, para.range.clone());
+            for run in runs {
+                let rtl = levels[run.start].is_rtl();
+                // Pieces by face; spaces and punctuation stay with the
+                // face before them when it has them.
+                let mut pieces: Vec<(u16, std::ops::Range<usize>)> = Vec::new();
+                for (i, c) in text[run.clone()].char_indices() {
+                    let at = run.start + i;
+                    let end = at + c.len_utf8();
+                    if let Some((face, range)) = pieces.last_mut()
+                        && (self.face_of(c) == *face
+                            || (!c.is_alphanumeric() && self.face_has(*face, c)))
+                    {
+                        range.end = end;
+                        continue;
+                    }
+                    pieces.push((self.face_of(c), at..end));
+                }
+                if rtl {
+                    pieces.reverse();
+                }
+                for (face, range) in pieces {
+                    let piece = &text[range];
+                    pen = match face {
+                        0 => shape_into(GAME_FONT, 0, 0, piece, rtl, px, pen, &mut glyphs),
+                        1 => shape_into(FALLBACK_FONT, 0, 1, piece, rtl, px, pen, &mut glyphs),
+                        n => crate::fallback::with_face(n as usize - 2, |data, index| {
+                            let mut out = Vec::new();
+                            let end = shape_into(data, index, n, piece, rtl, px, pen, &mut out);
+                            (end, out)
+                        })
+                        .map_or(pen, |(end, out)| {
+                            glyphs.extend(out);
+                            end
+                        }),
+                    };
+                }
+            }
+        }
+        let layout = Arc::new(Layout { glyphs, width: pen });
+        let mut cache = self.layouts.lock().unwrap();
+        if cache.len() > 4096 {
+            cache.clear();
+        }
+        cache.insert(key, layout.clone());
+        layout
+    }
+
+    /// Glyph `id` of `face` at `px` pixels.
+    pub fn rasterize_indexed(&self, face: u16, id: u16, px: f32, bold: bool) -> GlyphImage {
+        let raster = |px: f32| -> (Image, f32, f32) {
+            match face {
+                0 | 1 => {
+                    let font = if face == 0 {
+                        &self.font
+                    } else {
+                        &self.fallback
+                    };
+                    let (m, coverage) = font.rasterize_indexed(id, px);
+                    (
+                        coverage_image(m.width as u32, m.height as u32, &coverage),
+                        m.xmin as f32,
+                        (m.height as i32 + m.ymin) as f32,
+                    )
+                }
+                n => crate::fallback::with_face(n as usize - 2, |data, index| {
+                    ttf_parser::Face::parse(data, index)
+                        .map(|f| crate::fallback::rasterize(&f, id, px))
+                        .ok()
+                })
+                .flatten()
+                .unwrap_or((Image::new(0, 0), 0.0, 0.0)),
+            }
+        };
+        if !bold {
+            let (image, left, top) = raster(px);
+            return GlyphImage {
+                image,
+                left,
+                top,
+                advance: 0.0,
+            };
+        }
+        let (src, left, top) = raster(px * 4.0);
+        let r = (fake_bold_extra(px) / 2.0 * 4.0).round().max(1.0) as u32;
+        GlyphImage {
+            image: dilate(&src, r).half().half(),
+            left: (left - r as f32) / 4.0,
+            top: (top + r as f32) / 4.0,
+            advance: 0.0,
         }
     }
 
@@ -237,6 +453,9 @@ impl Font {
 
     /// The width of `text` at `px`.
     pub fn measure(&self, text: &str, px: f32, bold: bool) -> f32 {
+        if self.needs_layout(text) {
+            return self.layout(text, px).width;
+        }
         let mut width = 0.0;
         let mut prev = None;
         for c in text.chars() {
@@ -366,5 +585,83 @@ mod tests {
         assert!(b.image.width >= g.image.width);
         let sum = |i: &Image| i.data.iter().step_by(4).map(|&a| a as u32).sum::<u32>();
         assert!(sum(&b.image) > sum(&g.image), "bold glyphs are heavier");
+    }
+
+    /// Whether this machine has a font for `c` (the system's fonts draw
+    /// what the game font lacks).
+    fn system_has(c: char) -> bool {
+        let found = crate::fallback::face_for(c).is_some();
+        if !found {
+            eprintln!("no system font for {c:?}: skipped");
+        }
+        found
+    }
+
+    #[test]
+    fn latin_text_keeps_the_simple_path() {
+        let font = Font::new();
+        assert!(!font.needs_layout("Deliver 40 shapes →"));
+        assert!(font.needs_layout("你好"));
+        assert!(font.needs_layout("שלום"));
+        assert!(font.needs_layout("Привет") == (font.font.lookup_glyph_index('П') == 0));
+    }
+
+    #[test]
+    fn han_text_is_drawn_with_a_system_font() {
+        if !system_has('你') {
+            return;
+        }
+        let font = Font::new();
+        let layout = font.layout("开始 你好", 20.0);
+        assert_eq!(layout.glyphs.len(), 5);
+        assert!(layout.glyphs.iter().filter(|g| g.face >= 2).count() >= 4);
+        // Left to right, each wider than the last.
+        assert!(layout.glyphs.windows(2).all(|w| w[0].x < w[1].x));
+        assert!(layout.width > 70.0, "{}", layout.width);
+        assert_eq!(font.measure("开始 你好", 20.0, false), layout.width);
+        let g = layout.glyphs[0];
+        let image = font.rasterize_indexed(g.face, g.id, 20.0, false).image;
+        assert!(image.width > 10 && image.height > 10);
+        let bold = font.rasterize_indexed(g.face, g.id, 20.0, true).image;
+        let sum = |i: &Image| i.data.iter().step_by(4).map(|&a| a as u32).sum::<u32>();
+        assert!(sum(&bold) > sum(&image));
+    }
+
+    #[test]
+    fn arabic_letters_join_and_run_right_to_left() {
+        if !system_has('س') {
+            return;
+        }
+        let font = Font::new();
+        let rightmost = |text: &str| {
+            let l = font.layout(text, 20.0);
+            l.glyphs
+                .iter()
+                .max_by(|a, b| a.x.total_cmp(&b.x))
+                .copied()
+                .unwrap()
+        };
+        // The first letter is at the right, in its joining (initial) form,
+        // not the form it has alone.
+        let salam = rightmost("سلام");
+        assert_eq!(salam.id, rightmost("سل").id);
+        assert_ne!(salam.id, rightmost("س").id);
+        // Latin before Arabic in a left-to-right line keeps its place.
+        let mixed = font.layout("ok سلام", 20.0);
+        assert_eq!(mixed.glyphs[0].face, 0);
+        assert_eq!(mixed.glyphs.last().unwrap().id, salam.id);
+    }
+
+    #[test]
+    fn hebrew_runs_right_to_left() {
+        if !system_has('ש') {
+            return;
+        }
+        let font = Font::new();
+        let shalom = font.layout("שלום", 20.0);
+        let mem = font.layout("ם", 20.0).glyphs[0].id;
+        let shin = font.layout("ש", 20.0).glyphs[0].id;
+        assert_eq!(shalom.glyphs.first().unwrap().id, mem);
+        assert_eq!(shalom.glyphs.last().unwrap().id, shin);
     }
 }

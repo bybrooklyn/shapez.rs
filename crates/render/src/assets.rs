@@ -197,6 +197,8 @@ pub struct Assets {
     /// What [`Assets::versioned`] last drew under each key, and when.
     versions: HashMap<String, (u64, u64)>,
     glyphs: HashMap<(char, u32, bool, u8), Option<Glyph>>,
+    /// Laid-out glyphs: face, glyph id, size, bold, luminance.
+    indexed_glyphs: HashMap<(u16, u16, u32, bool, u8), Option<Glyph>>,
     /// The animated GIF last asked for, its frames already scaled and
     /// clipped: `(key, frames, frame in the atlas slot, atlas generation)`.
     gif: Option<(String, Vec<GifFrame>, usize, u64)>,
@@ -342,6 +344,7 @@ impl Assets {
             versions: HashMap::new(),
             resources: res,
             glyphs: HashMap::new(),
+            indexed_glyphs: HashMap::new(),
             gif: None,
             lq_scales: lq_sources,
             low_quality: false,
@@ -660,6 +663,7 @@ impl Assets {
                     self.atlas.reset_dynamic();
                     self.shapes.clear();
                     self.glyphs.clear();
+                    self.indexed_glyphs.clear();
                     self.atlas.insert(&key, &raster.image)?
                 }
             };
@@ -671,6 +675,48 @@ impl Assets {
             })
         };
         self.glyphs.insert((c, px_key, bold, lum), glyph);
+        glyph
+    }
+
+    /// Glyph `id` of font `face` (see [`crate::text::Placed`]), cached like
+    /// [`Assets::glyph`].
+    pub fn glyph_indexed(
+        &mut self,
+        face: u16,
+        id: u16,
+        px: f32,
+        bold: bool,
+        lum: u8,
+    ) -> Option<Glyph> {
+        let px_key = (px.round() as u32).clamp(4, 256);
+        let cache_key = (face, id, px_key, bold, lum);
+        if let Some(g) = self.indexed_glyphs.get(&cache_key) {
+            return *g;
+        }
+        let mut raster = self.font.rasterize_indexed(face, id, px_key as f32, bold);
+        crate::text::apply_coverage_table(&mut raster.image, &crate::text::coverage_table(lum));
+        let glyph = if raster.image.width == 0 || raster.image.height == 0 {
+            None
+        } else {
+            let key = format!("glyphi/{face}/{id}/{px_key}/{bold}/{lum}");
+            let region = match self.atlas.insert(&key, &raster.image) {
+                Some(r) => r,
+                None => {
+                    self.atlas.reset_dynamic();
+                    self.shapes.clear();
+                    self.glyphs.clear();
+                    self.indexed_glyphs.clear();
+                    self.atlas.insert(&key, &raster.image)?
+                }
+            };
+            Some(Glyph {
+                region,
+                left: raster.left,
+                top: raster.top,
+                advance: 0.0,
+            })
+        };
+        self.indexed_glyphs.insert(cache_key, glyph);
         glyph
     }
 }

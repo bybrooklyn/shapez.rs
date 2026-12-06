@@ -264,7 +264,11 @@ continue. What upstream has that this build lacks is listed in `PARITY.md`.
 3. **Wires** — the simulation is ported and matches upstream (`wires_oracle`);
    the wires layer works in the app (E, its toolbar, drawing, the constant
    signal dialog, lever clicks, the wire info overlay and the layer peek).
-4. **Belt hot-path optimization** — measured against the reference port
+4. **Languages** — done: every string comes from upstream's translations,
+   the language chooser restarts into the language picked, and characters
+   the game font lacks are drawn with system fonts, shaped, Arabic and
+   Hebrew right to left (docs/PARITY.md, Localization).
+5. **Belt hot-path optimization** — measured against the reference port
    (SPEC §12), keeping `differential_world` green.
 
 ### Known open questions / to investigate

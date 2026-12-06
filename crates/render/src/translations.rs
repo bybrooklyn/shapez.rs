@@ -138,7 +138,22 @@ pub fn set_language(file: &str) -> Result<(), String> {
         load_file(file)?
     };
     *CURRENT.write().unwrap() = Some(Arc::new(Translations::new(en, lang)));
+    *FILE.write().unwrap() = file.to_string();
     Ok(())
+}
+
+static FILE: RwLock<String> = RwLock::new(String::new());
+
+/// The file of the language the strings are in (`"en"`, `"zh-CN"`,
+/// `"kor"`, ...): the `lang` attribute upstream sets, which picks the
+/// fallback fonts.
+pub fn current_file() -> String {
+    let file = FILE.read().unwrap();
+    if file.is_empty() {
+        "en".to_string()
+    } else {
+        file.clone()
+    }
 }
 
 /// `updateApplicationLanguage(id)` for a `LANGUAGES` id (English for an

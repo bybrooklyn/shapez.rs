@@ -1,7 +1,7 @@
 //! Renders the main menu offscreen, for comparing with upstream's
 //! (`tools/parity/upstream_shot.mjs` with `MAIN_MENU=1`).
 //!
-//!   menu_shot SAVES_DIR OUT.png [MS [W H]] [move X Y]
+//!   [SHAPEZ_LANG=id] menu_shot SAVES_DIR OUT.png [MS [W H]] [move X Y]
 //!
 //! Runs `MS` milliseconds of frames (default 3000) and prints the boxes of
 //! the main parts as JSON.
@@ -27,6 +27,10 @@ fn main() {
     let assets = Assets::load_default().expect("assets");
     let mut shell =
         Shell::menu(PathBuf::from(&args[1]), assets, [w, h], 1.0, 1234).expect("open saves");
+    // `SHAPEZ_LANG=ja` draws the menu in that language.
+    if let Ok(id) = std::env::var("SHAPEZ_LANG") {
+        shapez_render::translations::set_language_id(&id).expect("language");
+    }
     let frame: f64 = 1000.0 / 60.0;
     let mut i = 6;
     while i + 2 < args.len() {

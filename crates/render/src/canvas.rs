@@ -152,6 +152,26 @@ impl<'a> Canvas<'a> {
         let px = (size * ppu).round().max(1.0);
         // Glyphs are rasterized at whole pixel sizes; scale back to units.
         let unit = size / px;
+        if self.assets.font.needs_layout(text) {
+            let layout = self.assets.font.layout(text, px);
+            let left = match align {
+                Align::Left => x,
+                Align::Center => x - layout.width * unit / 2.0,
+                Align::Right => x - layout.width * unit,
+            };
+            for g in &layout.glyphs {
+                if let Some(glyph) = self.assets.glyph_indexed(g.face, g.id, px, bold, lum) {
+                    let rect = Rect::new(
+                        left + (g.x + glyph.left) * unit,
+                        y - (g.y + glyph.top) * unit,
+                        glyph.region.w as f32 * unit,
+                        glyph.region.h as f32 * unit,
+                    );
+                    self.list.sprite(space, &glyph.region, rect, color);
+                }
+            }
+            return;
+        }
         let width = self.assets.font.measure(text, px, bold) * unit;
         let mut pen = match align {
             Align::Left => x,

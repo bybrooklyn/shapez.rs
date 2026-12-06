@@ -42,9 +42,14 @@ Current dependencies (all permissive and GPL-3.0-compatible):
 - `crates/save`: `miniz_oxide` (MIT/Zlib/Apache-2.0).
 - `crates/render`: `wgpu` (MIT/Apache-2.0), `bytemuck` (Zlib/MIT/Apache-2.0),
   `png` (MIT/Apache-2.0), `gif` and its `weezl` (MIT/Apache-2.0), `tiny-skia` (BSD-3-Clause), `fontdue`
-  (MIT/Apache-2.0/Zlib), `pollster` (Apache-2.0/MIT); build-time `wesl`
-  (MIT/Apache-2.0).
-- `crates/app`: `winit` (Apache-2.0), plus `wgpu` and `pollster` above.
+  (MIT/Apache-2.0/Zlib), `ttf-parser` (MIT/Apache-2.0), `zune-jpeg`
+  (MIT/Apache-2.0/Zlib), `resvg` (Apache-2.0/MIT), `fontdb` (MIT),
+  `rustybuzz` (MIT), `unicode-bidi` (MIT/Apache-2.0), `pollster`
+  (Apache-2.0/MIT); build-time `wesl` (MIT/Apache-2.0). The system fonts
+  used for other scripts are read from the user's machine, not shipped.
+- `crates/app`: `winit` (Apache-2.0), `indexmap` (Apache-2.0/MIT), `arboard`
+  (MIT/Apache-2.0), `rodio` (MIT/Apache-2.0), `sys-locale` (MIT/Apache-2.0),
+  plus `wgpu`, `pollster` and `tiny-skia` above.
 - Dev-only: `serde_json` (MIT/Apache-2.0) — used by the differential tests to
   read oracle fixtures; not linked into any shipped artifact.
 
