@@ -27,6 +27,9 @@ pub struct Improvements {
     pub miner: f64,
     pub processors: f64,
     pub painting: f64,
+    /// `gameMode.throughputDoesNotMatter()` (puzzles): fixed speeds,
+    /// `puzzleModeSpeed` times the base, whatever the upgrades.
+    pub puzzle: bool,
 }
 
 impl Default for Improvements {
@@ -36,6 +39,7 @@ impl Default for Improvements {
             miner: 1.0,
             processors: 1.0,
             painting: 1.0,
+            puzzle: false,
         }
     }
 }
@@ -53,7 +57,8 @@ pub fn building_speed(t: ProcessorType) -> f64 {
         ProcessorType::Balancer
         | ProcessorType::Trash
         | ProcessorType::Hub
-        | ProcessorType::Reader => {
+        | ProcessorType::Reader
+        | ProcessorType::Goal => {
             panic!("{} has no building speed", t.name())
         }
     }
@@ -62,23 +67,35 @@ pub fn building_speed(t: ProcessorType) -> f64 {
 impl Improvements {
     /// `getBeltBaseSpeed()` (items per second; regular game mode).
     pub fn belt_base_speed(&self) -> f64 {
+        if self.puzzle {
+            return BELT_SPEED_ITEMS_PER_SECOND * crate::puzzle::PUZZLE_MODE_SPEED;
+        }
         BELT_SPEED_ITEMS_PER_SECOND * self.belt
     }
 
     /// `getUndergroundBeltBaseSpeed()`.
     pub fn underground_belt_base_speed(&self) -> f64 {
+        if self.puzzle {
+            return BELT_SPEED_ITEMS_PER_SECOND * crate::puzzle::PUZZLE_MODE_SPEED;
+        }
         BELT_SPEED_ITEMS_PER_SECOND * self.belt
     }
 
     /// `getMinerBaseSpeed()`.
     pub fn miner_base_speed(&self) -> f64 {
+        if self.puzzle {
+            return MINER_SPEED_ITEMS_PER_SECOND * crate::puzzle::PUZZLE_MODE_SPEED;
+        }
         MINER_SPEED_ITEMS_PER_SECOND * self.miner
     }
 
     /// `getProcessorBaseSpeed(type)` for the processor types ported so far.
     pub fn processor_base_speed(&self, t: ProcessorType) -> f64 {
+        if self.puzzle {
+            return BELT_SPEED_ITEMS_PER_SECOND * crate::puzzle::PUZZLE_MODE_SPEED * 10.0;
+        }
         match t {
-            ProcessorType::Trash | ProcessorType::Hub => 1e30,
+            ProcessorType::Trash | ProcessorType::Hub | ProcessorType::Goal => 1e30,
             ProcessorType::Balancer => BELT_SPEED_ITEMS_PER_SECOND * self.belt * 2.0,
             ProcessorType::Reader => BELT_SPEED_ITEMS_PER_SECOND * self.belt,
             ProcessorType::Mixer
@@ -153,6 +170,9 @@ pub struct HubGoals {
     /// `upgradeLevels`, indexed by [`UpgradeId::index`].
     pub upgrade_levels: [u64; 4],
     pub current_goal: Goal,
+    /// `getLevelDefinitions().length < 1` (puzzles): every reward counts as
+    /// unlocked.
+    pub no_story: bool,
 }
 
 impl HubGoals {
@@ -169,6 +189,7 @@ impl HubGoals {
                 reward: Reward::NoReward,
                 throughput_only: false,
             },
+            no_story: false,
         };
         goals.compute_next_goal(seed);
         goals
@@ -203,7 +224,7 @@ impl HubGoals {
 
     /// `isRewardUnlocked(reward)`.
     pub fn is_reward_unlocked(&self, reward: Reward) -> bool {
-        self.gained_rewards.contains(&reward)
+        self.no_story || self.gained_rewards.contains(&reward)
     }
 
     /// `handleDefinitionDelivered(definition)`: what the hub does with every

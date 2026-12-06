@@ -152,6 +152,14 @@ pub enum MetaBuilding {
     Transistor,
     Analyzer,
     Comparator,
+    /// `MetaItemProducerBuilding` (the sandbox's wire-driven item source).
+    ItemProducer,
+    /// `MetaConstantProducerBuilding` (puzzles: emits one item forever).
+    ConstantProducer,
+    /// `MetaGoalAcceptorBuilding` (puzzles: wants 12 of one shape).
+    GoalAcceptor,
+    /// `MetaBlockBuilding` (puzzles: an obstacle).
+    Block,
 }
 
 /// `gBuildingVariants[code]`.
@@ -221,6 +229,10 @@ const REGISTRY: &[(u32, MetaBuilding, Variant, u8)] = &[
     (60, MetaBuilding::Transistor, Variant::Mirrored, 0),
     (43, MetaBuilding::Analyzer, Variant::Default, 0),
     (46, MetaBuilding::Comparator, Variant::Default, 0),
+    (61, MetaBuilding::ItemProducer, Variant::Default, 0),
+    (62, MetaBuilding::ConstantProducer, Variant::Default, 0),
+    (63, MetaBuilding::GoalAcceptor, Variant::Default, 0),
+    (64, MetaBuilding::Block, Variant::Default, 0),
 ];
 
 /// `getBuildingDataFromCode(code)`, or `None` for a code no building has.
@@ -279,6 +291,38 @@ pub const UNDERGROUND_ROTATION_VARIANT_TO_MODE: [UndergroundMode; 2] =
 pub const STORAGE_SIZE: f64 = 5000.0;
 
 impl MetaBuilding {
+    /// Every building in `initMetaBuildingRegistry` order (`getAllIds()`).
+    pub const REGISTRY_ORDER: [MetaBuilding; 28] = [
+        MetaBuilding::Balancer,
+        MetaBuilding::Miner,
+        MetaBuilding::Cutter,
+        MetaBuilding::Rotator,
+        MetaBuilding::Stacker,
+        MetaBuilding::Mixer,
+        MetaBuilding::Painter,
+        MetaBuilding::Trash,
+        MetaBuilding::Storage,
+        MetaBuilding::Belt,
+        MetaBuilding::UndergroundBelt,
+        MetaBuilding::GoalAcceptor,
+        MetaBuilding::Hub,
+        MetaBuilding::Wire,
+        MetaBuilding::ConstantSignal,
+        MetaBuilding::LogicGate,
+        MetaBuilding::Lever,
+        MetaBuilding::Filter,
+        MetaBuilding::WireTunnel,
+        MetaBuilding::Display,
+        MetaBuilding::VirtualProcessor,
+        MetaBuilding::Reader,
+        MetaBuilding::Transistor,
+        MetaBuilding::Analyzer,
+        MetaBuilding::Comparator,
+        MetaBuilding::ItemProducer,
+        MetaBuilding::ConstantProducer,
+        MetaBuilding::Block,
+    ];
+
     /// `getId()`.
     pub fn id(self) -> &'static str {
         match self {
@@ -306,6 +350,10 @@ impl MetaBuilding {
             MetaBuilding::Transistor => "transistor",
             MetaBuilding::Analyzer => "analyzer",
             MetaBuilding::Comparator => "comparator",
+            MetaBuilding::ItemProducer => "item_producer",
+            MetaBuilding::ConstantProducer => "constant_producer",
+            MetaBuilding::GoalAcceptor => "goal_acceptor",
+            MetaBuilding::Block => "block",
         }
     }
 
@@ -336,6 +384,10 @@ impl MetaBuilding {
             "transistor" => MetaBuilding::Transistor,
             "analyzer" => MetaBuilding::Analyzer,
             "comparator" => MetaBuilding::Comparator,
+            "item_producer" => MetaBuilding::ItemProducer,
+            "constant_producer" => MetaBuilding::ConstantProducer,
+            "goal_acceptor" => MetaBuilding::GoalAcceptor,
+            "block" => MetaBuilding::Block,
             _ => return None,
         })
     }
@@ -372,7 +424,11 @@ impl MetaBuilding {
             | (MetaBuilding::Reader, _)
             | (MetaBuilding::Transistor, _)
             | (MetaBuilding::Analyzer, _)
-            | (MetaBuilding::Comparator, _) => TileVec::new(1, 1),
+            | (MetaBuilding::Comparator, _)
+            | (MetaBuilding::ItemProducer, _)
+            | (MetaBuilding::ConstantProducer, _)
+            | (MetaBuilding::GoalAcceptor, _)
+            | (MetaBuilding::Block, _) => TileVec::new(1, 1),
         }
     }
 
@@ -396,9 +452,16 @@ impl MetaBuilding {
         matches!(self, MetaBuilding::Belt | MetaBuilding::Wire)
     }
 
-    /// `getIsRemovable(root)`.
-    pub fn is_removable(self) -> bool {
-        self != MetaBuilding::Hub
+    /// `getIsRemovable(root)`: the hub never; the puzzle buildings only in
+    /// the puzzle editor.
+    pub fn is_removable(self, editor: bool) -> bool {
+        match self {
+            MetaBuilding::Hub => false,
+            MetaBuilding::ConstantProducer | MetaBuilding::GoalAcceptor | MetaBuilding::Block => {
+                editor
+            }
+            _ => true,
+        }
     }
 
     /// `getIsRotateable()`.
@@ -431,7 +494,13 @@ impl MetaBuilding {
             MetaBuilding::Filter => Reward::Filter,
             MetaBuilding::Reader => Reward::BeltReader,
             MetaBuilding::Display => Reward::Display,
-            MetaBuilding::Belt | MetaBuilding::Miner | MetaBuilding::Hub => return true,
+            MetaBuilding::Belt
+            | MetaBuilding::Miner
+            | MetaBuilding::Hub
+            | MetaBuilding::ItemProducer
+            | MetaBuilding::ConstantProducer
+            | MetaBuilding::GoalAcceptor
+            | MetaBuilding::Block => return true,
         };
         goals.is_reward_unlocked(reward)
     }
@@ -439,9 +508,26 @@ impl MetaBuilding {
     /// `getAvailableVariants(root)` in the regular game mode (which isn't
     /// deterministic and supports wires).
     pub fn available_variants(self, goals: &HubGoals) -> Vec<Variant> {
+        self.available_variants_in(goals, &crate::puzzle::GameMode::regular())
+    }
+
+    /// `getAvailableVariants(root)` in `mode`: a deterministic mode (puzzles)
+    /// has only the splitter balancers, and one without wires no quad
+    /// painter.
+    pub fn available_variants_in(
+        self,
+        goals: &HubGoals,
+        mode: &crate::puzzle::GameMode,
+    ) -> Vec<Variant> {
         let has = |r| goals.is_reward_unlocked(r);
         let mut v = vec![Variant::Default];
         match self {
+            MetaBuilding::Balancer if mode.is_deterministic() => {
+                v.clear();
+                if has(Reward::Splitter) {
+                    v.extend([Variant::Splitter, Variant::SplitterInverse]);
+                }
+            }
             MetaBuilding::Balancer => {
                 if has(Reward::Merger) {
                     v.extend([Variant::Merger, Variant::MergerInverse]);
@@ -478,7 +564,7 @@ impl MetaBuilding {
                 if has(Reward::PainterDouble) {
                     v.push(Variant::Double);
                 }
-                if has(Reward::WiresPainterAndLevers) {
+                if has(Reward::WiresPainterAndLevers) && mode.supports_wires() {
                     v.push(Variant::Quad);
                 }
             }
@@ -550,6 +636,8 @@ impl MetaBuilding {
             belt_reader: None,
             filter: None,
             display: false,
+            goal_acceptor: None,
+            item_producer: false,
         };
         self.setup_entity_components(&mut entity);
         self.update_variants(&mut entity, rotation_variant, variant);
@@ -759,6 +847,25 @@ impl MetaBuilding {
                 // (BeltUnderlays: render only.)
                 entity.belt_reader = Some(BeltReader::default());
             }
+            MetaBuilding::ItemProducer => {
+                entity.item_ejector = Some(ItemEjector::new(&[top(0)]));
+                entity.wired_pins =
+                    Some(WiredPins::new(&[pin(Direction::Bottom, PinType::Acceptor)]));
+                entity.item_producer = true;
+            }
+            MetaBuilding::ConstantProducer => {
+                entity.item_ejector = Some(ItemEjector::new(&[top(0)]));
+                entity.item_producer = true;
+                entity.constant_signal = Some(None);
+            }
+            MetaBuilding::GoalAcceptor => {
+                entity.item_acceptor = Some(ItemAcceptor {
+                    slots: vec![input(0, 0, Direction::Bottom, shape)],
+                });
+                entity.item_processor = Some(ItemProcessor::new(ProcessorType::Goal, None, 1));
+                entity.goal_acceptor = Some(crate::puzzle::GoalAcceptor::default());
+            }
+            MetaBuilding::Block => {}
         }
     }
 
@@ -793,7 +900,11 @@ impl MetaBuilding {
             | MetaBuilding::Filter
             | MetaBuilding::Reader
             | MetaBuilding::Analyzer
-            | MetaBuilding::Comparator => {}
+            | MetaBuilding::Comparator
+            | MetaBuilding::ItemProducer
+            | MetaBuilding::ConstantProducer
+            | MetaBuilding::GoalAcceptor
+            | MetaBuilding::Block => {}
             MetaBuilding::Wire => {
                 let wire = entity.wire.as_mut().expect("wire component");
                 wire.wire_type = WireType::BY_ROTATION_VARIANT[rotation_variant as usize];

@@ -500,6 +500,10 @@ pub struct Entity {
     pub filter: Option<crate::wires::Filter>,
     /// `DisplayComponent` (a marker).
     pub display: bool,
+    /// `GoalAcceptorComponent` (puzzles).
+    pub goal_acceptor: Option<crate::puzzle::GoalAcceptor>,
+    /// `ItemProducerComponent` (a marker: item and constant producers).
+    pub item_producer: bool,
 }
 
 /// `EntityManager`: owns all registered entities.

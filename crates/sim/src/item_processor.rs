@@ -39,6 +39,8 @@ pub enum ProcessorType {
     Trash,
     Hub,
     Reader,
+    /// The puzzle goal acceptor.
+    Goal,
 }
 
 impl ProcessorType {
@@ -57,6 +59,7 @@ impl ProcessorType {
             ProcessorType::PainterQuad => "painterQuad",
             ProcessorType::Trash => "trash",
             ProcessorType::Hub => "hub",
+            ProcessorType::Goal => "goal",
             ProcessorType::Reader => "reader",
         }
     }
@@ -155,7 +158,7 @@ impl ItemProcessor {
     pub fn try_take_item(&mut self, item: Item, source_slot: usize) -> bool {
         if matches!(
             self.processor_type,
-            ProcessorType::Hub | ProcessorType::Trash
+            ProcessorType::Hub | ProcessorType::Trash | ProcessorType::Goal
         ) {
             // "Hub has special logic": any number of items, keyed by arrival.
             self.input_slots.push((self.input_count, item));
@@ -324,7 +327,8 @@ impl ItemProcessor {
                     });
                 }
             }
-            ProcessorType::Trash => {}
+            // The goal's work (process_GOAL) needs the world; see the update.
+            ProcessorType::Trash | ProcessorType::Goal => {}
             ProcessorType::Reader => {
                 // Passes the item through; the update tracks it.
                 let item = self.input(0).expect("reader input");
@@ -384,7 +388,19 @@ impl World {
                 let ejector_slots = entity.item_ejector.as_ref().map_or(0, |e| e.slots.len());
                 let mut delivered = Vec::new();
                 let mut cleared = Vec::new();
+                let goal_item = (processor.processor_type == ProcessorType::Goal)
+                    .then(|| processor.input(0))
+                    .flatten();
                 let items = processor.process(ejector_slots, &mut delivered, &mut cleared);
+                if let Some(item) = goal_item {
+                    // process_GOAL
+                    let editor = self.mode.is_editor();
+                    entity
+                        .goal_acceptor
+                        .as_mut()
+                        .expect("goal component")
+                        .deliver(item, now, editor);
+                }
                 if processor.processor_type == ProcessorType::Reader {
                     // process_READER: track the item.
                     let reader = entity.belt_reader.as_mut().expect("reader component");

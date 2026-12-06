@@ -270,6 +270,10 @@ pub fn silhouette_color(
         MetaBuilding::Transistor => 0xbc3a61,
         MetaBuilding::Analyzer => 0x3a52bc,
         MetaBuilding::Comparator => 0x823cab,
+        MetaBuilding::ItemProducer => 0xb37dcd,
+        MetaBuilding::ConstantProducer => 0xbfd630,
+        MetaBuilding::GoalAcceptor => 0xce418a,
+        MetaBuilding::Block => 0x333333,
     }
 }
 

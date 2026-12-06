@@ -562,6 +562,7 @@ fn run_scenario(scenario: &Value, stats: &mut Stats) -> Result<(), String> {
         miner: imp["miner"].as_f64().unwrap(),
         processors: imp["processors"].as_f64().unwrap(),
         painting: imp["painting"].as_f64().unwrap(),
+        puzzle: false,
     };
     let goals = params["goals"].as_bool().unwrap_or(false);
     let wires = params["wires"].as_bool().unwrap_or(false);

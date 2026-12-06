@@ -54,7 +54,8 @@ pub fn format_items_per_second(speed: f64, double: bool) -> String {
     }
 }
 
-/// `getAdditionalStatistics(root, variant)` in the regular mode.
+/// `getAdditionalStatistics(root, variant)`. In a puzzle
+/// (`throughputDoesNotMatter`) no building shows a speed.
 pub fn additional_statistics(
     world: &World,
     meta: MetaBuilding,
@@ -62,7 +63,11 @@ pub fn additional_statistics(
 ) -> Vec<(String, String)> {
     // `upgradeImprovements`, kept with the world.
     let goals = &world.improvements;
+    let no_speeds = world.mode.throughput_does_not_matter();
     let speed = |s: f64, double: bool| {
+        if no_speeds {
+            return Vec::new();
+        }
         vec![(
             t("ingame.buildingPlacement.infoTexts.speed"),
             format_items_per_second(s, double),
@@ -107,17 +112,13 @@ pub fn additional_statistics(
         },
         MetaBuilding::UndergroundBelt => {
             let tier = usize::from(variant == Variant::Tier2);
-            vec![
-                (
-                    t("ingame.buildingPlacement.infoTexts.range"),
-                    t("ingame.buildingPlacement.infoTexts.tiles")
-                        .replace("<x>", &UNDERGROUND_BELT_MAX_TILES_BY_TIER[tier].to_string()),
-                ),
-                (
-                    t("ingame.buildingPlacement.infoTexts.speed"),
-                    format_items_per_second(goals.underground_belt_base_speed(), false),
-                ),
-            ]
+            let mut stats = vec![(
+                t("ingame.buildingPlacement.infoTexts.range"),
+                t("ingame.buildingPlacement.infoTexts.tiles")
+                    .replace("<x>", &UNDERGROUND_BELT_MAX_TILES_BY_TIER[tier].to_string()),
+            )];
+            stats.extend(speed(goals.underground_belt_base_speed(), false));
+            stats
         }
         MetaBuilding::Storage => vec![(
             t("ingame.buildingPlacement.infoTexts.storage"),
@@ -136,7 +137,11 @@ pub fn additional_statistics(
         | MetaBuilding::Reader
         | MetaBuilding::Transistor
         | MetaBuilding::Analyzer
-        | MetaBuilding::Comparator => Vec::new(),
+        | MetaBuilding::Comparator
+        | MetaBuilding::ItemProducer
+        | MetaBuilding::ConstantProducer
+        | MetaBuilding::GoalAcceptor
+        | MetaBuilding::Block => Vec::new(),
     }
 }
 

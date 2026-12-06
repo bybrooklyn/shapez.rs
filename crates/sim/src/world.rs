@@ -10,12 +10,13 @@
 //! [`World::update_logic`], which updates the systems in upstream's order
 //! (`GameSystemManager.systemUpdateOrder`). The systems ported so far, in
 //! that order: belt, underground belt, miner, storage, item processor,
-//! filter, item ejector, hub, constant signal, lever, wire, logic gate, belt
-//! reader. After the ticks of a frame, production statistics may start a new
-//! slice. Upstream's other systems either belong to other game modes (item
-//! producer, constant producer, goal acceptor, zone) or are render-only (item
-//! acceptor animations, map resources, static map entities, wired pins, belt
-//! underlays, display, processor overlays); see PARITY.md.
+//! filter, item producer, item ejector, hub, constant signal, lever, wire,
+//! logic gate, belt reader, constant producer, goal acceptor (the last two
+//! and the zone's placement check are puzzle mode's; see `puzzle.rs`).
+//! After the ticks of a frame, production statistics may start a new slice.
+//! Upstream's other systems are render-only (item acceptor animations, map
+//! resources, static map entities, wired pins, belt underlays, display,
+//! processor overlays); see PARITY.md.
 //!
 //! # Signals
 //!
@@ -86,6 +87,12 @@ pub struct World {
     /// `camera.getIsMapOverlayActive()`, set by the app each frame: the
     /// acceptor animations hold their ticks while it is.
     pub map_overview_active: bool,
+    /// `root.gameMode`.
+    pub mode: crate::puzzle::GameMode,
+    /// `GoalAcceptorSystem.puzzleCompleted`.
+    pub puzzle_completed: bool,
+    /// The `puzzleComplete` signal, waiting to be taken by the app.
+    pub puzzle_complete_signal: bool,
 }
 
 impl World {
@@ -114,6 +121,9 @@ impl World {
             acceptor_animations: Default::default(),
             simplified_belts: false,
             map_overview_active: false,
+            mode: crate::puzzle::GameMode::regular(),
+            puzzle_completed: false,
+            puzzle_complete_signal: false,
         }
     }
 
@@ -173,9 +183,15 @@ impl World {
                 }
             }
         }
-        // (The puzzle editor's locked buildings and zones can't veto anything
-        // outside puzzles.) The prePlacementCheck signal: wired pins.
-        !self.pins_block_placement(entity)
+        // The puzzle editor's locked buildings.
+        if self
+            .mode
+            .is_locked(building_data(entity.static_map.code).meta)
+        {
+            return false;
+        }
+        // The prePlacementCheck signal: wired pins, then the puzzle zone.
+        !self.pins_block_placement(entity) && !self.zone_blocks_placement(&rect)
     }
 
     /// `GameLogic.tryPlaceBuilding(...)`: returns the new entity's uid.
@@ -273,9 +289,11 @@ impl World {
 
     /// `GameLogic.canDeleteBuilding(building)`.
     pub fn can_delete_building(&self, building: EntityId) -> bool {
-        self.entities
-            .get(building)
-            .is_some_and(|e| building_data(e.static_map.code).meta.is_removable())
+        self.entities.get(building).is_some_and(|e| {
+            building_data(e.static_map.code)
+                .meta
+                .is_removable(self.mode.is_editor())
+        })
     }
 
     /// `GameLogic.tryDeleteBuilding(building)`: removes it from the map,
@@ -416,6 +434,7 @@ impl World {
         self.storage_update();
         self.item_processor_update();
         self.filter_update();
+        self.item_producer_update();
         self.ejector_update();
         // (mapResources only draws.)
         self.hub_update();
@@ -426,6 +445,9 @@ impl World {
         self.logic_gate_update();
         self.belt_reader_update();
         // (display and itemProcessorOverlays only draw.)
+        self.constant_producer_update();
+        self.goal_acceptor_update();
+        // (zone only checks placements and draws.)
     }
 
     /// `HubSystem.update()`: feeds the current goal to each hub's wire output.
