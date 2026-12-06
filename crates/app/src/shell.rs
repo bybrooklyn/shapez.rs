@@ -786,6 +786,14 @@ impl Shell {
         }
     }
 
+    /// `onBackgroundTick(dt)` while the window is hidden: only the game
+    /// runs (other states do nothing), and nothing is drawn.
+    pub fn background_frame(&mut self, dt_ms: f64) {
+        if matches!(self.screen, Screen::Game(_)) {
+            self.frame(dt_ms);
+        }
+    }
+
     pub fn frame(&mut self, dt_ms: f64) {
         self.realtime += dt_ms.clamp(0.0, 1000.0) / 1000.0;
         if let Screen::Game(g) = &mut self.screen {
@@ -1017,6 +1025,36 @@ mod tests {
             shell.frame(16.0);
             left -= 16.0;
         }
+    }
+
+    #[test]
+    fn a_hidden_window_keeps_the_game_running_but_not_the_menu() {
+        let dir = temp_saves("background");
+        let assets = Assets::load_default().unwrap();
+        let mut shell = Shell::menu(dir.clone(), assets, [1280.0, 720.0], 1.0, 7).unwrap();
+        // The menu does nothing in the background: its fade-in waits, so a
+        // click right after still does nothing.
+        for _ in 0..30 {
+            shell.background_frame(33.0);
+        }
+        click(&mut shell, "main");
+        run(&mut shell, 250.0);
+        assert_eq!(shell.state_name(), "menu");
+        run(&mut shell, 300.0);
+        click(&mut shell, "main");
+        run(&mut shell, 250.0);
+        assert_eq!(shell.state_name(), "game");
+        let now = |shell: &Shell| match &shell.screen {
+            Screen::Game(g) => g.world.time.now(),
+            _ => unreachable!(),
+        };
+        let before = now(&shell);
+        for _ in 0..30 {
+            shell.background_frame(1000.0 / 30.0);
+        }
+        let ran = now(&shell) - before;
+        assert!((ran - 1.0).abs() < 0.05, "a second of ticks ran {ran}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -7,7 +7,7 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use shapez_app::audio::Audio;
 use shapez_app::game::{Game, Savegame};
@@ -78,6 +78,11 @@ struct Running {
     /// Whether the surface is configured and can be drawn into.
     surface_ok: bool,
     last_frame: Instant,
+    /// `app.pageVisible`: false while the window is hidden, when frames stop
+    /// and the 30 fps background ticker runs the game instead.
+    visible: bool,
+    /// `AnimationFrame.bgLastTime`.
+    last_background: Instant,
     frames: u64,
     /// Wheel movement since the last frame, browser sign (negative zooms
     /// in). Chromium sends at most one wheel event per frame, the deltas
@@ -182,6 +187,8 @@ impl App {
             audio: Audio::new(&Resources::default_source()),
             surface_ok: true,
             last_frame: Instant::now(),
+            visible: true,
+            last_background: Instant::now(),
             frames: 0,
             wheel_delta: 0.0,
         })
@@ -306,10 +313,33 @@ fn key_of(physical: PhysicalKey, logical_key: &WKey) -> Option<Key> {
     }
 }
 
+/// `AnimationFrame`: a gap over a second (a stall, a hidden window) counts
+/// as one 16 ms frame.
+fn frame_dt(since: Instant, now: Instant) -> f64 {
+    let dt = now.duration_since(since).as_secs_f64() * 1000.0;
+    if dt > 1000.0 { 16.0 } else { dt }
+}
+
+/// `background_animation_frame_emittter.js`: 30 ticks a second.
+const BACKGROUND_TICK: Duration = Duration::from_micros(1_000_000 / 30);
+
 impl Running {
+    /// `Application.onBackgroundFrame` → `InGameState.onBackgroundTick`:
+    /// while hidden the game keeps running, undrawn.
+    fn background_tick(&mut self) {
+        let now = Instant::now();
+        let dt = frame_dt(self.last_background, now);
+        self.last_background = now;
+        if self.visible {
+            return;
+        }
+        self.shell.background_frame(dt);
+        self.audio.flush();
+    }
+
     fn redraw(&mut self) {
         let now = Instant::now();
-        let dt = now.duration_since(self.last_frame).as_secs_f64() * 1000.0;
+        let dt = frame_dt(self.last_frame, now);
         self.last_frame = now;
         if self.wheel_delta != 0.0 {
             self.shell.wheel(self.wheel_delta);
@@ -419,6 +449,16 @@ impl ApplicationHandler for App {
         }
     }
 
+    fn new_events(&mut self, event_loop: &ActiveEventLoop, cause: winit::event::StartCause) {
+        let Some(r) = &mut self.running else { return };
+        if let winit::event::StartCause::ResumeTimeReached { .. } = cause
+            && !r.visible
+        {
+            r.background_tick();
+            event_loop.set_control_flow(ControlFlow::WaitUntil(Instant::now() + BACKGROUND_TICK));
+        }
+    }
+
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         let Some(r) = &mut self.running else { return };
         match event {
@@ -442,7 +482,20 @@ impl ApplicationHandler for App {
                 r.shell.resize(logical(size.width, size.height, dpr), dpr);
             }
             WindowEvent::Focused(focused) => r.shell.set_focused(focused),
-            WindowEvent::Occluded(occluded) => r.audio.set_visible(!occluded),
+            WindowEvent::Occluded(occluded) => {
+                r.visible = !occluded;
+                r.audio.set_visible(!occluded);
+                if occluded {
+                    r.last_background = Instant::now();
+                    event_loop
+                        .set_control_flow(ControlFlow::WaitUntil(Instant::now() + BACKGROUND_TICK));
+                } else {
+                    // Frames take over again (`onFrameEmitted`).
+                    event_loop.set_control_flow(ControlFlow::Wait);
+                    r.last_frame = Instant::now();
+                    r.window.request_redraw();
+                }
+            }
             WindowEvent::KeyboardInput { event, .. } => {
                 if let Some(key) = key_of(event.physical_key, &event.logical_key) {
                     match event.state {
@@ -492,6 +545,8 @@ impl ApplicationHandler for App {
                 r.shell
                     .sync_modifiers(state.shift_key(), state.control_key(), state.alt_key());
             }
+            // `onFrameEmitted` does nothing while the page is hidden.
+            WindowEvent::RedrawRequested if !r.visible => {}
             WindowEvent::RedrawRequested => {
                 r.redraw();
                 if self.options.frames.is_some_and(|n| r.frames >= n) {
@@ -555,5 +610,18 @@ fn main() {
     if let Some(e) = app.error {
         eprintln!("shapez: {e}");
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_frame_after_a_long_gap_counts_as_16_ms() {
+        let t = Instant::now();
+        assert_eq!(frame_dt(t, t + Duration::from_millis(20)), 20.0);
+        assert_eq!(frame_dt(t, t + Duration::from_millis(1000)), 1000.0);
+        assert_eq!(frame_dt(t, t + Duration::from_millis(5000)), 16.0);
     }
 }
