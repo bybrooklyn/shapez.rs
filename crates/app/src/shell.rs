@@ -100,7 +100,9 @@ impl Shell {
     ) -> Result<Shell, String> {
         let store = SaveStore::open(dir.clone()).map_err(|e| e.to_string())?;
         let mut shell = Shell::bare(dir, Some(assets), viewport, dpr, seed);
-        shell.screen = Screen::Menu(Box::new(MainMenu::new(store, 0.0)));
+        let mut menu = MainMenu::new(store, 0.0);
+        menu.set_dark(shell.settings.enum_id("theme") == "dark");
+        shell.screen = Screen::Menu(Box::new(menu));
         Ok(shell)
     }
 
@@ -323,6 +325,7 @@ impl Shell {
     /// The main menu over `store`, with the pointer where it is.
     fn new_menu(&mut self, store: SaveStore) -> MainMenu {
         let mut menu = MainMenu::new(store, self.realtime);
+        menu.set_dark(self.settings.enum_id("theme") == "dark");
         if let Some(m) = self.mouse {
             let canvas = Canvas::new(
                 &mut self.scratch,
@@ -798,6 +801,20 @@ mod tests {
         };
         assert!(g.savegame.as_ref().unwrap().internal_id.is_some());
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_stored_dark_theme_reaches_the_menu() {
+        let dir = temp_saves("dark");
+        let mut settings = AppSettings::default();
+        assert!(settings.set("theme", shapez_save::SettingValue::Enum("dark".into())));
+        settings.save(&dir).unwrap();
+        let assets = Assets::load_default().unwrap();
+        let shell = Shell::menu(dir, assets, [1280.0, 720.0], 1.0, 7).unwrap();
+        let Screen::Menu(menu) = &shell.screen else {
+            panic!("not the menu");
+        };
+        assert!(menu.dark && menu.dialogs.dark);
     }
 
     #[test]

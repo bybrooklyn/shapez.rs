@@ -19,6 +19,12 @@ use crate::input::Key;
 
 /// `#bbc2cf`: the state's background under the video.
 const BACKGROUND: Rgba = Rgba::hex(0xbbc2cf);
+/// `$darkModeGameBackground`: the dark theme's state background.
+const DARK_BACKGROUND: Rgba = Rgba::hex(0x535866);
+/// `$darkModeControlsBackground`, then 5% darker and 10% lighter.
+const DARK_CONTROLS: Rgba = Rgba::from_rgba(72, 76, 88, 1.0);
+const DARK_ROW: Rgba = Rgba::from_rgba(61, 64, 74, 1.0);
+const DARK_RESUME: Rgba = Rgba::from_rgba(95, 100, 116, 1.0);
 /// `$colorBlueBright`: a plain `.styledButton`.
 const BLUE: Rgba = Rgba::from_rgba(74, 151, 223, 1.0);
 /// `$modsColor`.
@@ -222,9 +228,17 @@ pub struct MainMenu {
     /// The savegame a delete dialog is asking about.
     pending_delete: Option<String>,
     pub mouse: Option<[f32; 2]>,
+    /// The dark theme (`html[data-theme=dark]`).
+    pub dark: bool,
 }
 
 impl MainMenu {
+    /// Follows the theme setting, the dialogs too.
+    pub fn set_dark(&mut self, dark: bool) {
+        self.dark = dark;
+        self.dialogs.dark = dark;
+    }
+
     pub fn new(store: SaveStore, now: f64) -> MainMenu {
         MainMenu {
             store,
@@ -237,6 +251,7 @@ impl MainMenu {
             scroll: 0.0,
             pending_delete: None,
             mouse: None,
+            dark: false,
         }
     }
 
@@ -722,7 +737,15 @@ impl MainMenu {
         let r = |v: f32| ui.r(v);
         let (w, h) = (ui.w, ui.h);
         let full = Rect::new(0.0, 0.0, w, h);
-        canvas.fill(S, full, BACKGROUND);
+        canvas.fill(
+            S,
+            full,
+            if self.dark {
+                DARK_BACKGROUND
+            } else {
+                BACKGROUND
+            },
+        );
         // The video: natural size, or scaled up to cover; centered.
         let [vw, vh] = BgVideo::NATURAL_SIZE;
         let scale = (w / vw).max(h / vh).max(1.0);
@@ -855,7 +878,12 @@ impl MainMenu {
             ),
             Rgba::from_rgba(0, 0, 0, 0.2),
         );
-        canvas.rounded_rect(S, c, r(0.6), Rgba::from_rgba(255, 255, 255, 0.9));
+        let container = if self.dark {
+            DARK_CONTROLS
+        } else {
+            Rgba::from_rgba(255, 255, 255, 0.9)
+        };
+        canvas.rounded_rect(S, c, r(0.6), container);
         canvas.rounded_rect_corners(
             S,
             l.buttons_area,
@@ -906,6 +934,7 @@ impl MainMenu {
         }
 
         // The savegame list.
+        let text = if self.dark { Rgba::WHITE } else { BODY_TEXT };
         let games = self.games();
         if games.is_empty() {
             let lines = wrap(canvas, t::NO_SAVEGAMES, r(1.3), false, l.none.w);
@@ -920,7 +949,7 @@ impl MainMenu {
                     r(1.7),
                     r(1.3),
                     false,
-                    BODY_TEXT.with_alpha(0.5),
+                    text.with_alpha(0.5),
                     Align::Center,
                 );
                 y += r(1.7);
@@ -933,7 +962,12 @@ impl MainMenu {
                 if row.y + row.h < l.list.y || row.y > l.list.y + l.list.h {
                     continue;
                 }
-                canvas.rounded_rect(S, row, r(0.6), Rgba::hex(0xeeeeee));
+                let row_bg = if self.dark {
+                    DARK_ROW
+                } else {
+                    Rgba::hex(0xeeeeee)
+                };
+                canvas.rounded_rect(S, row, r(0.6), row_bg);
                 let inner_x = row.x + r(0.5);
                 let top = row.y + r(0.5);
                 // The name, cut at 14rem.
@@ -948,7 +982,7 @@ impl MainMenu {
                     r(1.7),
                     r(1.3),
                     false,
-                    BODY_TEXT,
+                    text,
                     Align::Left,
                 );
                 canvas.list.clip = Some(l.list);
@@ -967,7 +1001,7 @@ impl MainMenu {
                     r(1.3),
                     r(1.0),
                     false,
-                    BODY_TEXT.with_alpha(0.5),
+                    text.with_alpha(0.5),
                     Align::Left,
                 );
                 let ago = time_ago((now_ms - game.last_update) / 1000.0);
@@ -979,7 +1013,7 @@ impl MainMenu {
                     r(1.3),
                     r(1.0),
                     false,
-                    BODY_TEXT.with_alpha(0.5),
+                    text.with_alpha(0.5),
                     Align::Left,
                 );
                 // The small icon buttons: 0.4 opacity, 0.5 on hover.
@@ -992,6 +1026,7 @@ impl MainMenu {
                     let a = 0.4 + 0.1 * hover(t);
                     let iw = rect.w * size;
                     if let Some(img) = canvas.assets.ui_image(icon, px(iw), px(iw)) {
+                        let start = canvas.list.len();
                         canvas.sprite(
                             S,
                             &img,
@@ -1003,12 +1038,16 @@ impl MainMenu {
                             ),
                             Rgba::WHITE.with_alpha(a),
                         );
+                        if self.dark {
+                            canvas.list.invert_from(start);
+                        }
                     }
                 }
                 let t = Target::Resume(i);
                 let rect = scaled(resume, t);
                 let a = 1.0 - 0.1 * hover(t);
-                canvas.rounded_rect(S, rect, r(0.48), DARK.with_alpha(a));
+                let resume = if self.dark { DARK_RESUME } else { DARK };
+                canvas.rounded_rect(S, rect, r(0.48), resume.with_alpha(a));
                 let iw = rect.w * 0.4;
                 if let Some(img) = canvas.assets.ui_image("icons/play.png", px(iw), px(iw)) {
                     canvas.sprite(
