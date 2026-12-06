@@ -197,6 +197,7 @@ impl ItemProcessor {
         &mut self,
         ejector_slots: usize,
         delivered: &mut Vec<crate::shape::Shape>,
+        cleared_last_items: &mut Vec<usize>,
     ) -> Vec<OutItem> {
         let shape = |slot: usize| match self.input(slot) {
             Some(Item::Shape(s)) => s,
@@ -229,7 +230,7 @@ impl ItemProcessor {
                 };
                 for (i, part) in parts.into_iter().enumerate() {
                     if part.is_entirely_empty() {
-                        // (Upstream also clears the slot's render-only lastItem.)
+                        cleared_last_items.push(i);
                         continue;
                     }
                     out.push(OutItem {
@@ -344,7 +345,13 @@ impl World {
                 // startNewCharge
                 let ejector_slots = entity.item_ejector.as_ref().map_or(0, |e| e.slots.len());
                 let mut delivered = Vec::new();
-                let items = processor.process(ejector_slots, &mut delivered);
+                let mut cleared = Vec::new();
+                let items = processor.process(ejector_slots, &mut delivered, &mut cleared);
+                if let Some(ejector) = entity.item_ejector.as_mut() {
+                    for i in cleared {
+                        ejector.slots[i].last_item = None;
+                    }
+                }
                 for shape in &delivered {
                     self.hub_goals
                         .handle_definition_delivered(shape, &mut self.analytics, seed);

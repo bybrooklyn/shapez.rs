@@ -26,6 +26,7 @@ use crate::input::{Key, MouseButton, bindings};
 use crate::mass_select::{MassAction, MassSelector};
 use crate::placer::{MAP_OVERVIEW_MIN_ZOOM, Mods, Placer};
 use crate::settings_menu::{MenuButton, SettingsMenu};
+use crate::shape_tooltip;
 use crate::statistics::Statistics;
 
 /// The simulation's tick rate (`globalConfig.defaultUpdateRate` at 60 Hz).
@@ -43,6 +44,8 @@ pub struct GamePrefs {
     pub disable_cut_delete_warnings: bool,
     /// `enableColorBlindHelper`.
     pub color_blind_helper: bool,
+    /// `shapeTooltipAlwaysOn`.
+    pub shape_tooltip_always_on: bool,
 }
 
 impl Default for GamePrefs {
@@ -51,6 +54,7 @@ impl Default for GamePrefs {
             autosave_seconds: Some(AUTOSAVE_SECONDS),
             disable_cut_delete_warnings: false,
             color_blind_helper: false,
+            shape_tooltip_always_on: false,
         }
     }
 }
@@ -176,6 +180,7 @@ impl Game {
             autosave_seconds: settings.autosave_seconds(),
             disable_cut_delete_warnings: settings.bool("disableCutDeleteWarnings"),
             color_blind_helper: settings.bool("enableColorBlindHelper"),
+            shape_tooltip_always_on: settings.bool("shapeTooltipAlwaysOn"),
         };
         let dark = settings.enum_id("theme") == "dark";
         // vignette_overlay.scss hides it in the dark theme ("too many
@@ -738,6 +743,20 @@ impl Game {
         };
         if let Some((tile, _)) = color_below {
             color_blind::draw_tile(&mut canvas, tile, self.hud.dark);
+        }
+        // `shapeTooltip`: not while placing or selecting.
+        let tooltip = (self.prefs.shape_tooltip_always_on
+            || self.pressed.contains(&bindings::SHOW_SHAPE_TOOLTIP))
+            && self.placer.current().is_none()
+            && !self.mass.is_dragging()
+            && self.mass.selected.is_empty();
+        if tooltip
+            && let Some(id) = self
+                .scene
+                .mouse_tile
+                .and_then(|t| shape_tooltip::entity_at(&self.world, t, Layer::Regular))
+        {
+            shape_tooltip::draw(&mut canvas, &self.world, &self.camera, id);
         }
         self.hud.draw(
             &mut canvas,

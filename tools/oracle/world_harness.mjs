@@ -437,7 +437,7 @@ const outItemRow = o => [itemKey(o.item), o.requiredSlot ?? null, o.preferredSlo
  *   "sys"           [ejectorStaleArea, undergroundStaleArea, minerNeedsRecompute]
  *   "path:<i>"      belt path at index i of beltPaths
  *   "e:<uid>"       [x, y, rotation, originalRotation, code, beltDirection|null]
- *   "ej:<uid>"      ejector slots [[item, progress, targetUid, destSlot, beltPathIndex]...]
+ *   "ej:<uid>"      ejector slots [[item, progress, targetUid, destSlot, beltPathIndex, lastItem]...]
  *   "ac:<uid>"      acceptor slots [[x, y, direction, filter]...]
  *   "st:<uid>"      [storedItem, storedCount]
  *   "ub:<uid>"      [mode, tier, linked: null|[uid|null, distance], pending [[item, time]...]]
@@ -503,6 +503,7 @@ function snapshotWorld(root) {
                 slot.cachedTargetEntity ? slot.cachedTargetEntity.uid : null,
                 slot.cachedDestSlot ? slot.cachedDestSlot.index : null,
                 slot.cachedBeltPath ? paths.indexOf(slot.cachedBeltPath) : null,
+                itemKey(slot.lastItem),
             ]);
         }
         if (c.ItemAcceptor) {

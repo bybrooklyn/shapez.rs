@@ -13,5 +13,6 @@ pub mod mass_select;
 pub mod placer;
 pub mod settings_menu;
 pub mod settings_screen;
+pub mod shape_tooltip;
 pub mod shell;
 pub mod statistics;

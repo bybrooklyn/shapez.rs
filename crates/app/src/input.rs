@@ -74,6 +74,9 @@ pub mod bindings {
     pub const PLACE_MULTIPLE: Key = Key::Shift;
     pub const PLACE_INVERSE: Key = Key::Alt;
 
+    // ingame
+    pub const SHOW_SHAPE_TOOLTIP: Key = Key::Alt;
+
     // massSelect
     pub const MASS_SELECT_START: Key = Key::Ctrl;
     pub const MASS_SELECT_SELECT_MULTIPLE: Key = Key::Shift;

@@ -213,7 +213,8 @@ fn entity_rows(
                     slot.progress,
                     opt_num(slot.cached_target_entity.map(|t| t.0)),
                     opt_num(slot.cached_dest_slot),
-                    opt_num(path)
+                    opt_num(path),
+                    opt_item(&slot.last_item)
                 ])
             })
             .collect();

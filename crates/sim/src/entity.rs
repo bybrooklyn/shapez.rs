@@ -209,10 +209,12 @@ pub struct EjectorSlot {
     pub cached_target_entity: Option<EntityId>,
     /// The belt path the slot ejects into (`cachedBeltPath`).
     pub cached_belt_path: Option<PathId>,
+    /// What the slot ejected last (`lastItem`), for the shape tooltip.
+    /// Not saved.
+    pub last_item: Option<Item>,
 }
 
-/// `ItemEjectorComponent`. Upstream's `lastItem` (what was last ejected, for
-/// drawing) is render state and not kept.
+/// `ItemEjectorComponent`.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ItemEjector {
     pub slots: Vec<EjectorSlot>,
@@ -238,6 +240,7 @@ impl ItemEjector {
                 cached_dest_slot: None,
                 cached_target_entity: None,
                 cached_belt_path: None,
+                last_item: None,
             })
             .collect();
     }
@@ -270,6 +273,7 @@ impl ItemEjector {
         }
         let slot = &mut self.slots[slot_index];
         slot.item = Some(item);
+        slot.last_item = Some(item);
         slot.progress = 0.0;
         true
     }

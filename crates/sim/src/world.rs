@@ -282,6 +282,7 @@ impl World {
         if let Some(ej) = e.item_ejector.as_mut() {
             for slot in &mut ej.slots {
                 slot.item = None;
+                slot.last_item = None;
                 slot.progress = 0.0;
             }
         }
