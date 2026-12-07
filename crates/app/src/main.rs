@@ -586,10 +586,11 @@ impl ApplicationHandler for App {
             WindowEvent::RedrawRequested => {
                 r.redraw();
                 if std::mem::take(&mut r.pick_savegame_after_frame) {
-                    // `openExternal("bin")`: its filter, then all files.
+                    // `openExternal("bin")`: its filter (plus shapez.rs's own
+                    // files), then all files.
                     let picked = rfd::FileDialog::new()
                         .set_parent(&r.window)
-                        .add_filter("BIN files", &["bin"])
+                        .add_filter("Savegames", &["bin", "shapez"])
                         .add_filter("All files", &["*"])
                         .pick_file();
                     let file = picked.map(|path| std::fs::read(path).map_err(|e| e.to_string()));
