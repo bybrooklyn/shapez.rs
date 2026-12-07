@@ -155,9 +155,10 @@ pub fn take() -> Vec<Sound> {
 }
 
 /// Where the music files may be: `$SHAPEZ_UPSTREAM`'s, a `music` folder
-/// next to the program, then the CE submodule if it was checked out. The
-/// music (140 MB) isn't kept in the repository or built in; without it
-/// the game plays silently apart from its sound effects.
+/// next to the program, then the repository's copy
+/// (`crates/render/assets/res_raw/sounds/music`, CE's music as its desktop
+/// build ships it). The music (116 MB) isn't built into the program, so a
+/// copy of it moved elsewhere needs the `music` folder next to it.
 fn music_path(music: Music) -> Option<PathBuf> {
     let mut dirs = Vec::new();
     if let Some(dir) = std::env::var_os("SHAPEZ_UPSTREAM") {
@@ -170,8 +171,7 @@ fn music_path(music: Music) -> Option<PathBuf> {
         dirs.push(dir.join("music"));
     }
     dirs.push(
-        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../upstream/shapez-community-edition/res_raw/sounds/music"),
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../render/assets/res_raw/sounds/music"),
     );
     dirs.iter()
         .flat_map(|d| ["mp3", "ogg", "wav"].map(|ext| d.join(format!("{}.{ext}", music.file()))))
@@ -526,6 +526,20 @@ impl Audio {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_repository_has_every_piece_of_music() {
+        let dir =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../render/assets/res_raw/sounds/music");
+        for music in [Music::Menu, Music::Theme, Music::Puzzle] {
+            let path = dir.join(format!("{}.mp3", music.file()));
+            let bytes =
+                std::fs::read(&path).unwrap_or_else(|_| panic!("{} missing", path.display()));
+            let decoder = rodio::Decoder::new(std::io::Cursor::new(bytes)).expect("decodes");
+            use rodio::Source;
+            assert_eq!((decoder.sample_rate(), decoder.channels()), (44100, 2));
+        }
+    }
 
     #[test]
     fn the_proxy_drops_sounds_while_more_than_five_play() {

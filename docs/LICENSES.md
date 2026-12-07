@@ -25,8 +25,14 @@ Edition and retains upstream's license and attribution.
   GPL-3.0; CE gives them no separate terms. Only the files the game loads
   are copied (the PNG, GIF and SVG pictures, the WAV effects and the YAML
   strings), about 21 MB.
-- **Music** — not copied (140 MB). The game plays CE's music if the files
-  are in a `music` folder next to it or in the submodule.
+- **Music** (`crates/render/assets/res_raw/sounds/music`, 116 MB) — by
+  Peppsen for tobspr Games, committed to the GPL-3.0 repository by tobspr
+  himself (2020 to 2021) and shipped by CE, with no separate terms in either
+  repository. Kept as CE's desktop build ships it: MP3 at 256 kbps stereo,
+  44.1 kHz. `theme-full.mp3` is CE's file unchanged; `puzzle-full.mp3`
+  (from a 320 kbps original) and `menu.mp3` (from `menu.wav`) are encoded
+  with CE's own settings, without the volume CE bakes in (the game applies
+  it). Read from disk, not built into the program.
 - **Barlow Regular** (`crates/render/assets/fonts/Barlow-Regular.ttf`) —
   upstream's `GameFont.woff2`, converted to TTF. SIL Open Font License 1.1,
   © The Barlow Project Authors.

@@ -43,9 +43,11 @@ pictures, sounds and translations live in `crates/render/assets` (copied
 from CE) and are built into `target/release/shapez`, so that one file runs
 from anywhere.
 
-CE's music is 140 MB, so it isn't in the repository. Put `menu.wav`,
-`theme-full.mp3` and `puzzle-full.mp3` from CE's `res_raw/sounds/music` in a
-`music` folder next to the program to hear it.
+The music is in the repository too (`crates/render/assets/res_raw/sounds/music`,
+116 MB, the same quality CE's desktop build ships) but isn't built into the
+program, which would make it four times bigger. Run from the checkout and it
+plays; if you move the program elsewhere, put those files in a `music`
+folder next to it.
 
 ## Browser
 
