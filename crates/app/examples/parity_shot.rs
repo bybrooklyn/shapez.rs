@@ -37,7 +37,9 @@ fn main() {
 
 fn save(scene: &str, dir: PathBuf) {
     std::fs::create_dir_all(&dir).expect("saves dir");
-    let assets = Assets::load_default().expect("assets");
+    let mut assets = Assets::load_default().expect("assets");
+    // One frame is drawn: load the tutorial GIF in it.
+    assets.blocking_loads = true;
     let mut game =
         Game::open_latest(dir.clone(), assets, [1280.0, 720.0], 1.0, 1234).expect("open");
     match scene {
@@ -142,7 +144,9 @@ fn save(scene: &str, dir: PathBuf) {
 
 fn shot(dir: PathBuf, out: PathBuf, w: u32, h: u32) {
     let gpu = Gpu::headless().expect("gpu");
-    let assets = Assets::load_default().expect("assets");
+    let mut assets = Assets::load_default().expect("assets");
+    // One frame is drawn: load the tutorial GIF in it.
+    assets.blocking_loads = true;
     let mut renderer = SpriteRenderer::new(
         &gpu,
         wgpu::TextureFormat::Rgba8Unorm,

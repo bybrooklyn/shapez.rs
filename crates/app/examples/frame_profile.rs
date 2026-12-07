@@ -55,6 +55,24 @@ fn main() {
         );
         (gpu, renderer)
     });
+    // `PROFILE_FACTORY=SIDE`: the camera run goes over `shapez --bench`'s
+    // factory of SIDE x SIDE belt loops (30: 29,100 buildings), items
+    // moving, instead of an empty map.
+    if let Some(side) = std::env::var("PROFILE_FACTORY")
+        .ok()
+        .and_then(|s| s.parse::<i32>().ok())
+    {
+        let t = std::time::Instant::now();
+        for op in shapez_sim::bench::build(side) {
+            shapez_sim::bench::apply(&mut game.world, &op);
+        }
+        println!(
+            "factory {side}: {} buildings, built in {:.0} ms",
+            game.world.entities.len(),
+            t.elapsed().as_secs_f64() * 1000.0
+        );
+        game.camera.center = [0.0, 0.0];
+    }
     // Warm up: the first frames load and seal things.
     for _ in 0..10 {
         game.frame(FRAME);

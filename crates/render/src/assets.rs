@@ -214,6 +214,9 @@ pub struct Assets {
     /// The animated GIF last asked for: its path, its frames as decoded,
     /// and the key, frame and atlas generation of the one in the atlas.
     gif: Option<GifState>,
+    /// Load the GIF frames in the frame that asks for them instead of on a
+    /// thread (offscreen screenshots, which draw one frame).
+    pub blocking_loads: bool,
     resources: Resources,
     /// The sprites from upstream's atlas, as packed, with how much smaller
     /// its 0.25 atlas has them.
@@ -231,10 +234,39 @@ pub struct Assets {
 }
 
 /// See [`Assets::ui_gif_frame`].
+/// The tutorial GIF being shown: its frames already scaled and rounded
+/// for the box, made off the main thread.
 struct GifState {
     rel: String,
+    /// The size and corner radius (in 1/100 px) the frames are made for.
+    made_for: (u32, i32),
+    /// Frames for an earlier size, drawn until the new ones are ready.
     frames: Vec<GifFrame>,
+    pending: Option<std::sync::mpsc::Receiver<Vec<GifFrame>>>,
     shown: Option<(String, usize, u64)>,
+}
+
+/// Decodes the GIF at `path` and scales every frame to cover `size` x
+/// `size` with rounded corners: about 45 ms to decode and 2.5 to 5 ms a
+/// frame, which in a frame would stall the game each time it changes.
+fn make_gif_frames(resources: &Resources, path: &str, size: u32, radius: f32) -> Vec<GifFrame> {
+    let Some(bytes) = resources.read(path) else {
+        return Vec::new();
+    };
+    let Ok(frames) = Image::decode_gif(&bytes, path) else {
+        return Vec::new();
+    };
+    frames
+        .into_iter()
+        .map(|f| {
+            let mut image = f.image.cover(size);
+            image.round_corners(radius);
+            GifFrame {
+                image,
+                delay_ms: f.delay_ms,
+            }
+        })
+        .collect()
 }
 
 /// A glyph cache key: the glyph, its size in 64ths of a pixel, bold, the
@@ -377,6 +409,7 @@ impl Assets {
             glyphs: HashMap::new(),
             indexed_glyphs: HashMap::new(),
             gif: None,
+            blocking_loads: cfg!(target_arch = "wasm32"),
             lq_scales: lq_sources,
             low_quality: false,
             wires_preview_mask,
@@ -683,19 +716,58 @@ impl Assets {
     /// frame shares one atlas slot, and only the frame shown is scaled, as
     /// it comes up. Only one GIF is kept decoded at a time.
     pub fn ui_gif_frame(&mut self, rel: &str, size: u32, radius: f32, t_ms: f64) -> Option<Region> {
-        if self.gif.as_ref().is_none_or(|g| g.rel != rel) {
+        let made_for = (size, (radius * 100.0).round() as i32);
+        let stale = match &self.gif {
+            Some(g) => g.rel != rel || (g.made_for != made_for && g.pending.is_none()),
+            None => true,
+        };
+        if stale {
             let path = format!("res/ui/{rel}");
-            let bytes = self.resources.read(&path)?;
-            let frames = Image::decode_gif(&bytes, &path).ok()?;
+            let frames = match &self.gif {
+                Some(g) if g.rel == rel => std::mem::take(&mut self.gif.as_mut()?.frames),
+                _ => Vec::new(),
+            };
+            let pending = if self.blocking_loads {
+                let (tx, rx) = std::sync::mpsc::channel();
+                let _ = tx.send(make_gif_frames(&self.resources, &path, size, radius));
+                rx
+            } else {
+                let (tx, rx) = std::sync::mpsc::channel();
+                let resources = self.resources.clone();
+                std::thread::spawn(move || {
+                    let _ = tx.send(make_gif_frames(&resources, &path, size, radius));
+                });
+                rx
+            };
             self.gif = Some(GifState {
                 rel: rel.to_string(),
+                made_for,
                 frames,
+                pending: Some(pending),
                 shown: None,
             });
         }
-        let key = format!("res_ui_gif/{rel}@{size}r{}", (radius * 100.0).round());
-        let generation = self.atlas.generation;
         let gif = self.gif.as_mut()?;
+        if let Some(rx) = &gif.pending {
+            match rx.try_recv() {
+                Ok(frames) => {
+                    gif.frames = frames;
+                    gif.pending = None;
+                    gif.shown = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => gif.pending = None,
+            }
+        }
+        // Until the frames are ready the box shows none, as the page does
+        // while the browser loads the image.
+        if gif.frames.is_empty() {
+            return None;
+        }
+        // The frames' own size: until new ones are ready, older ones are
+        // drawn into the new box.
+        let key = format!("res_ui_gif/{rel}@{}", gif.frames[0].image.width);
+        let generation = self.atlas.generation;
         let total: u32 = gif.frames.iter().map(|f| f.delay_ms).sum();
         let mut t = t_ms.max(0.0) as u64 % total.max(1) as u64;
         let mut index = 0;
@@ -711,11 +783,11 @@ impl Assets {
         {
             return Some(r);
         }
-        let mut image = gif.frames[index].image.cover(size);
-        image.round_corners(radius);
-        let region = match self.atlas.overwrite(&key, &image) {
+        let image = &gif.frames[index].image;
+        let region = match self.atlas.overwrite(&key, image) {
             Some(r) => r,
             None => {
+                let image = image.clone();
                 self.reset_dynamic();
                 self.atlas.insert(&key, &image)?
             }

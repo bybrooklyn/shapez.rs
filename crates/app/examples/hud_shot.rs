@@ -26,7 +26,9 @@ fn main() {
     std::fs::create_dir_all(&out).expect("create output dir");
 
     let gpu = Gpu::headless().expect("gpu");
-    let assets = Assets::load_default().expect("assets");
+    let mut assets = Assets::load_default().expect("assets");
+    // One frame is drawn: load the tutorial GIF in it.
+    assets.blocking_loads = true;
     let mut renderer = SpriteRenderer::new(
         &gpu,
         wgpu::TextureFormat::Rgba8Unorm,
