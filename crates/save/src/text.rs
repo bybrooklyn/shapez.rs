@@ -25,7 +25,7 @@
 use shapez_sim::save::json;
 use shapez_sim::save::{Object, SAVEGAME_VERSION, Value};
 
-use crate::file::{FileError, SavegameData};
+use crate::file::{FileError, SavegameData, SavegameList};
 
 /// The file extension.
 pub const EXTENSION: &str = "shapez";
@@ -139,6 +139,20 @@ fn from_value(value: &Value) -> Result<SavegameData, FileError> {
     })
 }
 
+/// A dump list's name in the player's words.
+fn noun(list: &str, n: usize) -> String {
+    let (one, many) = match list {
+        "entities" => ("building", "buildings"),
+        "beltPaths" => ("belt path", "belt paths"),
+        other => return format!("{other} entries"),
+    };
+    (if n == 1 { one } else { many }).to_owned()
+}
+
+fn unreadable(n: usize, list: &str) -> String {
+    format!("{n} {} could not be read", noun(list, n))
+}
+
 /// What [`recover`] got back from a damaged file, and what it left out.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Recovered {
@@ -171,10 +185,7 @@ pub fn recover(text: &str) -> Option<Recovered> {
             if line.starts_with(']') {
                 let (name, items, bad) = list.take().expect("in a list");
                 if bad > 0 {
-                    dropped.push(format!(
-                        "{bad} unreadable {} of {name}",
-                        if bad == 1 { "entry" } else { "entries" }
-                    ));
+                    dropped.push(unreadable(bad, &name));
                 }
                 dump.insert(name, Value::Array(items));
                 continue;
@@ -198,7 +209,7 @@ pub fn recover(text: &str) -> Option<Recovered> {
             {
                 list = Some((name.to_owned(), Vec::new(), 0));
             } else {
-                dropped.push(format!("line {line_no} could not be read"));
+                dropped.push(format!("line {line_no} of the file could not be read"));
             }
             continue;
         };
@@ -213,14 +224,50 @@ pub fn recover(text: &str) -> Option<Recovered> {
     if let Some((name, items, bad)) = list {
         // The file ends inside a list: keep what was read.
         if bad > 0 {
-            dropped.push(format!("{bad} unreadable entries of {name}"));
+            dropped.push(unreadable(bad, &name));
         }
-        dropped.push(format!("the file ends in the middle of {name}"));
+        dropped.push(format!(
+            "the file stops partway through the {}",
+            noun(&name, 2)
+        ));
         dump.insert(name, Value::Array(items));
     }
     top.insert("dump".to_owned(), Value::Object(dump));
     let data = from_value(&Value::Object(top)).ok()?;
     Some(Recovered { data, dropped })
+}
+
+/// The savegame list's text (`savegames.json`): upstream's list object, a
+/// line per savegame.
+pub fn list_to_text(list: &SavegameList) -> String {
+    let Value::Object(o) = list.to_value() else {
+        unreachable!("a list is an object")
+    };
+    let mut out = String::from("{");
+    key(&mut out, "version");
+    out.push_str(&json::stringify(o.get("version").expect("a version")));
+    out.push_str(",\n");
+    key(&mut out, "savegames");
+    match o.get("savegames") {
+        Some(Value::Array(games)) if !games.is_empty() => {
+            out.push_str("[\n");
+            for (i, game) in games.iter().enumerate() {
+                out.push_str(&json::stringify(game));
+                out.push_str(if i + 1 < games.len() { ",\n" } else { "\n" });
+            }
+            out.push(']');
+        }
+        _ => out.push_str("[]"),
+    }
+    out.push_str("\n}\n");
+    out
+}
+
+/// Reads `savegames.json`.
+pub fn list_from_text(text: &str) -> Result<SavegameList, FileError> {
+    let value =
+        json::parse(text).map_err(|e| FileError::Invalid(format!("not valid JSON: {e}")))?;
+    SavegameList::from_value(&value)
 }
 
 #[cfg(test)]
@@ -273,12 +320,39 @@ mod tests {
         let dump = r.data.dump.unwrap();
         let entities = dump.as_object().unwrap().get("entities").unwrap();
         assert_eq!(entities.as_array().unwrap().len(), 2);
-        assert_eq!(
-            r.dropped,
-            vec!["1 unreadable entry of entities".to_string()]
-        );
+        assert_eq!(r.dropped, vec!["1 building could not be read".to_string()]);
         // The rest is all there.
         assert!(dump.as_object().unwrap().get("hubGoals").is_some());
+    }
+
+    #[test]
+    fn the_list_round_trips() {
+        use crate::file::SavegameMetadata;
+        let list = SavegameList {
+            savegames: vec![
+                SavegameMetadata {
+                    internal_id: "a".into(),
+                    last_update: 2.0,
+                    version: 1010,
+                    level: 4,
+                    name: Some("base \"one\"".into()),
+                },
+                SavegameMetadata {
+                    internal_id: "b".into(),
+                    last_update: 1.0,
+                    version: 1010,
+                    level: 0,
+                    name: None,
+                },
+            ],
+        };
+        let text = list_to_text(&list);
+        assert_eq!(text.lines().count(), 6);
+        assert_eq!(list_from_text(&text).unwrap(), list);
+        assert_eq!(
+            list_from_text(&list_to_text(&SavegameList::default())).unwrap(),
+            SavegameList::default()
+        );
     }
 
     #[test]
@@ -292,7 +366,7 @@ mod tests {
         assert!(
             r.dropped
                 .iter()
-                .any(|d| d.contains("ends in the middle of entities"))
+                .any(|d| d.contains("stops partway through the buildings"))
         );
     }
 }

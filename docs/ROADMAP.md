@@ -191,6 +191,23 @@ continue. What upstream has that this build lacks is listed in `PARITY.md`.
     msgpack encoder and the `CompressionStream("gzip")` web API, via
     `gen_savegame_files.py`) load and play; our files read back through
     `DecompressionStream("gzip")`, the API CE reads with.
+  - **Saves remade (2026-12-07):** each game is now `savegame-{id}.shapez`,
+    readable JSON with a line per building and per belt path
+    (`save/text.rs`), listed in `savegames.json`. A damaged line costs only
+    that line (`text::recover`); `World::from_dump_repairing`
+    (`sim/save/repair.rs`) then fixes what the strict loader refuses (drops
+    a bad building, reconnects the belts, resets a bad upgrade level, the
+    camera, the clock...) and says what it changed; the game shows that in
+    a dialog. Each save keeps the one before (`backups/{id}/previous.shapez`)
+    and a snapshot at most every 15 minutes (the newest 5); a file that
+    can't be read falls back to the newest backup that can; a file that
+    needed repair is kept as it was. Writes run on a background thread and
+    are waited for before reading and on quitting. CE's folders and `.bin`
+    games still open (a game moves to the text format when next saved, its
+    old file kept as `original.bin`), import takes `.bin` and `.shapez`,
+    and Download still gives upstream's `.bin`, which CE imports.
+    `shapez --repair FILE` repairs a file from the command line. Tests:
+    `save_repair` (sim), `text` units and `files` (store).
 
 ### Done — Phase 2 (renderer, HUD, window: playable) (2026-12-06)
 

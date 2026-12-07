@@ -474,10 +474,10 @@ impl Game {
             });
             return Ok(game);
         };
-        let (world, extras) = store.load(&id, TICK_RATE).map_err(|e| e.to_string())?;
-        Ok(Game::new(
-            world,
-            extras,
+        let loaded = store.load(&id, TICK_RATE).map_err(|e| e.to_string())?;
+        let mut game = Game::new(
+            loaded.world,
+            loaded.extras,
             assets,
             viewport,
             dpr,
@@ -485,7 +485,36 @@ impl Game {
                 store,
                 internal_id: Some(id),
             }),
-        ))
+        );
+        game.show_load_report(&loaded.report);
+        Ok(game)
+    }
+
+    /// Tells the player what loading the savegame took (a repair, a
+    /// backup), if anything.
+    pub fn show_load_report(&mut self, report: &[String]) {
+        if report.is_empty() {
+            return;
+        }
+        let mut text = String::from(
+            "This savegame was damaged. The game repaired it; the damaged file is kept \
+             with the savegame's backups.<br><br>",
+        );
+        for line in report {
+            text.push_str("- ");
+            text.push_str(&plain_text(line));
+            text.push_str("<br>");
+        }
+        self.dialogs
+            .show_info(Purpose::Info, "Savegame repaired", &text, self.realtime);
+    }
+
+    /// Waits for the savegame writes to reach the disk (before quitting).
+    pub fn flush_saves(&self) -> Result<(), String> {
+        match &self.savegame {
+            Some(sg) => sg.store.flush().map_err(|e| e.to_string()),
+            None => Ok(()),
+        }
     }
 
     /// Ends the game, handing back what outlives it: the assets and where
@@ -1850,4 +1879,10 @@ impl Game {
         self.dialogs.draw(&mut canvas, self.mouse, self.realtime);
         &self.list
     }
+}
+
+/// Text for a dialog, which reads `<br>` and other markup (and no
+/// entities): angle brackets from a savegame are left out.
+fn plain_text(text: &str) -> String {
+    text.chars().filter(|c| !matches!(c, '<' | '>')).collect()
 }

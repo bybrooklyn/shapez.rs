@@ -59,6 +59,7 @@ fn options() -> Result<Options, String> {
                 println!("usage: shapez [--saves DIR] [--new | --continue]");
                 println!("       shapez --bench [SIDE] [TICKS]   (headless benchmark)");
                 println!("       shapez --bench-ops [SIDE]       (the benchmark's build as JSON)");
+                println!("       shapez --repair FILE            (repair a damaged savegame file)");
                 std::process::exit(0);
             }
             other => return Err(format!("unknown argument {other}")),
@@ -647,8 +648,37 @@ impl ApplicationHandler for App {
     }
 }
 
-/// `--bench` and `--bench-ops`, which run without a window; returns
-/// whether one of them ran.
+/// `shapez --repair FILE`: loads a savegame file (shapez.rs's text or
+/// upstream's), repairing what can be, and writes the result next to it as
+/// `NAME-repaired.shapez`, saying what was changed.
+fn repair(file: Option<&str>) -> Result<(), String> {
+    let path = std::path::Path::new(file.ok_or("--repair needs a savegame file")?);
+    let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let loaded = shapez_save::store::load_file(path, &bytes, 60.0).map_err(|e| e.to_string())?;
+    if loaded.report.is_empty() {
+        println!("{} is sound; nothing to repair", path.display());
+        return Ok(());
+    }
+    for line in &loaded.report {
+        println!("- {line}");
+    }
+    let data = shapez_save::SavegameData {
+        dump: Some(loaded.world.to_dump(&loaded.extras)),
+        last_update: shapez_save::store::now_ms(),
+        mods: Vec::new(),
+    };
+    let stem = path
+        .file_stem()
+        .map_or("savegame".into(), |s| s.to_string_lossy());
+    let out = path.with_file_name(format!("{stem}-repaired.{}", shapez_save::text::EXTENSION));
+    std::fs::write(&out, shapez_save::text::to_text(&data))
+        .map_err(|e| format!("{}: {e}", out.display()))?;
+    println!("wrote {}", out.display());
+    Ok(())
+}
+
+/// `--bench`, `--bench-ops` and `--repair`, which run without a window;
+/// returns whether one of them ran.
 fn headless() -> bool {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let num = |i: usize, default: u64| -> u64 {
@@ -658,6 +688,13 @@ fn headless() -> bool {
         Some("--bench") => {
             let report = shapez_sim::bench::run(num(1, 30) as i32, num(2, 3000));
             println!("{report}");
+            true
+        }
+        Some("--repair") => {
+            if let Err(e) = repair(args.get(1).map(String::as_str)) {
+                eprintln!("shapez: {e}");
+                std::process::exit(1);
+            }
             true
         }
         Some("--bench-ops") => {
@@ -695,11 +732,15 @@ fn main() {
         running: None,
         error: None,
     };
-    if let Err(e) = event_loop.run_app(&mut app) {
+    let result = event_loop.run_app(&mut app);
+    let error = app.error.take();
+    // Dropping the game waits for its savegame writes.
+    drop(app);
+    if let Err(e) = result {
         eprintln!("shapez: {e}");
         std::process::exit(1);
     }
-    if let Some(e) = app.error {
+    if let Some(e) = error {
         eprintln!("shapez: {e}");
         std::process::exit(1);
     }

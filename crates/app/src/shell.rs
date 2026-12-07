@@ -707,11 +707,11 @@ impl Shell {
     /// error.
     fn load_game(&mut self, store: SaveStore, id: String) -> Result<Screen, (SaveStore, String)> {
         match store.load(&id, TICK_RATE) {
-            Ok((world, extras)) => {
+            Ok(loaded) => {
                 let assets = self.assets.take().expect("the menu holds the assets");
-                let game = Game::new(
-                    world,
-                    extras,
+                let mut game = Game::new(
+                    loaded.world,
+                    loaded.extras,
                     assets,
                     self.camera.viewport,
                     self.dpr,
@@ -720,6 +720,7 @@ impl Shell {
                         internal_id: Some(id),
                     }),
                 );
+                game.show_load_report(&loaded.report);
                 Ok(self.enter_game(game))
             }
             Err(e) => Err((store, e.to_string())),
@@ -755,7 +756,7 @@ impl Shell {
 
     pub fn save(&mut self) -> Result<(), String> {
         match &mut self.screen {
-            Screen::Game(g) => g.save(),
+            Screen::Game(g) => g.save().and_then(|()| g.flush_saves()),
             Screen::Menu(_)
             | Screen::Settings(_)
             | Screen::Textual(_)
@@ -1532,11 +1533,11 @@ mod tests {
         assert!(!menu(&mut shell).dialogs.is_open());
         assert_eq!(menu(&mut shell).games()[0].name.as_deref(), Some("my base"));
 
-        // Download: the stored file, named after the savegame.
+        // Download: the game as upstream's file, named after the savegame.
         shell.requests.clear();
         click(&mut shell, "download:0");
         let id = menu(&mut shell).games()[0].internal_id.clone();
-        let stored = std::fs::read(menu(&mut shell).store.path_of(&id)).unwrap();
+        let stored = menu(&mut shell).store.export(&id).unwrap();
         let bytes = match shell.requests.as_slice() {
             [ShellRequest::SaveFile { filename, bytes }] => {
                 assert_eq!(filename, "my base.bin");

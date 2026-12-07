@@ -174,6 +174,11 @@ impl SavegameList {
     /// (created with `lastUpdate, version, internalId`, then `level`, then
     /// `name` once named).
     pub fn to_bytes(&self) -> Vec<u8> {
+        pack(&self.to_value())
+    }
+
+    /// The list object upstream writes.
+    pub fn to_value(&self) -> Value {
         let games = self
             .savegames
             .iter()
@@ -187,22 +192,24 @@ impl SavegameList {
                     .into()
             })
             .collect();
-        pack(
-            &Object::new()
-                .with("version", u64::from(SAVEGAMES_LIST_VERSION).into())
-                .with("savegames", Value::Array(games))
-                .into(),
-        )
+        Object::new()
+            .with("version", u64::from(SAVEGAMES_LIST_VERSION).into())
+            .with("savegames", Value::Array(games))
+            .into()
     }
 
     /// Reads `savegames.bin`, migrating versions 1000 and 1001 as
     /// upstream does.
     pub fn from_bytes(file: &[u8]) -> Result<SavegameList, FileError> {
-        let value = unpack(file)?;
+        SavegameList::from_value(&unpack(file)?)
+    }
+
+    /// Reads the list object, migrating older versions.
+    pub fn from_value(value: &Value) -> Result<SavegameList, FileError> {
         // Older lists migrate (1000: no level; 1001: no name).
-        let object = match check_version(&value, SAVEGAMES_LIST_VERSION) {
+        let object = match check_version(value, SAVEGAMES_LIST_VERSION) {
             Ok(o) => o,
-            Err(FileError::Older(_)) => match &value {
+            Err(FileError::Older(_)) => match value {
                 Value::Object(o) => o,
                 _ => unreachable!("check_version checked"),
             },

@@ -18,4 +18,4 @@ pub mod text;
 
 pub use file::{FileError, SavegameData, SavegameList, SavegameMetadata};
 pub use settings::{AppSettings, SettingValue};
-pub use store::{SaveStore, StoreError, default_saves_dir, upstream_saves_dir};
+pub use store::{Loaded, SaveStore, StoreError, default_saves_dir, upstream_saves_dir};

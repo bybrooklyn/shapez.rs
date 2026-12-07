@@ -23,6 +23,9 @@ port, **not** a new or "inspired" factory game.
 
 - Near-perfect behavioral and visual parity with upstream.
 - Compatibility with existing unmodded shapez save files (version 1010).
+  shapez.rs keeps its own games as readable text (`savegame-{id}.shapez` in
+  `~/.config/shapez.rs/saves` on Linux), with backups and repair; CE's
+  `.bin` files open, import and export as before.
 - Full base game + Puzzle DLC (subject to asset/service access).
 - Native desktop (Windows/Linux/macOS), browser via WebAssembly, and mobile
   where practical — one shared Rust codebase.
@@ -56,6 +59,12 @@ git submodule update --init
 cargo run --release -p shapez-app
 # The pictures are built into target/release/shapez, so that one file runs
 # from anywhere; the submodule is only needed to build it.
+
+# Benchmark the simulation without a window (see docs/PERFORMANCE.md)
+cargo run --release -p shapez-app -- --bench 30
+
+# Repair a damaged savegame file (writes NAME-repaired.shapez next to it)
+cargo run --release -p shapez-app -- --repair path/to/savegame.shapez
 
 # Run the test suite (unit + differential parity tests + scripted play)
 cargo test

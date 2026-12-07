@@ -878,12 +878,12 @@ impl MainMenu {
                 None
             }
             Target::Download(i) => {
-                // `downloadGame`: the file as stored, once it reads.
+                // `downloadGame`: upstream's file (which shapez CE imports),
+                // once the game reads.
                 let game = &self.games()[i];
                 let id = game.internal_id.clone();
                 let filename = format!("{}.bin", game.name.as_deref().unwrap_or("unnamed"));
-                self.store.read(&id).ok()?;
-                let bytes = std::fs::read(self.store.path_of(&id)).ok()?;
+                let bytes = self.store.export(&id).ok()?;
                 Some(MenuAction::Download { filename, bytes })
             }
         }

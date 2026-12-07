@@ -116,11 +116,14 @@ fn a_savegame_folder_saves_loads_renames_and_deletes() {
     }
     let extras = SaveExtras::default();
     let id = store.create(&world, &extras).unwrap();
-    assert!(dir.join(format!("savegame-{id}.bin")).exists());
+    store.flush().unwrap();
+    assert!(dir.join(format!("savegame-{id}.shapez")).exists());
+    assert!(dir.join("savegames.json").exists());
     assert_eq!(store.savegames()[0].level, 1);
 
-    let (loaded, loaded_extras) = store.load(&id, 60.0).unwrap();
-    assert_eq!(loaded.to_dump(&loaded_extras), world.to_dump(&extras));
+    let loaded = store.load(&id, 60.0).unwrap();
+    assert!(loaded.report.is_empty());
+    assert_eq!(loaded.world.to_dump(&loaded.extras), world.to_dump(&extras));
 
     store.rename(&id, Some("first factory".into())).unwrap();
     let reopened = SaveStore::open(&dir).unwrap();
@@ -135,7 +138,8 @@ fn a_savegame_folder_saves_loads_renames_and_deletes() {
     store.load(&imported, 60.0).unwrap();
 
     store.delete(&id).unwrap();
-    assert!(!dir.join(format!("savegame-{id}.bin")).exists());
+    assert!(!dir.join(format!("savegame-{id}.shapez")).exists());
+    assert!(!store.backups_of(&id).exists());
     assert!(matches!(store.load(&id, 60.0), Err(StoreError::Io(..))));
     assert_eq!(SaveStore::open(&dir).unwrap().savegames().len(), 1);
     // No temporary files are left behind.
@@ -159,6 +163,7 @@ fn keeps_only_the_thirty_newest() {
         std::thread::sleep(std::time::Duration::from_millis(2));
     }
     assert_eq!(store.savegames().len(), 30);
+    store.flush().unwrap();
     for old in &ids[..2] {
         assert!(!store.path_of(old).exists(), "oldest savegames are deleted");
     }
@@ -204,4 +209,191 @@ fn reads_app_settings_written_by_upstream() {
     // Written back, it's the same settings in the same order.
     let again = shapez_save::file::unpack(&s.to_bytes()).unwrap();
     assert_eq!(again, shapez_save::file::unpack(&bytes).unwrap());
+}
+
+/// Each piece of the store's work, on a small game.
+fn small_game(ticks: u32) -> World {
+    let mut world = World::new_game(1234, 60.0, Default::default());
+    for _ in 0..ticks {
+        world.tick();
+    }
+    world
+}
+
+#[test]
+fn a_folder_from_shapez_ce_opens_and_moves_to_text_when_saved() {
+    let dir = temp_dir("legacy");
+    std::fs::create_dir_all(&dir).unwrap();
+    // A CE folder: the list and one game, both upstream's binary files.
+    let mut list = SavegameList::default();
+    list.savegames.push(shapez_save::SavegameMetadata {
+        internal_id: "ce-game".into(),
+        last_update: 5.0,
+        version: 1010,
+        level: 1,
+        name: Some("from ce".into()),
+    });
+    std::fs::write(dir.join("savegames.bin"), list.to_bytes()).unwrap();
+    std::fs::write(dir.join("savegame-ce-game.bin"), fixture("savegame_ce.bin")).unwrap();
+
+    let mut store = SaveStore::open(&dir).unwrap();
+    assert_eq!(store.savegames()[0].name.as_deref(), Some("from ce"));
+    let loaded = store.load("ce-game", 60.0).unwrap();
+    assert!(loaded.report.is_empty());
+    store
+        .save("ce-game", &loaded.world, &loaded.extras)
+        .unwrap();
+    store.flush().unwrap();
+    assert!(dir.join("savegame-ce-game.shapez").exists());
+    assert!(!dir.join("savegame-ce-game.bin").exists());
+    assert!(store.backups_of("ce-game").join("original.bin").exists());
+    // The list is text now, names kept; the old list is left alone.
+    let reopened = SaveStore::open(&dir).unwrap();
+    assert_eq!(reopened.savegames()[0].name.as_deref(), Some("from ce"));
+    assert!(dir.join("savegames.bin").exists());
+    // Export is still upstream's file, which CE imports.
+    let exported = store.export("ce-game").unwrap();
+    let back = SavegameData::from_bytes(&exported).unwrap();
+    assert_eq!(back.dump, Some(loaded.world.to_dump(&loaded.extras)));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn saving_keeps_the_previous_save_and_timed_snapshots() {
+    let dir = temp_dir("backups");
+    let mut store = SaveStore::open(&dir).unwrap();
+    let world = small_game(10);
+    let id = store.create(&world, &SaveExtras::default()).unwrap();
+    for _ in 0..3 {
+        store.save(&id, &world, &SaveExtras::default()).unwrap();
+    }
+    store.flush().unwrap();
+    let backups = store.backups_of(&id);
+    assert!(backups.join("previous.shapez").exists());
+    // Saved within a minute: one snapshot so far.
+    let snapshots = std::fs::read_dir(&backups)
+        .unwrap()
+        .filter(|e| {
+            let name = e.as_ref().unwrap().file_name().into_string().unwrap();
+            name.chars().next().unwrap().is_ascii_digit()
+        })
+        .count();
+    assert_eq!(snapshots, 1);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_damaged_save_is_repaired_and_kept_as_it_was() {
+    let dir = temp_dir("damaged");
+    let mut store = SaveStore::open(&dir).unwrap();
+    let imported = store.import(&fixture("savegame_ce.bin")).unwrap();
+    let path = store.path_of(&imported);
+    let text = std::fs::read_to_string(&path).unwrap();
+    let n = text.lines().filter(|l| l.starts_with("{\"uid\":")).count();
+    // Damage one building's line (not a belt's: belts are codes 1 to 3).
+    let victim = text
+        .lines()
+        .find(|l| {
+            l.starts_with("{\"uid\":")
+                && !l.contains("\"code\":1,")
+                && !l.contains("\"code\":2,")
+                && !l.contains("\"code\":3,")
+        })
+        .unwrap()
+        .to_owned();
+    std::fs::write(&path, text.replace(&victim, &victim[..victim.len() / 2])).unwrap();
+
+    let loaded = store.load(&imported, 60.0).unwrap();
+    assert_eq!(loaded.world.entities.len(), n - 1);
+    assert_eq!(
+        loaded.report,
+        vec!["1 building could not be read".to_string()]
+    );
+    store.flush().unwrap();
+    let kept: Vec<String> = std::fs::read_dir(store.backups_of(&imported))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .filter(|n| n.starts_with("damaged-"))
+        .collect();
+    assert_eq!(kept.len(), 1, "the damaged file is kept");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_lost_or_unreadable_save_falls_back_to_its_backup() {
+    let dir = temp_dir("fallback");
+    let mut store = SaveStore::open(&dir).unwrap();
+    let first = small_game(60);
+    let id = store.create(&first, &SaveExtras::default()).unwrap();
+    store
+        .save(&id, &small_game(120), &SaveExtras::default())
+        .unwrap();
+    store.flush().unwrap();
+    let path = store.path_of(&id);
+
+    // Garbage in place of the save: the save before it loads.
+    std::fs::write(&path, b"\x00\x01 not a save").unwrap();
+    let loaded = store.load(&id, 60.0).unwrap();
+    assert_eq!(
+        loaded.world.to_dump(&loaded.extras),
+        first.to_dump(&SaveExtras::default())
+    );
+    assert!(
+        loaded.report[0].starts_with("the save file could not be read, so the backup from"),
+        "{:?}",
+        loaded.report
+    );
+
+    // The file gone altogether.
+    std::fs::remove_file(&path).unwrap();
+    let loaded = store.load(&id, 60.0).unwrap();
+    assert!(
+        loaded.report[0].starts_with("the save file is missing"),
+        "{:?}",
+        loaded.report
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_lost_list_is_rebuilt_from_the_games() {
+    let dir = temp_dir("lostlist");
+    let mut store = SaveStore::open(&dir).unwrap();
+    let a = store
+        .create(&small_game(1), &SaveExtras::default())
+        .unwrap();
+    let b = store.import(&fixture("savegame_ce.bin")).unwrap();
+    store.flush().unwrap();
+    drop(store);
+    std::fs::write(
+        dir.join("savegames.json"),
+        "{\"version\": 1002, \"savegames\": [\n{\"inter",
+    )
+    .unwrap();
+    let store = SaveStore::open(&dir).unwrap();
+    let mut ids: Vec<&str> = store
+        .savegames()
+        .iter()
+        .map(|g| g.internal_id.as_str())
+        .collect();
+    ids.sort();
+    let mut expected = vec![a.as_str(), b.as_str()];
+    expected.sort();
+    assert_eq!(ids, expected);
+    assert!(store.load(&b, 60.0).is_ok());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn imports_take_shapez_files_too() {
+    let dir = temp_dir("import-text");
+    let mut store = SaveStore::open(&dir).unwrap();
+    let id = store.import(&fixture("savegame_ce.bin")).unwrap();
+    let text = std::fs::read(store.path_of(&id)).unwrap();
+    let again = store.import(&text).unwrap();
+    assert_eq!(
+        store.read(&again).unwrap().dump,
+        store.read(&id).unwrap().dump
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
 }
