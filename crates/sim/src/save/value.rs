@@ -20,10 +20,14 @@ pub enum Value {
     Object(Object),
 }
 
+/// An object's key: borrowed for the fixed names a dump writes (no
+/// allocation per field), owned for keys read from a file or made up.
+pub type Key = std::borrow::Cow<'static, str>;
+
 /// A plain JS object (`{}`), in JS property order.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Object {
-    entries: Vec<(String, Value)>,
+    entries: Vec<(Key, Value)>,
 }
 
 /// Whether `key` is an array index (a canonical decimal integer below
@@ -45,7 +49,7 @@ impl Object {
     }
 
     /// `obj[key] = value`.
-    pub fn insert(&mut self, key: impl Into<String>, value: Value) {
+    pub fn insert(&mut self, key: impl Into<Key>, value: Value) {
         let key = key.into();
         if let Some(entry) = self.entries.iter_mut().find(|(k, _)| *k == key) {
             entry.1 = value;
@@ -65,7 +69,7 @@ impl Object {
     }
 
     /// Builder form of [`Object::insert`].
-    pub fn with(mut self, key: impl Into<String>, value: Value) -> Object {
+    pub fn with(mut self, key: impl Into<Key>, value: Value) -> Object {
         self.insert(key, value);
         self
     }
@@ -102,18 +106,18 @@ impl Object {
 
     /// Entries in JS property order (`for (const key in obj)`).
     pub fn iter(&self) -> impl Iterator<Item = (&str, &Value)> {
-        self.entries.iter().map(|(k, v)| (k.as_str(), v))
+        self.entries.iter().map(|(k, v)| (k.as_ref(), v))
     }
 
     pub fn keys(&self) -> impl Iterator<Item = &str> {
-        self.entries.iter().map(|(k, _)| k.as_str())
+        self.entries.iter().map(|(k, _)| k.as_ref())
     }
 
     /// Like [`Object::insert`] for a key known not to be present yet and
     /// not an array index (the decoder's fast path).
     pub(crate) fn push_unchecked(&mut self, key: String, value: Value) {
         debug_assert!(array_index(&key).is_none());
-        self.entries.push((key, value));
+        self.entries.push((Key::Owned(key), value));
     }
 
     pub(crate) fn is_array_index(key: &str) -> bool {

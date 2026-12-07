@@ -175,7 +175,7 @@ fn fix(dump: &mut Value, error: &LoadError) -> Option<String> {
         "time" => {
             let field = key(&steps, 1);
             match top.get_mut("time").and_then(Value::as_object_mut) {
-                Some(time) if field.is_some() => time.insert(field?, 0.0.into()),
+                Some(time) if field.is_some() => time.insert(field?.to_owned(), 0.0.into()),
                 _ => {
                     top.insert(
                         "time",
@@ -313,7 +313,7 @@ fn fix_hub_goals(top: &mut Object, steps: &[Step<'_>], error: &LoadError) -> Opt
                     .nth(1)
                     .and_then(|r| r.trim_end_matches(')').parse::<u64>().ok());
                 if let Some(last) = last {
-                    levels.insert(upgrade, last.into());
+                    levels.insert(upgrade.to_owned(), last.into());
                     return Some(format!(
                         "the {upgrade} upgrade was past its last tier and was set to it"
                     ));

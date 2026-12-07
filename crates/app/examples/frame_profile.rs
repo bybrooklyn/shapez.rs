@@ -168,9 +168,20 @@ fn main() {
 
     // A save (the autosave runs one inside a frame every two minutes), then
     // one with a 160 x 120 field of belts placed.
-    let t = Instant::now();
-    game.save().expect("save");
-    println!("save: {:.1} ms", t.elapsed().as_secs_f64() * 1000.0);
+    // Three, each after the last one's file is written (autosaves are two
+    // minutes apart): the first is cold (fresh allocations).
+    let mut saves = Vec::new();
+    for _ in 0..3 {
+        let t = Instant::now();
+        game.save().expect("save");
+        saves.push(format!("{:.1}", t.elapsed().as_secs_f64() * 1000.0));
+        game.flush_saves().expect("flush");
+        for _ in 0..30 {
+            game.frame(FRAME);
+            game.draw();
+        }
+    }
+    println!("save: {} ms", saves.join(" / "));
     if std::env::var_os("PROFILE_BIG").is_some() {
         use shapez_sim::building::{MetaBuilding, Variant};
         use shapez_sim::{Rotation, TileVec};
