@@ -63,3 +63,34 @@ cost more the more buildings there were, whatever they were. A profile
    component's list in place instead of copying it each tick, empty belt
    paths are skipped without being checked out, and the belt system no
    longer clones its path order every tick.
+
+## Frame hitches
+
+`frame_profile` (`crates/app/examples/frame_profile.rs`) plays the game at
+1280x720 with no window and times every frame of a camera run: zoom out to
+the map overview, settle, pan across it, zoom back in, then the pause menu
+(its backdrop blur) and the shop. `PROFILE_FACTORY=30` puts the benchmark's
+side-30 factory (29,098 buildings, items moving) under the camera, `--gpu`
+also renders each frame on the GPU (here lavapipe, a software rasterizer:
+the weak-GPU case), and `PROFILE_VERBOSE=1` prints every frame. It also
+times three saves of the factory, each after the last file is written.
+
+December 2026 pass, side 30, same machine (CPU frame + draw unless noted):
+
+| Hitch | Before | After | Fix |
+|---|---|---|---|
+| Tutorial GIF frame change | 3.4 ms, plus a 45 ms decode when shown | 0.4 ms | Frames decoded and scaled once, on a thread |
+| Overview pan, worst frame | 10.2 ms (up to 18 aggregates, 4 MB, uploaded in a frame) | 4.0 ms (at most 3) | The aggregates just outside the view are made 2 a frame ahead of time |
+| Zoom out, worst frame | 9.6 ms | 6.0 ms | Same |
+| Autosave (in a frame) | 30-33 ms cold, 18-20 warm | 20-21 cold, 12-13 warm | Savegame keys borrowed, not allocated per field |
+| Software GPU, pan frames over 16.7 ms | 49 of 240 | 0 of 240 | The above |
+| Software GPU, pause menu frame | 53.6 ms | 42.9 ms | Blur weights precomputed, two texels per linear sample |
+
+Checked and fine: shaders and pipelines are made at start-up, not on first
+use; the atlas wasn't reset once in the run; sound effects are decoded once
+on a loader thread and music is read on its own thread; a sim tick is
+0.13 ms. On lavapipe the blur still costs about 30 ms at 1280x720 (CE's
+`backdrop-filter` is as costly on a software GPU); on a real GPU it is well
+under a millisecond. Two saves started while the last one is still being
+written contend for the allocator (70-150 ms); autosaves are two minutes
+apart, so it doesn't arise in play.
