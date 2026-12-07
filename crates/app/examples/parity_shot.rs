@@ -1,7 +1,7 @@
 //! Screenshots for comparing shapez.rs with upstream, frame for frame.
 //!
 //! - `parity_shot save SCENE SAVES_DIR` writes a savegame in upstream's
-//!   format (scenes: `fresh`, `factory`, `blueprints`, `wires`), and with `$PARITY_SETTINGS` set
+//!   format (scenes: `fresh`, `factory`, `bench`, `blueprints`, `wires`), and with `$PARITY_SETTINGS` set
 //!   (`id=value,...`) the app settings beside it.
 //! - `$PARITY_OPEN` (`shop`, `statistics`, `signal`, `viewer:KEY`) opens that dialog for
 //!   the shot; `$PARITY_LAYER=wires` shows the wires layer.
@@ -45,6 +45,17 @@ fn save(scene: &str, dir: PathBuf) {
     match scene {
         "fresh" => {}
         "factory" => build_demo_factory(&mut game.world),
+        // `shapez --bench`'s factory of side x side belt loops ($BENCH_SIDE,
+        // 30: about 29,000 buildings, items moving), for resource use.
+        "bench" => {
+            let side = std::env::var("BENCH_SIDE")
+                .ok()
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(30);
+            for op in shapez_sim::bench::build(side) {
+                shapez_sim::bench::apply(&mut game.world, &op);
+            }
+        }
         // Blueprints unlocked, with 30 blueprint shapes in the hub.
         "blueprints" => {
             let goals = &mut game.world.hub_goals;

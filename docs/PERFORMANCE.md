@@ -101,6 +101,47 @@ in any channel. On a real GPU any of these is well under a millisecond; there a 
 written contend for the allocator (70-150 ms); autosaves are two minutes
 apart, so it doesn't arise in play.
 
+## Resource use against CE
+
+`tools/bench/resources/run.py` starts shapez.rs and CE's packaged Linux
+build (Electron) on the same savegames at 1280x720 on one X display, and
+reads startup time, memory (PSS, the whole process tree: CE is 7
+processes) and CPU over 20 seconds after an 8 second settle. "Fresh" is a
+new game; "bench" is `shapez --bench`'s side-30 factory (29,098 buildings,
+items moving), written for both by `parity_shot save bench`. December 7
+2026, a 4-core cloud machine, no sound device for either:
+
+| | shapez.rs | CE 1.6.0 (Electron) |
+|---|---|---|
+| Download (Linux, gzip) | 26 MB, one file | 247 MB |
+| On disk | 39 MB, one file | 415 MB, a folder |
+| Start to the main menu | 0.39 s | 1.31 s |
+| Start into the fresh game | 0.31 s | 1.89 s |
+| Start into the bench factory | 0.59 s | 2.10 s |
+| Memory, main menu | 261 MB | 436 MB |
+| Memory, fresh game | 256 MB | 481 MB |
+| Memory, bench factory | 312 MB | 621 MB |
+
+This machine has no GPU, so both draw in software: shapez.rs through
+lavapipe (Vulkan on the CPU), CE through Chromium's own. That makes the
+CPU figures about drawing, not the game: in the bench factory shapez.rs
+used 290% of a core at 60 frames a second and CE 97% at 60, in the main
+menu 265% at 25 frames and CE 118% at 43. shapez.rs draws every pixel
+through a GPU pipeline each frame, which a software driver does slowly; a
+real GPU does it for almost no CPU. What the game itself costs a frame
+(simulation and building the draw list) is 2 to 3 ms (`frame_profile`),
+about 15% of one core at 60 frames. The memory figures also hold the
+software driver's copies of the textures, which a GPU keeps in its own
+memory, for both.
+
+Measuring this found that where the screen doesn't hold frames back (vsync
+off in the driver, a virtual display), shapez.rs drew as fast as it could
+(86 frames a second in the fresh game), where a browser draws one per
+refresh. A frame that comes back in under three quarters of a refresh now
+waits out the rest of it (`Running::next_frame_at`; a display that reports
+no rate counts as 60 Hz, as in a browser). With vsync working, as on a
+normal desktop, nothing changes.
+
 ## Smoothness: why upstream felt more fluid
 
 Upstream advances the game by the time `requestAnimationFrame` hands it,

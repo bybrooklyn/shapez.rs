@@ -56,6 +56,11 @@ impl Pacer {
             .map(|hz| 1000.0 / hz);
     }
 
+    /// The display's reported refresh period (ms), if it reports one.
+    pub fn reported_period(&self) -> Option<f64> {
+        self.reported
+    }
+
     /// Updates the estimate with a measured frame time.
     fn estimate(&mut self, dt: f64) {
         match self.estimate {

@@ -65,6 +65,9 @@ struct Running {
     visible: bool,
     /// `AnimationFrame.bgLastTime`.
     last_background: Instant,
+    /// The next frame waits for this moment (the screen didn't hold the
+    /// last one back): see [`Running::next_frame_at`].
+    frame_due: Option<Instant>,
     frames: u64,
     /// Wheel movement since the last frame, browser sign (negative zooms
     /// in). Chromium sends at most one wheel event per frame, the deltas
@@ -323,6 +326,7 @@ async fn start(window: Arc<Window>, options: WindowOptions) -> Result<Running, S
         last_frame: Instant::now(),
         visible: true,
         last_background: Instant::now(),
+        frame_due: None,
         frames: 0,
         wheel_delta: 0.0,
         pending_cursor: None,
@@ -525,6 +529,24 @@ impl Running {
         }
     }
 
+    /// When the next frame may start, if not right away. A browser draws
+    /// at most one frame a refresh; here a frame waits for the screen
+    /// (vsync), except where the screen doesn't hold frames back (vsync
+    /// off in the driver, a virtual display): a frame that came back in
+    /// well under a refresh then waits out the rest of it, so the game
+    /// doesn't draw frames nobody sees and spin the CPU and GPU. A display
+    /// that reports no rate is taken as 60 Hz, as a browser does. In the
+    /// browser `requestAnimationFrame` does all this.
+    fn next_frame_at(&self) -> Option<Instant> {
+        if cfg!(target_arch = "wasm32") {
+            return None;
+        }
+        let ms = self.pacer.reported_period().unwrap_or(1000.0 / 60.0);
+        let period = Duration::from_secs_f64(ms / 1000.0);
+        let due = self.last_frame + period;
+        (self.last_frame.elapsed() < period.mul_f64(0.75)).then_some(due)
+    }
+
     fn redraw(&mut self) {
         let now = Instant::now();
         let dt = self.pacer.pace(frame_dt(self.last_frame, now));
@@ -657,6 +679,15 @@ impl ApplicationHandler for App {
     fn new_events(&mut self, event_loop: &ActiveEventLoop, cause: winit::event::StartCause) {
         let Some(r) = &mut self.running else { return };
         if let winit::event::StartCause::ResumeTimeReached { .. } = cause
+            && r.visible
+            && let Some(due) = r.frame_due
+            && Instant::now() >= due
+        {
+            r.frame_due = None;
+            event_loop.set_control_flow(ControlFlow::Wait);
+            r.window.request_redraw();
+        }
+        if let winit::event::StartCause::ResumeTimeReached { .. } = cause
             && !r.visible
         {
             r.background_tick();
@@ -718,6 +749,7 @@ impl ApplicationHandler for App {
                         .set_control_flow(ControlFlow::WaitUntil(Instant::now() + BACKGROUND_TICK));
                 } else {
                     // Frames take over again (`onFrameEmitted`).
+                    r.frame_due = None;
                     event_loop.set_control_flow(ControlFlow::Wait);
                     r.last_frame = Instant::now();
                     r.pacer.reset();
@@ -822,7 +854,13 @@ impl ApplicationHandler for App {
                     event_loop.exit();
                     return;
                 }
-                r.window.request_redraw();
+                match r.next_frame_at() {
+                    Some(due) => {
+                        r.frame_due = Some(due);
+                        event_loop.set_control_flow(ControlFlow::WaitUntil(due));
+                    }
+                    None => r.window.request_redraw(),
+                }
             }
             _ => {}
         }
