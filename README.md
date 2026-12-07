@@ -67,6 +67,10 @@ from the game folder doesn't work in the browser yet.
 It has been played in Chromium on both WebGPU and WebGL 2: starting a game,
 building, saving, reloading and continuing.
 
+`.github/workflows/pages.yml` publishes this build on GitHub Pages. It only
+runs when started by hand from the Actions tab, after Pages' source is set
+to GitHub Actions in the repository settings.
+
 ## Controllers
 
 Xbox, PlayStation and Steam Deck controls work. The left stick moves the map
