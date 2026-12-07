@@ -601,7 +601,82 @@ impl std::hash::Hasher for UidHasher {
     }
 }
 
-type UidMap<V> = HashMap<EntityId, V, BuildHasherDefault<UidHasher>>;
+/// A hash map builder for uid keys.
+pub type BuildUidHasher = BuildHasherDefault<UidHasher>;
+
+type UidMap<V> = HashMap<EntityId, V, BuildUidHasher>;
+
+/// Slot numbers by uid: an array indexed by `uid - 10000` (uids are handed
+/// out one by one from 10000), with a hash map for any uid outside it (a
+/// savegame's odd uids).
+#[derive(Debug, Clone, Default)]
+struct UidIndex {
+    dense: Vec<u32>,
+    sparse: UidMap<u32>,
+    len: usize,
+}
+
+impl UidIndex {
+    const BASE: u64 = 10000;
+    /// The most uids the array covers (16 MB of slot numbers).
+    const MAX_DENSE: u64 = 1 << 22;
+    const NONE: u32 = u32::MAX;
+
+    fn dense_index(uid: EntityId) -> Option<usize> {
+        uid.0
+            .checked_sub(Self::BASE)
+            .filter(|&i| i < Self::MAX_DENSE)
+            .map(|i| i as usize)
+    }
+
+    #[inline]
+    fn get(&self, uid: EntityId) -> Option<u32> {
+        match Self::dense_index(uid) {
+            Some(i) => self.dense.get(i).copied().filter(|&s| s != Self::NONE),
+            None => self.sparse.get(&uid).copied(),
+        }
+    }
+
+    fn contains(&self, uid: EntityId) -> bool {
+        self.get(uid).is_some()
+    }
+
+    fn insert(&mut self, uid: EntityId, slot: u32) {
+        let fresh = match Self::dense_index(uid) {
+            Some(i) => {
+                if i >= self.dense.len() {
+                    self.dense.resize(i + 1, Self::NONE);
+                }
+                std::mem::replace(&mut self.dense[i], slot) == Self::NONE
+            }
+            None => self.sparse.insert(uid, slot).is_none(),
+        };
+        if fresh {
+            self.len += 1;
+        }
+    }
+
+    fn remove(&mut self, uid: EntityId) -> Option<u32> {
+        let old = match Self::dense_index(uid) {
+            Some(i) => self
+                .dense
+                .get_mut(i)
+                .map(|s| std::mem::replace(s, Self::NONE))
+                .filter(|&s| s != Self::NONE),
+            None => self.sparse.remove(&uid),
+        };
+        if old.is_some() {
+            self.len -= 1;
+        }
+        old
+    }
+
+    fn clear(&mut self) {
+        self.dense.fill(Self::NONE);
+        self.sparse.clear();
+        self.len = 0;
+    }
+}
 
 /// `EntityManager`: owns all registered entities.
 ///
@@ -617,7 +692,7 @@ pub struct EntityManager {
     slots: Vec<Option<Entity>>,
     /// The uid of each slot (also the removed ones'), ascending.
     slot_uids: Vec<EntityId>,
-    slot_of: UidMap<u32>,
+    slot_of: UidIndex,
     /// Per component (in [`Component::ALL`] order), the uids having it,
     /// ascending.
     by_component: [Vec<EntityId>; Component::ALL.len()],
@@ -629,7 +704,7 @@ impl Default for EntityManager {
         EntityManager {
             slots: Vec::new(),
             slot_uids: Vec::new(),
-            slot_of: UidMap::default(),
+            slot_of: UidIndex::default(),
             by_component: Default::default(),
             next_uid: 10000,
         }
@@ -665,7 +740,7 @@ impl EntityManager {
     /// component's presence is indexed here (its contents may change later).
     pub fn register(&mut self, mut entity: Entity, uid: EntityId) {
         assert!(
-            !self.slot_of.contains_key(&uid),
+            !self.slot_of.contains(uid),
             "Entity uid already taken: {}",
             uid.0
         );
@@ -704,7 +779,7 @@ impl EntityManager {
     /// Removes the entity (the `processDestroyList` step); the caller
     /// dispatches `entityDestroyed` with the returned entity.
     pub fn unregister(&mut self, uid: EntityId) -> Option<Entity> {
-        let slot = self.slot_of.remove(&uid)? as usize;
+        let slot = self.slot_of.remove(uid)? as usize;
         let entity = self.slots[slot].take().expect("a slot in the map is full");
         for (i, c) in Component::ALL.into_iter().enumerate() {
             if entity.has(c) {
@@ -715,7 +790,7 @@ impl EntityManager {
             }
         }
         // Compact once at least half the slots are holes.
-        let holes = self.slots.len() - self.slot_of.len();
+        let holes = self.slots.len() - self.slot_of.len;
         if holes >= 64 && holes * 2 >= self.slots.len() {
             self.compact();
         }
@@ -737,22 +812,22 @@ impl EntityManager {
     /// `findByUid(uid, false)`.
     #[inline]
     pub fn get(&self, uid: EntityId) -> Option<&Entity> {
-        let slot = *self.slot_of.get(&uid)?;
+        let slot = self.slot_of.get(uid)?;
         self.slots[slot as usize].as_ref()
     }
 
     #[inline]
     pub fn get_mut(&mut self, uid: EntityId) -> Option<&mut Entity> {
-        let slot = *self.slot_of.get(&uid)?;
+        let slot = self.slot_of.get(uid)?;
         self.slots[slot as usize].as_mut()
     }
 
     pub fn len(&self) -> usize {
-        self.slot_of.len()
+        self.slot_of.len
     }
 
     pub fn is_empty(&self) -> bool {
-        self.slot_of.is_empty()
+        self.slot_of.len == 0
     }
 
     /// All entities in upstream iteration order.
@@ -782,7 +857,7 @@ impl EntityManager {
         } = self;
         let slots_of = by_component[c as usize]
             .iter()
-            .map(|id| slot_of[id] as usize);
+            .map(|&id| slot_of.get(id).expect("a listed entity exists") as usize);
         PickMut {
             rest: slots.as_mut_slice(),
             offset: 0,
@@ -817,7 +892,7 @@ impl EntityManager {
         }
         for (i, slot) in self.slots.iter().enumerate() {
             if let Some(e) = slot {
-                assert_eq!(self.slot_of.get(&e.uid), Some(&(i as u32)));
+                assert_eq!(self.slot_of.get(e.uid), Some(i as u32));
                 assert_eq!(self.slot_uids[i], e.uid);
             }
         }

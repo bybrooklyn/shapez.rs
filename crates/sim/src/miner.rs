@@ -32,8 +32,10 @@ impl World {
     /// `MinerSystem.update()`.
     pub(crate) fn miner_update(&mut self) {
         let mining_speed = self.improvements.miner_base_speed();
-        let ids: Vec<EntityId> = self.entities.with(crate::entity::Component::Miner).to_vec();
-        for id in ids {
+        // Entities only come and go through placement and removal, never
+        // during an update, so the list holds still.
+        for i in 0..self.entities.with(crate::entity::Component::Miner).len() {
+            let id = self.entities.with(crate::entity::Component::Miner)[i];
             let needs_recompute = self.miner_needs_recompute;
             let (origin, cached) = {
                 let e = self.entities.get_mut(id).expect("listed");
@@ -185,11 +187,10 @@ impl World {
     /// first free ejector slot per tick. (The overlay fade and the wired pin
     /// values it also sets are render and wire state.)
     pub(crate) fn storage_update(&mut self) {
-        let ids: Vec<EntityId> = self
-            .entities
-            .with(crate::entity::Component::Storage)
-            .to_vec();
-        for id in ids {
+        // Entities only come and go through placement and removal, never
+        // during an update, so the list holds still.
+        for i in 0..self.entities.with(crate::entity::Component::Storage).len() {
+            let id = self.entities.with(crate::entity::Component::Storage)[i];
             let entity = self.entities.get_mut(id).expect("listed");
             let storage = entity.storage.as_mut().expect("listed");
             if let Some(stored) = storage.stored_item

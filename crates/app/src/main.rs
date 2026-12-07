@@ -656,7 +656,7 @@ fn headless() -> bool {
     };
     match args.first().map(String::as_str) {
         Some("--bench") => {
-            let report = shapez_sim::bench::run(num(1, 30) as i32, num(2, 600));
+            let report = shapez_sim::bench::run(num(1, 30) as i32, num(2, 3000));
             println!("{report}");
             true
         }

@@ -102,11 +102,16 @@ impl World {
             self.underground_recompute_area(area);
         }
         let now = self.time.now();
-        let ids: Vec<EntityId> = self
+        // Entities only come and go through placement and removal, never
+        // during an update, so the list holds still.
+        for i in 0..self
             .entities
             .with(crate::entity::Component::UndergroundBelt)
-            .to_vec();
-        for id in ids {
+            .len()
+        {
+            let id = self
+                .entities
+                .with(crate::entity::Component::UndergroundBelt)[i];
             let mode = self
                 .entities
                 .get(id)

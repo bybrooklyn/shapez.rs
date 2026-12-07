@@ -862,13 +862,11 @@ impl World {
     /// `BeltSystem.update()`: advances every path by one tick, in order.
     pub fn belt_update(&mut self) {
         let speed = self.belt_progress_per_tick();
-        let ids = self.belts.order.clone();
-        for id in ids {
-            // A path can only disappear through placement/removal, never
-            // during an update, but be defensive.
-            if self.belts.exists(id) {
-                self.belt_update_path(id, speed);
-            }
+        // Paths only come and go through placement and removal, never
+        // during an update, so the order holds still.
+        for i in 0..self.belts.order.len() {
+            let id = self.belts.order[i];
+            self.belt_update_path(id, speed);
         }
     }
 
@@ -925,11 +923,10 @@ impl World {
 
     /// `BeltPath.update()` for one path.
     fn belt_update_path(&mut self, id: PathId, belt_speed: f64) {
-        let mut path = self.belts.take(id);
-        if path.items.is_empty() {
-            self.belts.put(id, path);
+        if self.belts.get(id).items.is_empty() {
             return;
         }
+        let mut path = self.belts.take(id);
         let acceptor = path.bound_acceptor;
 
         let mut is_first_item_processed = true;

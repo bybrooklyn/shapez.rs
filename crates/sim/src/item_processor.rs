@@ -15,7 +15,6 @@
 //! off the next charge, so throughput doesn't depend on the tick rate.
 
 use crate::color::Color;
-use crate::entity::EntityId;
 use crate::item::Item;
 use crate::world::World;
 
@@ -357,11 +356,14 @@ impl World {
         let delta_seconds = self.tickrate.delta_seconds;
         let seed = self.map.seed;
         let now = self.time.now();
-        let ids: Vec<EntityId> = self
+        // Entities only come and go through placement and removal, never
+        // during an update, so the list holds still.
+        for i in 0..self
             .entities
             .with(crate::entity::Component::ItemProcessor)
-            .to_vec();
-        for id in ids {
+            .len()
+        {
+            let id = self.entities.with(crate::entity::Component::ItemProcessor)[i];
             let entity = self.entities.get_mut(id).expect("listed above");
             let processor = entity.item_processor.as_mut().expect("listed above");
 

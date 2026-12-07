@@ -30,19 +30,24 @@ release build, Node 22.
 
 ## Current measurements
 
-| Build | Side 10 (3,233 buildings) | Side 30 (29,100 buildings) |
-|---|---|---|
-| upstream (Node) | 0.046 ms a tick | 0.338 ms a tick |
-| shapez.rs, reference layout | 0.189 ms a tick | 4.642 ms a tick |
-| shapez.rs, entity lists per component | 0.009 ms a tick | 0.160 ms a tick |
+3000 timed ticks after the build (`shapez --bench SIDE`, the default), ms a
+tick; lower is better. Every row ends in the same buildings, belt paths and
+items as upstream.
 
-State hash, 600 timed ticks: side 10 `09602ddbfe9d5ba8`, side 30
-`2c0754a715cdfdfe`.
+| Build | Side 10 (3,233 buildings) | Side 30 (29,100) | Side 60 (116,400) |
+|---|---|---|---|
+| upstream (Node) | 0.053 | 0.426 | 1.988 |
+| shapez.rs, reference layout | BEFORE10 | BEFORE30 | BEFORE60 |
+| shapez.rs, now | 0.008 | 0.115 | 0.733 |
 
-The reference layout was slower than upstream: every system walks every
+State hashes, 3000 ticks: side 10 `1cdc60e7233e69ab`, side 30
+`a1bfc83128c83b1c`, side 60 `37148d1afff7ca2a`. Building and filling side
+30 takes 223 ms (upstream 1411 ms).
+
+The reference layout was slower than upstream: every system walked every
 entity through a `BTreeMap` (upstream keeps a list per component), so a tick
-costs more the more buildings there are, whatever they are. A profile
-(callgrind, side 10) puts 60% of a tick in B-tree traversal.
+cost more the more buildings there were, whatever they were. A profile
+(callgrind, side 10) put 60% of a tick in B-tree traversal.
 
 ## Optimization history
 
@@ -52,3 +57,9 @@ costs more the more buildings there are, whatever they are. A profile
    uid-sorted list of ids per component (upstream's per-system
    `allEntities`), so each system visits only its own entities. The
    differential tests check the lists against the entities after every op.
+2. **No per-tick allocations or hashing in the loops** (side 30: 0.160 to
+   0.083 ms a tick over 600 ticks; same hashes). Uids index an array of
+   slots directly (uids count up from 10000), systems walk their
+   component's list in place instead of copying it each tick, empty belt
+   paths are skipped without being checked out, and the belt system no
+   longer clones its path order every tick.

@@ -18,7 +18,7 @@ if (!opsPath) {
     console.error("usage: upstream_bench.mjs OPS.json [TICKS]");
     process.exit(2);
 }
-const ticks = Number(ticksArg ?? 600);
+const ticks = Number(ticksArg ?? 3000);
 const ops = JSON.parse(readFileSync(opsPath, "utf8"));
 const world = createWorld({ seed: 1234, tickRate: 60 });
 

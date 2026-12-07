@@ -195,11 +195,14 @@ impl World {
         let belt_base_speed = self.improvements.belt_base_speed();
         let belt_progress_per_tick = self.belt_progress_per_tick();
 
-        let ids: Vec<EntityId> = self
+        // Entities only come and go through placement and removal, never
+        // during an update, so the list holds still.
+        for i in 0..self
             .entities
             .with(crate::entity::Component::ItemEjector)
-            .to_vec();
-        for id in ids {
+            .len()
+        {
+            let id = self.entities.with(crate::entity::Component::ItemEjector)[i];
             let num_slots = self
                 .entities
                 .get(id)

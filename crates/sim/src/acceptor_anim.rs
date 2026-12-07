@@ -27,7 +27,7 @@ pub struct ConsumptionAnimation {
 /// held back.
 #[derive(Debug, Clone, Default)]
 pub struct AcceptorAnimations {
-    pub by_entity: HashMap<EntityId, Vec<ConsumptionAnimation>>,
+    pub by_entity: HashMap<EntityId, Vec<ConsumptionAnimation>, crate::entity::BuildUidHasher>,
     /// `accumulatedTicksWhileInMapOverview`.
     pub accumulated_ticks_in_overview: u32,
 }
