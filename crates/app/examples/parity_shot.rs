@@ -239,9 +239,12 @@ fn shot(dir: PathBuf, out: PathBuf, w: u32, h: u32) {
             .set_variant(shapez_sim::building::Variant::from_name(variant).expect("variant"));
     }
     // $PARITY_ZOOM: the camera's zoom level, as run.sh sets upstream's.
-    if let Ok(z) = std::env::var("PARITY_ZOOM") {
+    let zoomed = if let Ok(z) = std::env::var("PARITY_ZOOM") {
         game.camera.zoom = z.parse().expect("PARITY_ZOOM");
-    }
+        true
+    } else {
+        false
+    };
     // $PARITY_CAMERA=x,y: the camera's center in world pixels, as run.sh
     // sets upstream's; the compass then fades in over a hundred frames.
     let moved = if let Ok(c) = std::env::var("PARITY_CAMERA") {
@@ -260,7 +263,8 @@ fn shot(dir: PathBuf, out: PathBuf, w: u32, h: u32) {
     game.draw();
     game.realtime += 1.0;
     game.frame(0.0);
-    if wires {
+    // The map overview fades in over a few frames, as the wires do.
+    if wires || zoomed {
         for _ in 0..60 {
             game.frame(0.0);
         }
