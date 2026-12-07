@@ -331,6 +331,9 @@ pub struct Audio {
     effects: Arc<OnceLock<Effects>>,
     /// The device's sample rate.
     rate: u32,
+    /// Sounds asked for while the effects were still loading (the press
+    /// that opened the device is one), with when.
+    waiting: Vec<(Sound, std::time::Instant)>,
     music: Option<(Music, rodio::Sink)>,
     /// A music file still loading.
     loading: Option<(Music, Receiver<Option<MusicSource>>)>,
@@ -388,6 +391,7 @@ impl Audio {
             stream,
             effects,
             rate,
+            waiting: Vec::new(),
             music: None,
             loading: None,
             current: None,
@@ -417,12 +421,19 @@ impl Audio {
         let Some(stream) = &self.stream else {
             return;
         };
-        // Sounds asked for in the first moments, before the loader is done,
-        // are dropped.
+        let now = std::time::Instant::now();
         let Some(effects) = self.effects.get() else {
+            self.waiting.extend(sounds.into_iter().map(|s| (s, now)));
             return;
         };
-        for sound in sounds {
+        // Sounds that waited on the loader still play if it was quick; a
+        // late click would only confuse.
+        let late = std::time::Duration::from_millis(250);
+        let waited = std::mem::take(&mut self.waiting)
+            .into_iter()
+            .filter(|(_, at)| now.duration_since(*at) < late)
+            .map(|(s, _)| s);
+        for sound in waited.chain(sounds) {
             let Some((_, samples)) = effects.iter().find(|(s, _)| *s == sound) else {
                 continue;
             };

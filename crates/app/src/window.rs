@@ -71,6 +71,13 @@ struct Running {
     /// trackpad's stream of small deltas would otherwise zoom a full step
     /// for each.
     wheel_delta: f64,
+    /// Where the cursor moved to since the game last heard. Chromium sends
+    /// at most one `mousemove` per frame (the moves coalesced), so upstream
+    /// places a dragged belt run and plays its sound once per frame. A
+    /// high-rate mouse sends winit hundreds of moves a second; passing each
+    /// on placed tile by tile and fired up to six placement sounds in the
+    /// same frame, stacked into one loud click.
+    pending_cursor: Option<[f32; 2]>,
     /// `requestImportSavegame`: the loading dialog is drawn first
     /// (`waitNextFrame`), then the file picker opens.
     pick_savegame_after_frame: bool,
@@ -313,6 +320,7 @@ async fn start(window: Arc<Window>, options: WindowOptions) -> Result<Running, S
         last_background: Instant::now(),
         frames: 0,
         wheel_delta: 0.0,
+        pending_cursor: None,
         pick_savegame_after_frame: false,
         picked: Rc::new(RefCell::new(None)),
         pad: Pad::new(),
@@ -467,6 +475,7 @@ impl Running {
         if self.visible {
             return;
         }
+        self.flush_cursor();
         self.shell.background_frame(dt);
         if let Some(audio) = &mut self.audio {
             audio.flush();
@@ -495,10 +504,18 @@ impl Running {
         }
     }
 
+    /// Hands the game the cursor's latest position, if it moved.
+    fn flush_cursor(&mut self) {
+        if let Some(pos) = self.pending_cursor.take() {
+            self.shell.mouse_move(pos);
+        }
+    }
+
     fn redraw(&mut self) {
         let now = Instant::now();
         let dt = frame_dt(self.last_frame, now);
         self.last_frame = now;
+        self.flush_cursor();
         if self.wheel_delta != 0.0 {
             self.shell.wheel(self.wheel_delta);
             self.wheel_delta = 0.0;
@@ -646,6 +663,13 @@ impl ApplicationHandler for App {
         {
             r.audio = Some(Audio::new(&Resources::default_source()));
         }
+        // Anything else the user does happens where the cursor is now.
+        if !matches!(
+            event,
+            WindowEvent::CursorMoved { .. } | WindowEvent::RedrawRequested
+        ) {
+            r.flush_cursor();
+        }
         match event {
             WindowEvent::CloseRequested | WindowEvent::Destroyed => {
                 if let Err(e) = r.shell.save() {
@@ -726,8 +750,7 @@ impl ApplicationHandler for App {
                 let dpr = r.window.scale_factor();
                 // The mouse moved: its own cursor shows again.
                 r.shell.pad_pointer = None;
-                r.shell
-                    .mouse_move([(position.x / dpr) as f32, (position.y / dpr) as f32]);
+                r.pending_cursor = Some([(position.x / dpr) as f32, (position.y / dpr) as f32]);
             }
             WindowEvent::CursorLeft { .. } => r.shell.mouse_left(),
             WindowEvent::MouseInput { state, button, .. } => {
