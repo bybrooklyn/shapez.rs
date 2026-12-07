@@ -673,7 +673,7 @@ impl MetaBuilding {
                         input(1, 1, Direction::Bottom, None),
                     ],
                 });
-                entity.storage = Some(Storage::new(STORAGE_SIZE));
+                entity.storage = Some(Box::new(Storage::new(STORAGE_SIZE)));
                 // WiredPins: two logical ejectors (stored item, full flag).
                 entity.wired_pins = Some(WiredPins::new(&[
                     (TileVec::new(1, 1), Direction::Right, PinType::Ejector),
@@ -832,7 +832,7 @@ impl MetaBuilding {
                         direction: Direction::Right,
                     },
                 ]));
-                entity.filter = Some(Filter::default());
+                entity.filter = Some(Box::new(Filter::default()));
             }
             MetaBuilding::Reader => {
                 entity.wired_pins = Some(WiredPins::new(&[
@@ -845,7 +845,7 @@ impl MetaBuilding {
                 entity.item_ejector = Some(ItemEjector::new(&[top(0)]));
                 entity.item_processor = Some(ItemProcessor::new(ProcessorType::Reader, None, 1));
                 // (BeltUnderlays: render only.)
-                entity.belt_reader = Some(BeltReader::default());
+                entity.belt_reader = Some(Box::new(BeltReader::default()));
             }
             MetaBuilding::ItemProducer => {
                 entity.item_ejector = Some(ItemEjector::new(&[top(0)]));
@@ -863,7 +863,7 @@ impl MetaBuilding {
                     slots: vec![input(0, 0, Direction::Bottom, shape)],
                 });
                 entity.item_processor = Some(ItemProcessor::new(ProcessorType::Goal, None, 1));
-                entity.goal_acceptor = Some(crate::puzzle::GoalAcceptor::default());
+                entity.goal_acceptor = Some(Box::new(crate::puzzle::GoalAcceptor::default()));
             }
             MetaBuilding::Block => {}
         }

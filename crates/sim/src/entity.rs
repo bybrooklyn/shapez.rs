@@ -476,7 +476,7 @@ pub struct Entity {
     pub belt: Option<BeltComponent>,
     pub item_acceptor: Option<ItemAcceptor>,
     pub item_ejector: Option<ItemEjector>,
-    pub storage: Option<Storage>,
+    pub storage: Option<Box<Storage>>,
     pub underground_belt: Option<UndergroundBelt>,
     pub miner: Option<Miner>,
     pub item_processor: Option<ItemProcessor>,
@@ -496,13 +496,13 @@ pub struct Entity {
     /// `LogicGateComponent`.
     pub logic_gate: Option<crate::wires::LogicGateType>,
     /// `BeltReaderComponent`.
-    pub belt_reader: Option<crate::wires::BeltReader>,
+    pub belt_reader: Option<Box<crate::wires::BeltReader>>,
     /// `FilterComponent`.
-    pub filter: Option<crate::wires::Filter>,
+    pub filter: Option<Box<crate::wires::Filter>>,
     /// `DisplayComponent` (a marker).
     pub display: bool,
     /// `GoalAcceptorComponent` (puzzles).
-    pub goal_acceptor: Option<crate::puzzle::GoalAcceptor>,
+    pub goal_acceptor: Option<Box<crate::puzzle::GoalAcceptor>>,
     /// `ItemProducerComponent` (a marker: item and constant producers).
     pub item_producer: bool,
 }

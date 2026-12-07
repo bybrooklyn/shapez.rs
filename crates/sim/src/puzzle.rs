@@ -1285,7 +1285,7 @@ mod tests {
             .get_mut(uid)
             .unwrap()
             .goal_acceptor
-            .as_mut()
+            .as_deref_mut()
             .unwrap() = g;
         // 5 / (3 * 2) seconds after the last delivery, the goal forgets it.
         for _ in 0..(300 * 2) {
