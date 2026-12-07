@@ -71,3 +71,15 @@ translation of OS events (that is `tools/window/drive.sh`).
 
 `MOUSE_X` and `MOUSE_Y` put the pointer at the same spot in both games
 (upstream's default is 640,300; ours has no pointer unless they are set).
+
+## Hover and press frames (`press/`)
+
+`press/press.sh OUT NAME X Y` (main menu and the screens it opens; `CLICKS`
+selects upstream's path there, `PRE` ours) and `press/gpress.sh OUT NAME X Y
+SCENE` (in game; `PARITY_OPEN`, `PARITY_PLACE`) take the same frames from
+both games: idle, 0/40/80/120/200 ms of hover, 0/40/80/120 ms of press,
+held, and just after and 300 ms after dragging off. `press/sheet.py DIR OUT
+x y w h [zoom]` lays them out CE | ours | diff, one row per frame;
+`press/framediff.py DIR x y w h` prints each frame's difference;
+`press/crop.py` compares two images. They expect the dev server on :3005 and
+Xvfb on :99, like the rest of this folder.
