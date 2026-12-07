@@ -9,13 +9,17 @@
 //!
 //! Upstream's build bakes its levels into the encoded files (the effects
 //! at `volume=0.2`, the music at `volume=0.15`, `gulp/sounds.js`) and
-//! downmixes the effects to mono; this plays the raw files with the same
-//! gains.
+//! encodes the effects as mono 22050 Hz mp3. This plays the raw files
+//! with the same gains, and turns each effect into mono at the device's
+//! rate once, through a band-limited filter that keeps what the 22050 Hz
+//! encode keeps. (rodio's own mixer resamples linearly with no filter: the
+//! 96 kHz effects folded back into harsh, clicky noise.) The effects and
+//! the music load on their own threads so nothing stalls a frame.
 
 use std::cell::RefCell;
-use std::fs::File;
-use std::io::BufReader;
 use std::path::PathBuf;
+use std::sync::mpsc::{self, Receiver};
+use std::sync::{Arc, OnceLock};
 
 use shapez_render::resources::Resources;
 
@@ -192,11 +196,144 @@ fn decode_mono(bytes: &[u8]) -> Option<Effect> {
     Some(Effect { rate, samples })
 }
 
+/// The highest frequency upstream's effects keep: they're encoded at
+/// 22050 Hz, and LAME's low-pass sits a little under that rate's Nyquist.
+const EFFECT_CUTOFF_HZ: f32 = 10_500.0;
+/// The filter's half-length, in zero crossings of its sinc.
+const SINC_ZEROS: f64 = 16.0;
+/// Fractional positions the filter is tabulated at.
+const SINC_PHASES: usize = 1024;
+/// Fade at each end of an effect, so a file that starts or stops away
+/// from zero doesn't click.
+const EDGE_FADE_SECONDS: f64 = 0.0015;
+
+/// Resamples mono `samples` from `from` Hz to `to` Hz through a
+/// Blackman-windowed sinc low-pass at `cutoff` Hz (clamped below both
+/// rates' Nyquist).
+fn resample(samples: &[f32], from: u32, to: u32, cutoff: f32) -> Vec<f32> {
+    if samples.is_empty() || from == 0 || to == 0 {
+        return Vec::new();
+    }
+    let nyquist = 0.5 * from.min(to) as f64;
+    let cutoff = (cutoff as f64).min(0.9 * nyquist);
+    // The cutoff in cycles per input sample, and the filter's half-length
+    // in input samples.
+    let fc = cutoff / from as f64;
+    let half = (SINC_ZEROS / (2.0 * fc)).ceil() as i64;
+    let taps = (2 * half) as usize;
+    // table[phase][j]: the tap for input k = floor(t) - half + 1 + j when
+    // t's fraction is phase / SINC_PHASES.
+    let mut table = vec![0f32; (SINC_PHASES + 1) * taps];
+    for phase in 0..=SINC_PHASES {
+        let frac = phase as f64 / SINC_PHASES as f64;
+        let row = &mut table[phase * taps..(phase + 1) * taps];
+        let mut sum = 0.0;
+        for (j, tap) in row.iter_mut().enumerate() {
+            let d = frac + (half - 1 - j as i64) as f64;
+            let x = d / half as f64;
+            let h = if x.abs() >= 1.0 {
+                0.0
+            } else {
+                let w = 0.42
+                    + 0.5 * (std::f64::consts::PI * x).cos()
+                    + 0.08 * (2.0 * std::f64::consts::PI * x).cos();
+                let a = 2.0 * fc * d;
+                let sinc = if a.abs() < 1e-12 {
+                    1.0
+                } else {
+                    (std::f64::consts::PI * a).sin() / (std::f64::consts::PI * a)
+                };
+                2.0 * fc * sinc * w
+            };
+            *tap = h as f32;
+            sum += h;
+        }
+        // Unity gain at DC for every phase.
+        for tap in row.iter_mut() {
+            *tap = (*tap as f64 / sum) as f32;
+        }
+    }
+    let step = from as f64 / to as f64;
+    let len = ((samples.len() as f64) / step).ceil() as usize;
+    let mut out = Vec::with_capacity(len);
+    for n in 0..len {
+        let t = n as f64 * step;
+        let base = t.floor();
+        let phase = ((t - base) * SINC_PHASES as f64).round() as usize;
+        let row = &table[phase * taps..(phase + 1) * taps];
+        let first = base as i64 - half + 1;
+        let mut acc = 0f32;
+        for (j, tap) in row.iter().enumerate() {
+            let k = first + j as i64;
+            if k >= 0 && (k as usize) < samples.len() {
+                acc += samples[k as usize] * tap;
+            }
+        }
+        out.push(acc);
+    }
+    out
+}
+
+/// Fades the first and last [`EDGE_FADE_SECONDS`] in and out.
+fn fade_edges(samples: &mut [f32], rate: u32) {
+    let n = ((rate as f64 * EDGE_FADE_SECONDS) as usize).min(samples.len() / 2);
+    for i in 0..n {
+        let g = 0.5 - 0.5 * (std::f32::consts::PI * i as f32 / n as f32).cos();
+        samples[i] *= g;
+        let last = samples.len() - 1 - i;
+        samples[last] *= g;
+    }
+}
+
+/// An effect ready for the device: mono at `rate`, filtered and faded.
+fn prepare(bytes: &[u8], rate: u32) -> Option<Vec<f32>> {
+    let effect = decode_mono(bytes)?;
+    let mut samples = resample(&effect.samples, effect.rate, rate, EFFECT_CUTOFF_HZ);
+    fade_edges(&mut samples, rate);
+    Some(samples)
+}
+
+/// Opens the default output device with a fixed, roomy buffer (about
+/// 20 ms) where the device takes one: the default can be so small that a
+/// busy frame starves it into crackles. Falls back to rodio's defaults.
+fn open_stream() -> Result<rodio::OutputStream, rodio::StreamError> {
+    use rodio::cpal::traits::{DeviceTrait, HostTrait};
+    let fixed = || -> Option<rodio::OutputStream> {
+        let device = rodio::cpal::default_host().default_output_device()?;
+        let config = device.default_output_config().ok()?;
+        let frames = (config.sample_rate().0 / 50).next_power_of_two();
+        let frames = match config.buffer_size() {
+            rodio::cpal::SupportedBufferSize::Range { min, max } => frames.clamp(*min, *max),
+            rodio::cpal::SupportedBufferSize::Unknown => frames,
+        };
+        rodio::OutputStreamBuilder::from_device(device)
+            .ok()?
+            .with_buffer_size(rodio::cpal::BufferSize::Fixed(frames))
+            .open_stream()
+            .ok()
+    };
+    match fixed() {
+        Some(stream) => Ok(stream),
+        None => rodio::OutputStreamBuilder::open_default_stream(),
+    }
+}
+
+/// Each effect's samples, ready for the device.
+type Effects = Vec<(Sound, Vec<f32>)>;
+
+/// A music file read and decoded off the main thread.
+type MusicSource = rodio::decoder::LoopedDecoder<std::io::Cursor<Vec<u8>>>;
+
 /// The audio device and what plays on it.
 pub struct Audio {
     stream: Option<rodio::OutputStream>,
-    effects: Vec<(Sound, Effect)>,
+    /// The effects at the device's rate, filled by a loader thread.
+    effects: Arc<OnceLock<Effects>>,
+    /// The device's sample rate.
+    rate: u32,
     music: Option<(Music, rodio::Sink)>,
+    /// A music file still loading.
+    loading: Option<(Music, Receiver<Option<MusicSource>>)>,
     /// `currentMusic`, even while no file or device plays it.
     current: Option<Music>,
     sound_volume: f32,
@@ -213,7 +350,7 @@ impl Audio {
     /// Opens the default output device (none: everything stays silent)
     /// and decodes the effects.
     pub fn new(resources: &Resources) -> Audio {
-        let stream = match rodio::OutputStreamBuilder::open_default_stream() {
+        let stream = match open_stream() {
             Ok(mut s) => {
                 s.log_on_drop(false);
                 Some(s)
@@ -223,21 +360,36 @@ impl Audio {
                 None
             }
         };
-        let effects = if stream.is_some() {
-            Sound::ALL
+        let effects = Arc::new(OnceLock::new());
+        let rate = stream.as_ref().map_or(48_000, |s| s.config().sample_rate());
+        if stream.is_some() {
+            let files: Vec<(Sound, Vec<u8>)> = Sound::ALL
                 .iter()
                 .filter_map(|&s| {
                     let bytes = resources.read(&format!("res_raw/sounds/sfx/{}.wav", s.file()))?;
-                    Some((s, decode_mono(&bytes)?))
+                    Some((s, bytes.to_vec()))
                 })
-                .collect()
-        } else {
-            Vec::new()
-        };
+                .collect();
+            let slot = effects.clone();
+            let spawned = std::thread::Builder::new()
+                .name("shapez-sfx".into())
+                .spawn(move || {
+                    let ready = files
+                        .iter()
+                        .filter_map(|(s, bytes)| Some((*s, prepare(bytes, rate)?)))
+                        .collect();
+                    let _ = slot.set(ready);
+                });
+            if spawned.is_err() {
+                eprintln!("shapez: no sound effects: could not start their loader");
+            }
+        }
         Audio {
             stream,
             effects,
+            rate,
             music: None,
+            loading: None,
             current: None,
             sound_volume: 1.0,
             music_volume: 1.0,
@@ -257,21 +409,55 @@ impl Audio {
         }
     }
 
-    /// Plays the sounds asked for since the last frame.
+    /// Plays the sounds asked for since the last frame, and starts music
+    /// that finished loading.
     pub fn flush(&mut self) {
         let sounds = take();
+        self.start_loaded_music();
         let Some(stream) = &self.stream else {
             return;
         };
+        // Sounds asked for in the first moments, before the loader is done,
+        // are dropped.
+        let Some(effects) = self.effects.get() else {
+            return;
+        };
         for sound in sounds {
-            let Some((_, effect)) = self.effects.iter().find(|(s, _)| *s == sound) else {
+            let Some((_, samples)) = effects.iter().find(|(s, _)| *s == sound) else {
                 continue;
             };
             use rodio::Source;
-            let source = rodio::buffer::SamplesBuffer::new(1, effect.rate, effect.samples.clone())
+            let source = rodio::buffer::SamplesBuffer::new(1, self.rate, samples.clone())
                 .amplify(self.sound_volume * EFFECT_GAIN);
             stream.mixer().add(source);
         }
+    }
+
+    /// Plays the music the loader thread finished, if it's still wanted.
+    fn start_loaded_music(&mut self) {
+        let Some((music, rx)) = &self.loading else {
+            return;
+        };
+        let music = *music;
+        let source = match rx.try_recv() {
+            Ok(source) => source,
+            Err(mpsc::TryRecvError::Empty) => return,
+            Err(mpsc::TryRecvError::Disconnected) => None,
+        };
+        self.loading = None;
+        let (Some(stream), Some(source)) = (&self.stream, source) else {
+            return;
+        };
+        if self.current != Some(music) {
+            return;
+        }
+        let sink = rodio::Sink::connect_new(stream.mixer());
+        sink.set_volume(self.music_volume * MUSIC_GAIN);
+        sink.append(source);
+        if !self.visible {
+            sink.pause();
+        }
+        self.music = Some((music, sink));
     }
 
     /// `playThemeMusic(key)`: switches only when the music changes.
@@ -283,26 +469,31 @@ impl Audio {
         if let Some((_, sink)) = self.music.take() {
             sink.stop();
         }
-        let (Some(stream), Some(music)) = (&self.stream, music) else {
+        self.loading = None;
+        let (Some(_), Some(music)) = (&self.stream, music) else {
             return;
         };
         let Some(path) = music_path(music) else {
             return;
         };
-        let Ok(file) = File::open(&path) else {
-            return;
-        };
-        let Ok(source) = rodio::Decoder::new_looped(BufReader::new(file)) else {
-            eprintln!("shapez: could not play {}", path.display());
-            return;
-        };
-        let sink = rodio::Sink::connect_new(stream.mixer());
-        sink.set_volume(self.music_volume * MUSIC_GAIN);
-        sink.append(source);
-        if !self.visible {
-            sink.pause();
+        // Reading and probing a few megabytes of mp3 would stall the frame,
+        // and streaming it from disk on the audio thread can starve the
+        // device; both happen here, once.
+        let (tx, rx) = mpsc::channel();
+        let spawned = std::thread::Builder::new()
+            .name("shapez-music".into())
+            .spawn(move || {
+                let source = std::fs::read(&path)
+                    .ok()
+                    .and_then(|bytes| rodio::Decoder::new_looped(std::io::Cursor::new(bytes)).ok());
+                if source.is_none() {
+                    eprintln!("shapez: could not play {}", path.display());
+                }
+                let _ = tx.send(source);
+            });
+        if spawned.is_ok() {
+            self.loading = Some((music, rx));
         }
-        self.music = Some((music, sink));
     }
 
     /// `onPageRenderableStateChanged`: the music pauses while the window
@@ -346,6 +537,49 @@ mod tests {
                 .unwrap_or_else(|| panic!("{} built in", s.file()));
             let effect = decode_mono(&bytes).expect("decodes");
             assert!(effect.samples.len() > 1000, "{}", s.file());
+        }
+    }
+
+    fn sine(freq: f64, rate: u32, seconds: f64) -> Vec<f32> {
+        (0..(rate as f64 * seconds) as usize)
+            .map(|i| (2.0 * std::f64::consts::PI * freq * i as f64 / rate as f64).sin() as f32)
+            .collect()
+    }
+
+    fn rms(x: &[f32]) -> f32 {
+        // The middle half, away from the edges.
+        let x = &x[x.len() / 4..x.len() * 3 / 4];
+        (x.iter().map(|v| v * v).sum::<f32>() / x.len() as f32).sqrt()
+    }
+
+    #[test]
+    fn resampling_keeps_what_upstreams_encode_keeps_and_drops_the_rest() {
+        for to in [44_100, 48_000] {
+            // A 1 kHz tone survives at full level and the right length.
+            let low = resample(&sine(1000.0, 96_000, 0.2), 96_000, to, EFFECT_CUTOFF_HZ);
+            assert!((low.len() as f64 - to as f64 * 0.2).abs() <= 1.0);
+            assert!((rms(&low) - std::f32::consts::FRAC_1_SQRT_2).abs() < 0.01, "{}", rms(&low));
+            // A 30 kHz tone (above what a 22050 Hz mp3 holds, and what a
+            // linear resampler folds back down into the audible range) is
+            // gone, as is a 16 kHz one.
+            for freq in [16_000.0, 30_000.0] {
+                let high = resample(&sine(freq, 96_000, 0.2), 96_000, to, EFFECT_CUTOFF_HZ);
+                assert!(rms(&high) < 0.003, "{freq} Hz to {to}: {}", rms(&high));
+            }
+        }
+    }
+
+    #[test]
+    fn prepared_effects_fade_in_and_out() {
+        let res = Resources::Embedded;
+        for s in Sound::ALL {
+            let bytes = res.read(&format!("res_raw/sounds/sfx/{}.wav", s.file())).unwrap();
+            let samples = prepare(&bytes, 48_000).unwrap();
+            assert_eq!(samples[0], 0.0, "{}", s.file());
+            assert!(samples.last().unwrap().abs() < 1e-6, "{}", s.file());
+            let effect = decode_mono(&bytes).unwrap();
+            let seconds = effect.samples.len() as f64 / effect.rate as f64;
+            assert!((samples.len() as f64 / 48_000.0 - seconds).abs() < 0.001, "{}", s.file());
         }
     }
 }
