@@ -6,7 +6,7 @@
 use std::collections::HashSet;
 
 use shapez_render::camera::Camera;
-use shapez_render::canvas::Canvas;
+use shapez_render::canvas::{Canvas, GAME_CANVAS_BOLD};
 use shapez_render::draw::{Rect, Rgba, Space};
 use shapez_render::text::Align;
 use shapez_render::translations::t;
@@ -149,7 +149,7 @@ pub fn draw(
         x + 10.0 * scale,
         y + 10.0 * scale,
         10.0 * scale,
-        true,
+        GAME_CANVAS_BOLD,
         TEXT,
         Align::Left,
     );
@@ -164,7 +164,7 @@ pub fn draw(
         x + 10.0 * scale,
         y + 22.0 * scale,
         8.0 * scale,
-        true,
+        GAME_CANVAS_BOLD,
         TEXT.with_alpha(0.6),
         Align::Left,
     );
@@ -178,7 +178,7 @@ pub fn draw(
             x + 10.0 * scale,
             y + 34.0 * scale,
             8.0 * scale,
-            true,
+            GAME_CANVAS_BOLD,
             TEXT_CAPPED,
             Align::Left,
         );

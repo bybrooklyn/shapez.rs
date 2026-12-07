@@ -149,9 +149,30 @@ impl<'a> Canvas<'a> {
         });
         let lum = crate::text::luminance_bucket([color.0[0], color.0[1], color.0[2]]);
         let ppu = self.pixels_per_unit(space);
-        let px = (size * ppu).round().max(1.0);
-        // Glyphs are rasterized at whole pixel sizes; scale back to units.
+        let snap = space == Space::Screen;
+        let px = text_px(size, ppu, snap);
+        // Glyphs are rasterized at `px`; scale back to units.
         let unit = size / px;
+        // Where a glyph's image goes, its pen at `x` and its baseline at
+        // `y`. On screen, as Skia draws upright text: the baseline on a
+        // pixel row and the pen to a quarter pixel, the image (rasterized
+        // at that phase) on the pixel grid. In the world, as before: the
+        // image scaled with the zoom.
+        let place = |x: f32, y: f32| -> (f32, f32, u8) {
+            if !snap {
+                return (x, y, 0);
+            }
+            let dx = x * ppu;
+            let mut fx = dx.floor();
+            let mut phase = ((dx - fx) * 4.0).round() as u8;
+            if phase == 4 {
+                fx += 1.0;
+                phase = 0;
+            }
+            (fx / ppu, (y * ppu).round() / ppu, phase)
+        };
+        // Image pixels to units: on screen one device pixel each.
+        let image_unit = if snap { 1.0 / ppu } else { unit };
         if self.assets.font.needs_layout(text) {
             let layout = self.assets.font.layout(text, px);
             let left = match align {
@@ -160,12 +181,16 @@ impl<'a> Canvas<'a> {
                 Align::Right => x - layout.width * unit,
             };
             for g in &layout.glyphs {
-                if let Some(glyph) = self.assets.glyph_indexed(g.face, g.id, px, bold, lum) {
+                let (gx, gy, phase) = place(left + g.x * unit, y - g.y * unit);
+                if let Some(glyph) = self
+                    .assets
+                    .glyph_indexed(g.face, g.id, px, bold, lum, phase)
+                {
                     let rect = Rect::new(
-                        left + (g.x + glyph.left) * unit,
-                        y - (g.y + glyph.top) * unit,
-                        glyph.region.w as f32 * unit,
-                        glyph.region.h as f32 * unit,
+                        gx + glyph.left * image_unit,
+                        gy - glyph.top * image_unit,
+                        glyph.region.w as f32 * image_unit,
+                        glyph.region.h as f32 * image_unit,
                     );
                     self.list.sprite(space, &glyph.region, rect, color);
                 }
@@ -183,12 +208,13 @@ impl<'a> Canvas<'a> {
             if let Some(p) = prev {
                 pen += self.assets.font.kern(p, c, px) * unit;
             }
-            if let Some(g) = self.assets.glyph(c, px, bold, lum) {
+            let (gx, gy, phase) = place(pen, y);
+            if let Some(g) = self.assets.glyph(c, px, bold, lum, phase) {
                 let rect = Rect::new(
-                    pen + g.left * unit,
-                    y - g.top * unit,
-                    g.region.w as f32 * unit,
-                    g.region.h as f32 * unit,
+                    gx + g.left * image_unit,
+                    gy - g.top * image_unit,
+                    g.region.w as f32 * image_unit,
+                    g.region.h as f32 * image_unit,
                 );
                 self.list.sprite(space, &g.region, rect, color);
             }
@@ -199,7 +225,7 @@ impl<'a> Canvas<'a> {
 
     /// The width `text` takes.
     pub fn measure(&self, space: Space, text: &str, size: f32, bold: bool) -> f32 {
-        let px = (size * self.pixels_per_unit(space)).round().max(1.0);
+        let px = text_px(size, self.pixels_per_unit(space), space == Space::Screen);
         self.assets.font.measure(text, px, bold) * size / px
     }
 
@@ -278,5 +304,24 @@ impl<'a> Canvas<'a> {
                     .sprite(space, &region, Rect::new(x, y, r, r), color);
             }
         }
+    }
+}
+
+/// What `font = "bold ..."` does on upstream's game canvas (the window-size
+/// canvas everything in the game is drawn on): nothing. Chromium draws a
+/// canvas that big on the GPU, and its GPU text has no fake bold, so the
+/// regular-only GameFont stays regular there (small canvases, drawn in
+/// software, do embolden; `tools/parity/text_probe.mjs` shows both).
+pub const GAME_CANVAS_BOLD: bool = false;
+
+/// The pixel size text of `size` units is rasterized at: on screen the
+/// browser's own size (to a 64th of a pixel, as the glyph cache keys it),
+/// in the world a whole pixel size (it changes with every step of the
+/// zoom).
+fn text_px(size: f32, ppu: f32, exact: bool) -> f32 {
+    if exact {
+        ((size * ppu * 64.0).round() / 64.0).max(1.0)
+    } else {
+        (size * ppu).round().max(1.0)
     }
 }

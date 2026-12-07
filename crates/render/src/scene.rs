@@ -28,7 +28,7 @@ use shapez_sim::{Color, Direction, Entity, Item, MapResource, Rotation, World};
 
 use crate::atlas::Region;
 use crate::camera::{Camera, TILE_SIZE};
-use crate::canvas::Canvas;
+use crate::canvas::{Canvas, GAME_CANVAS_BOLD};
 use crate::draw::{Rect, Rgba, Space};
 use crate::format::format_big_number;
 use crate::image::{Image, premultiply};
@@ -1331,7 +1331,7 @@ impl Frame<'_, '_, '_> {
                 x,
                 y + 25.5,
                 10.0,
-                true,
+                GAME_CANVAS_BOLD,
                 Rgba::hex(0x64666e).with_alpha(alpha),
                 Align::Center,
             );
@@ -1505,7 +1505,7 @@ impl Frame<'_, '_, '_> {
                         x,
                         (origin.y as f32 + 0.62) * TILE_SIZE,
                         10.0,
-                        true,
+                        GAME_CANVAS_BOLD,
                         Rgba::hex(0x333439),
                         Align::Center,
                     );

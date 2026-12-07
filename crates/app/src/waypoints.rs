@@ -5,7 +5,7 @@
 use std::cmp::Ordering;
 
 use shapez_render::camera::Camera;
-use shapez_render::canvas::Canvas;
+use shapez_render::canvas::{Canvas, GAME_CANVAS_BOLD};
 use shapez_render::draw::{Rect, Rgba};
 use shapez_render::strings;
 use shapez_render::text::Align;
@@ -268,16 +268,15 @@ impl Overlay {
                     alpha,
                 );
             } else {
-                // `textBaseline = "middle"`: the line box centered on `mid`.
-                let line = size * 2.0;
-                text_line(
-                    canvas,
+                // `textBaseline = "middle"`: the em box centered on `mid`.
+                let baseline = mid + canvas.assets.font.middle_baseline(size);
+                canvas.text(
+                    S,
                     &p.text,
                     b.x + pad_x + 6.0 * scale,
-                    mid - line / 2.0,
-                    line,
+                    baseline,
                     size,
-                    true,
+                    GAME_CANVAS_BOLD,
                     Rgba::hex(0x000000).with_alpha(alpha),
                     Align::Left,
                 );

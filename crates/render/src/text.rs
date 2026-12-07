@@ -371,47 +371,45 @@ impl Font {
         layout
     }
 
-    /// Glyph `id` of `face` at `px` pixels.
-    pub fn rasterize_indexed(&self, face: u16, id: u16, px: f32, bold: bool) -> GlyphImage {
-        let raster = |px: f32| -> (Image, f32, f32) {
-            match face {
-                0 | 1 => {
-                    let font = if face == 0 {
-                        &self.font
-                    } else {
-                        &self.fallback
-                    };
-                    let (m, coverage) = font.rasterize_indexed(id, px);
-                    (
-                        coverage_image(m.width as u32, m.height as u32, &coverage),
-                        m.xmin as f32,
-                        (m.height as i32 + m.ymin) as f32,
-                    )
-                }
-                n => crate::fallback::with_face(n as usize - 2, |data, index| {
-                    ttf_parser::Face::parse(data, index)
-                        .map(|f| crate::fallback::rasterize(&f, id, px))
-                        .ok()
-                })
-                .flatten()
-                .unwrap_or((Image::new(0, 0), 0.0, 0.0)),
+    /// Glyph `id` of `face` at `px` pixels, its pen `phase` quarter
+    /// pixels right of a pixel edge (see [`Font::rasterize_glyph`]).
+    pub fn rasterize_indexed(
+        &self,
+        face: u16,
+        id: u16,
+        px: f32,
+        bold: bool,
+        phase: u32,
+    ) -> GlyphImage {
+        let (src, left4, top4) = match face {
+            0 | 1 => {
+                let font = if face == 0 {
+                    &self.font
+                } else {
+                    &self.fallback
+                };
+                let (m, coverage) = font.rasterize_indexed(id, px * 4.0);
+                (
+                    coverage_image(m.width as u32, m.height as u32, &coverage),
+                    m.xmin,
+                    m.height as i32 + m.ymin,
+                )
             }
+            n => crate::fallback::with_face(n as usize - 2, |data, index| {
+                ttf_parser::Face::parse(data, index)
+                    .map(|f| crate::fallback::rasterize(&f, id, px * 4.0))
+                    .ok()
+            })
+            .flatten()
+            .map_or((Image::new(0, 0), 0, 0), |(image, left, top)| {
+                (image, left as i32, top as i32)
+            }),
         };
-        if !bold {
-            let (image, left, top) = raster(px);
-            return GlyphImage {
-                image,
-                left,
-                top,
-                advance: 0.0,
-            };
-        }
-        let (src, left, top) = raster(px * 4.0);
-        let r = (fake_bold_extra(px) / 2.0 * 4.0).round().max(1.0) as u32;
+        let (image, left, top) = finish_glyph(src, left4, top4, px, bold, phase);
         GlyphImage {
-            image: dilate(&src, r).half().half(),
-            left: (left - r as f32) / 4.0,
-            top: (top + r as f32) / 4.0,
+            image,
+            left,
+            top,
             advance: 0.0,
         }
     }
@@ -434,6 +432,18 @@ impl Font {
             .horizontal_line_metrics(px)
             .expect("horizontal font");
         (m.ascent, -m.descent)
+    }
+
+    /// How far below `y` canvas puts the baseline of text drawn with
+    /// `textBaseline = "middle"` at `px`: Blink centers the em box, the
+    /// typographic ascent and descent scaled to add up to the size.
+    pub fn middle_baseline(&self, px: f32) -> f32 {
+        let face = ttf_parser::Face::parse(GAME_FONT, 0).expect("game font");
+        let (asc, desc) = match (face.typographic_ascender(), face.typographic_descender()) {
+            (Some(a), Some(d)) if a > d => (f32::from(a), -f32::from(d)),
+            _ => (f32::from(face.ascender()), -f32::from(face.descender())),
+        };
+        (asc - desc) / (asc + desc) / 2.0 * px
     }
 
     /// Kerning between two characters at `px`.
@@ -468,32 +478,105 @@ impl Font {
         width
     }
 
-    /// `c` at `px` pixels.
-    pub fn rasterize_glyph(&self, c: char, px: f32, bold: bool) -> GlyphImage {
-        if !bold {
-            let (m, coverage) = self.face(c).rasterize(c, px);
-            return GlyphImage {
-                image: coverage_image(m.width as u32, m.height as u32, &coverage),
-                left: m.xmin as f32,
-                top: (m.height as i32 + m.ymin) as f32,
-                advance: m.advance_width,
-            };
-        }
-        // Skia strokes the outline `extra` wide (an outset of half that) and
-        // keeps the advance. Rasterize at four times the size so the outset
-        // rounds to a quarter pixel, dilate, then halve twice.
-        let outset = fake_bold_extra(px) / 2.0;
+    /// `c` at `px` pixels, its pen `phase` quarter pixels right of a
+    /// pixel edge. Skia on Linux positions glyphs to a quarter pixel across
+    /// and puts the baseline on a pixel row, so the image comes back on the
+    /// pixel grid: `left` and `top` are whole pixels, to be drawn from the
+    /// pixel left of the pen.
+    pub fn rasterize_glyph(&self, c: char, px: f32, bold: bool, phase: u32) -> GlyphImage {
         let (m, coverage) = self.face(c).rasterize(c, px * 4.0);
-        let r = (outset * 4.0).round().max(1.0) as u32;
         let src = coverage_image(m.width as u32, m.height as u32, &coverage);
-        let image = dilate(&src, r).half().half();
+        let (image, left, top) =
+            finish_glyph(src, m.xmin, m.height as i32 + m.ymin, px, bold, phase);
         GlyphImage {
             image,
-            left: (m.xmin as f32 - r as f32) / 4.0,
-            top: ((m.height as i32 + m.ymin) as f32 + r as f32) / 4.0,
+            left,
+            top,
             advance: m.advance_width / 4.0,
         }
     }
+}
+
+/// A glyph rasterized at four times its size (its left edge `left4` and
+/// its top `top4` above the baseline, in those pixels) made bold if asked
+/// and brought down to its size on the pixel grid, the pen `phase` quarter
+/// pixels into its pixel. Fake bold strokes the outline `extra` wide (an
+/// outset of half that), which at four times the size rounds to a quarter
+/// pixel. Each pixel is the mean of its sixteen samples, so the coverage
+/// is the exact area the outline covers.
+fn finish_glyph(
+    src: Image,
+    left4: i32,
+    top4: i32,
+    px: f32,
+    bold: bool,
+    phase: u32,
+) -> (Image, f32, f32) {
+    let (src, left4, top4) = if bold {
+        // The outset falls between two whole sample widths: mix the two.
+        let outset = fake_bold_extra(px) / 2.0 * 4.0;
+        let r0 = outset.floor() as u32;
+        let t = outset - r0 as f32;
+        let r = r0 + 1;
+        let (outer, inner) = (dilate(&src, r), dilate(&src, r0));
+        let mut mixed = outer;
+        for y in 0..inner.height {
+            for x in 0..inner.width {
+                let o = (((y + 1) * mixed.width + x + 1) * 4) as usize;
+                let a = inner.data[((y * inner.width + x) * 4 + 3) as usize] as f32;
+                let b = mixed.data[o + 3] as f32;
+                let v = (a + (b - a) * t).round() as u8;
+                mixed.data[o..o + 4].copy_from_slice(&[v; 4]);
+            }
+        }
+        // The ring only the outer one covers.
+        for y in 0..mixed.height {
+            for x in 0..mixed.width {
+                if x >= 1 && y >= 1 && x <= inner.width && y <= inner.height {
+                    continue;
+                }
+                let o = ((y * mixed.width + x) * 4) as usize;
+                let v = (mixed.data[o + 3] as f32 * t).round() as u8;
+                mixed.data[o..o + 4].copy_from_slice(&[v; 4]);
+            }
+        }
+        (mixed, left4 - r as i32, top4 + r as i32)
+    } else {
+        (src, left4, top4)
+    };
+    if src.width == 0 || src.height == 0 {
+        return (Image::new(0, 0), 0.0, 0.0);
+    }
+    let left4 = left4 + phase as i32;
+    let pad_l = left4.rem_euclid(4) as u32;
+    let pad_t = (-top4).rem_euclid(4) as u32;
+    let w = (src.width + pad_l).div_ceil(4);
+    let h = (src.height + pad_t).div_ceil(4);
+    let mut out = Image::new(w, h);
+    for y in 0..h {
+        for x in 0..w {
+            let mut sum = 0u32;
+            for dy in 0..4 {
+                let sy = (y * 4 + dy) as i64 - pad_t as i64;
+                if sy < 0 || sy >= src.height as i64 {
+                    continue;
+                }
+                for dx in 0..4 {
+                    let sx = (x * 4 + dx) as i64 - pad_l as i64;
+                    if sx < 0 || sx >= src.width as i64 {
+                        continue;
+                    }
+                    sum += src.data[((sy as u32 * src.width + sx as u32) * 4 + 3) as usize] as u32;
+                }
+            }
+            let a = ((sum + 8) / 16) as u8;
+            let o = ((y * w + x) * 4) as usize;
+            out.data[o..o + 4].copy_from_slice(&[a; 4]);
+        }
+    }
+    let left = (left4 - pad_l as i32) / 4;
+    let top = (top4 + pad_t as i32) / 4;
+    (out, left as f32, top as f32)
 }
 
 fn coverage_image(w: u32, h: u32, coverage: &[u8]) -> Image {
@@ -552,9 +635,38 @@ mod tests {
     }
 
     #[test]
+    fn glyphs_come_on_the_pixel_grid_and_move_with_the_phase() {
+        let font = Font::new();
+        let centroid = |g: &GlyphImage| {
+            let (mut sum, mut moment) = (0.0, 0.0);
+            for y in 0..g.image.height {
+                for x in 0..g.image.width {
+                    let a = g.image.data[((y * g.image.width + x) * 4 + 3) as usize] as f64;
+                    sum += a;
+                    moment += a * (x as f64 + g.left as f64);
+                }
+            }
+            moment / sum
+        };
+        for bold in [false, true] {
+            let g0 = font.rasterize_glyph('H', 16.416, bold, 0);
+            assert_eq!(g0.left.fract(), 0.0);
+            assert_eq!(g0.top.fract(), 0.0);
+            for phase in 1..4 {
+                let g = font.rasterize_glyph('H', 16.416, bold, phase);
+                let shift = centroid(&g) - centroid(&g0);
+                assert!(
+                    (shift - phase as f64 / 4.0).abs() < 0.03,
+                    "phase {phase}: {shift}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn the_arrow_comes_from_the_fallback() {
         let font = Font::new();
-        let g = font.rasterize_glyph('→', 20.0, false);
+        let g = font.rasterize_glyph('→', 20.0, false, 0);
         assert!(g.advance > 5.0 && g.image.width > 5);
         assert_eq!(font.kern('x', '→', 20.0), 0.0);
     }
@@ -578,10 +690,10 @@ mod tests {
         assert!(w > 25.0 && w < 45.0, "{w}");
         // Fake bold keeps advances.
         assert_eq!(font.measure("Deliver", 10.0, true), w);
-        let g = font.rasterize_glyph('A', 20.0, false);
+        let g = font.rasterize_glyph('A', 20.0, false, 0);
         assert!(g.image.width > 5 && g.image.height > 10);
         assert!(g.top > 10.0);
-        let b = font.rasterize_glyph('A', 20.0, true);
+        let b = font.rasterize_glyph('A', 20.0, true, 0);
         assert!(b.image.width >= g.image.width);
         let sum = |i: &Image| i.data.iter().step_by(4).map(|&a| a as u32).sum::<u32>();
         assert!(sum(&b.image) > sum(&g.image), "bold glyphs are heavier");
@@ -620,9 +732,9 @@ mod tests {
         assert!(layout.width > 70.0, "{}", layout.width);
         assert_eq!(font.measure("开始 你好", 20.0, false), layout.width);
         let g = layout.glyphs[0];
-        let image = font.rasterize_indexed(g.face, g.id, 20.0, false).image;
+        let image = font.rasterize_indexed(g.face, g.id, 20.0, false, 0).image;
         assert!(image.width > 10 && image.height > 10);
-        let bold = font.rasterize_indexed(g.face, g.id, 20.0, true).image;
+        let bold = font.rasterize_indexed(g.face, g.id, 20.0, true, 0).image;
         let sum = |i: &Image| i.data.iter().step_by(4).map(|&a| a as u32).sum::<u32>();
         assert!(sum(&bold) > sum(&image));
     }

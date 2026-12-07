@@ -206,9 +206,9 @@ pub struct Assets {
     pub item_theme: ItemTheme,
     /// What [`Assets::versioned`] last drew under each key, and when.
     versions: HashMap<String, (u64, u64)>,
-    glyphs: HashMap<(char, u32, bool, u8), Option<Glyph>>,
+    glyphs: HashMap<GlyphKey<char>, Option<Glyph>>,
     /// Laid-out glyphs: face, glyph id, size, bold, luminance.
-    indexed_glyphs: HashMap<(u16, u16, u32, bool, u8), Option<Glyph>>,
+    indexed_glyphs: HashMap<GlyphKey<(u16, u16)>, Option<Glyph>>,
     /// The animated GIF last asked for, its frames already scaled and
     /// clipped: `(key, frames, frame in the atlas slot, atlas generation)`.
     gif: Option<(String, Vec<GifFrame>, usize, u64)>,
@@ -227,6 +227,10 @@ pub struct Assets {
     pool_frame: u64,
     pool_generation: u64,
 }
+
+/// A glyph cache key: the glyph, its size in 64ths of a pixel, bold, the
+/// luminance bucket and the pen's quarter-pixel phase.
+type GlyphKey<G> = (G, u32, bool, u8, u8);
 
 /// A glyph in the atlas, metrics in pixels at its raster size.
 #[derive(Debug, Clone, Copy)]
@@ -503,9 +507,7 @@ impl Assets {
         let stale = self
             .pool
             .iter()
-            .filter(|(_, (r, used))| {
-                used + 1 < frame && (r.w, r.h) == (image.width, image.height)
-            })
+            .filter(|(_, (r, used))| used + 1 < frame && (r.w, r.h) == (image.width, image.height))
             .min_by_key(|(_, (_, used))| *used)
             .map(|(k, _)| k.clone());
         if let Some(old) = stale {
@@ -737,19 +739,22 @@ impl Assets {
         (region, Image::box_shadow_margin(spread, blur))
     }
 
-    /// `c` rasterized at `px` pixels (rounded) with luminance bucket
-    /// `lum`'s coverage table, or `None` for blank glyphs.
-    pub fn glyph(&mut self, c: char, px: f32, bold: bool, lum: u8) -> Option<Glyph> {
-        let px_key = (px.round() as u32).clamp(4, 256);
-        if let Some(g) = self.glyphs.get(&(c, px_key, bold, lum)) {
+    /// `c` rasterized at `px` pixels (to a 64th), its pen `phase`
+    /// quarter pixels into its pixel, with luminance bucket `lum`'s
+    /// coverage table, or `None` for blank glyphs.
+    pub fn glyph(&mut self, c: char, px: f32, bold: bool, lum: u8, phase: u8) -> Option<Glyph> {
+        let px_key = ((px * 64.0).round() as u32).clamp(256, 16384);
+        if let Some(g) = self.glyphs.get(&(c, px_key, bold, lum, phase)) {
             return *g;
         }
-        let mut raster = self.font.rasterize_glyph(c, px_key as f32, bold);
+        let mut raster = self
+            .font
+            .rasterize_glyph(c, px_key as f32 / 64.0, bold, u32::from(phase));
         crate::text::apply_coverage_table(&mut raster.image, &crate::text::coverage_table(lum));
         let glyph = if raster.image.width == 0 || raster.image.height == 0 {
             None
         } else {
-            let key = format!("glyph/{}/{px_key}/{bold}/{lum}", c as u32);
+            let key = format!("glyph/{}/{px_key}/{bold}/{lum}/{phase}", c as u32);
             let region = match self.atlas.insert(&key, &raster.image) {
                 Some(r) => r,
                 None => {
@@ -767,7 +772,7 @@ impl Assets {
                 advance: raster.advance,
             })
         };
-        self.glyphs.insert((c, px_key, bold, lum), glyph);
+        self.glyphs.insert((c, px_key, bold, lum, phase), glyph);
         glyph
     }
 
@@ -780,18 +785,21 @@ impl Assets {
         px: f32,
         bold: bool,
         lum: u8,
+        phase: u8,
     ) -> Option<Glyph> {
-        let px_key = (px.round() as u32).clamp(4, 256);
-        let cache_key = (face, id, px_key, bold, lum);
+        let px_key = ((px * 64.0).round() as u32).clamp(256, 16384);
+        let cache_key = ((face, id), px_key, bold, lum, phase);
         if let Some(g) = self.indexed_glyphs.get(&cache_key) {
             return *g;
         }
-        let mut raster = self.font.rasterize_indexed(face, id, px_key as f32, bold);
+        let mut raster =
+            self.font
+                .rasterize_indexed(face, id, px_key as f32 / 64.0, bold, u32::from(phase));
         crate::text::apply_coverage_table(&mut raster.image, &crate::text::coverage_table(lum));
         let glyph = if raster.image.width == 0 || raster.image.height == 0 {
             None
         } else {
-            let key = format!("glyphi/{face}/{id}/{px_key}/{bold}/{lum}");
+            let key = format!("glyphi/{face}/{id}/{px_key}/{bold}/{lum}/{phase}");
             let region = match self.atlas.insert(&key, &raster.image) {
                 Some(r) => r,
                 None => {
