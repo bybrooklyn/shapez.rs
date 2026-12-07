@@ -90,6 +90,9 @@ struct Running {
     /// Rounds frame times to the display's refreshes, as a browser's
     /// `requestAnimationFrame` times do.
     pacer: Pacer,
+    /// When the display's refresh rate was last asked for while it wasn't
+    /// known (some systems name the window's display only after it shows).
+    refresh_asked: Instant,
 }
 
 /// The controllers (`gamepad.rs`): the one last used drives the game.
@@ -339,6 +342,7 @@ async fn start(window: Arc<Window>, options: WindowOptions) -> Result<Running, S
         picked: Rc::new(RefCell::new(None)),
         pad: Pad::new(),
         pacer,
+        refresh_asked: Instant::now(),
     })
 }
 
@@ -551,13 +555,15 @@ impl Running {
     /// off in the driver, a virtual display): a frame that came back in
     /// well under a refresh then waits out the rest of it, so the game
     /// doesn't draw frames nobody sees and spin the CPU and GPU. A display
-    /// that reports no rate is taken as 60 Hz, as a browser does. In the
-    /// browser `requestAnimationFrame` does all this.
+    /// whose rate isn't known yet gets a 250 Hz ceiling, not 60: taking it
+    /// as 60 held a 144 Hz screen to 60 frames on systems that name the
+    /// window's display late (Wayland). In the browser
+    /// `requestAnimationFrame` does all this.
     fn next_frame_at(&self) -> Option<Instant> {
         if cfg!(target_arch = "wasm32") {
             return None;
         }
-        let ms = self.pacer.reported_period().unwrap_or(1000.0 / 60.0);
+        let ms = self.pacer.reported_period().unwrap_or(1000.0 / 250.0);
         let period = Duration::from_secs_f64(ms / 1000.0);
         let due = self.last_frame + period;
         (self.last_frame.elapsed() < period.mul_f64(0.75)).then_some(due)
@@ -565,6 +571,12 @@ impl Running {
 
     fn redraw(&mut self) {
         let now = Instant::now();
+        if self.pacer.reported_period().is_none()
+            && now.duration_since(self.refresh_asked) > Duration::from_secs(1)
+        {
+            self.refresh_asked = now;
+            self.pacer.set_refresh(refresh_hz(&self.window));
+        }
         let dt = self.pacer.pace(frame_dt(self.last_frame, now));
         self.last_frame = now;
         self.flush_cursor();
