@@ -613,6 +613,12 @@ impl SpriteRenderer {
                 continue;
             }
             {
+                // The vertical pass reads `radius` rows above and below the
+                // rectangle; nothing else of the horizontal pass is used.
+                let sigma = (b.sigma * scale).max(0.01);
+                let radius = ((3.0 * sigma).ceil() as u32).clamp(1, 96);
+                let hy0 = y0.saturating_sub(radius);
+                let hy1 = (y1 + radius).min(size[1]);
                 let mut pass = color_pass(encoder, "blur-h", &targets.tmp, None);
                 pass.set_pipeline(&self.backdrop.blur);
                 pass.set_bind_group(
@@ -620,6 +626,7 @@ impl SpriteRenderer {
                     &targets.from_scene,
                     &[(2 * i) as u32 * BLUR_STRIDE as u32],
                 );
+                pass.set_scissor_rect(x0, hy0, x1 - x0, hy1 - hy0);
                 pass.draw(0..3, 0..1);
             }
             {

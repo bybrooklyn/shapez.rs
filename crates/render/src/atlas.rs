@@ -174,6 +174,21 @@ impl Atlas {
         Some(r)
     }
 
+    /// Moves the dynamic entry `old` to the key `new`, keeping its slot,
+    /// for a caller that reuses same-sized slots ([`Atlas::overwrite`]
+    /// then fills it). `None` when `old` isn't there or `new` already is.
+    pub fn rename(&mut self, old: &str, new: &str) -> Option<Region> {
+        if self.regions.contains_key(new) {
+            return None;
+        }
+        let r = self.regions.remove(old)?;
+        self.regions.insert(new.to_string(), r);
+        if let Some(k) = self.dynamic_keys.iter_mut().find(|k| *k == old) {
+            *k = new.to_string();
+        }
+        Some(r)
+    }
+
     fn allocate(&mut self, w: u32, h: u32) -> Option<(u32, u32)> {
         if w > self.size || h > self.size {
             return None;
@@ -285,6 +300,19 @@ mod tests {
         assert_eq!(uploads.len(), 2);
         assert_eq!(uploads[0].levels.len(), 3);
         assert_eq!(uploads[0].levels[2].width * 4, uploads[0].levels[0].width);
+    }
+
+    #[test]
+    fn a_renamed_slot_keeps_its_place_and_is_dropped_with_the_dynamic_ones() {
+        let mut atlas = Atlas::new(256, 3);
+        atlas.seal_static();
+        let a = atlas.insert("a", &Image::new(8, 8)).unwrap();
+        assert_eq!(atlas.rename("a", "b"), Some(a));
+        assert_eq!(atlas.get("a"), None);
+        assert_eq!(atlas.get("b"), Some(a));
+        assert_eq!(atlas.rename("missing", "c"), None);
+        atlas.reset_dynamic();
+        assert_eq!(atlas.get("b"), None);
     }
 
     #[test]

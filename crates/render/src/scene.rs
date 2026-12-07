@@ -1856,6 +1856,7 @@ impl Frame<'_, '_, '_> {
         let settings = self.settings;
         let dims = CHUNK_WORLD * CHUNK_AGGREGATE_SIZE as f32;
         let zoom = self.canvas.camera.zoom;
+        self.canvas.assets.next_pool_frame();
         for (ax, ay) in self.chunks(CHUNK_AGGREGATE_SIZE) {
             let wires = world.current_layer == Layer::Wires;
             let key = format!(
@@ -1868,7 +1869,7 @@ impl Frame<'_, '_, '_> {
             let region = self
                 .canvas
                 .assets
-                .cached(&key, || aggregate_overlay(world, ax, ay, &settings, wires));
+                .pooled(&key, || aggregate_overlay(world, ax, ay, &settings, wires));
             let rect = Rect::new(ax as f32 * dims, ay as f32 * dims, dims, dims);
             self.canvas.list.sprite_crisp(
                 Space::World,

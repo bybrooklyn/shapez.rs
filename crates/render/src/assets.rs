@@ -221,6 +221,11 @@ pub struct Assets {
     /// `sprites/wires/wires_preview.png`'s pixels: the layer preview's
     /// `destination-in` mask, applied on the CPU.
     pub wires_preview_mask: Image,
+    /// [`Assets::pooled`]'s slots: key to region and the pool frame it was
+    /// last drawn in, for the atlas generation in `pool_generation`.
+    pool: HashMap<String, (Region, u64)>,
+    pool_frame: u64,
+    pool_generation: u64,
 }
 
 /// A glyph in the atlas, metrics in pixels at its raster size.
@@ -352,6 +357,9 @@ impl Assets {
             shapes: HashMap::new(),
             item_theme: ItemTheme::LIGHT,
             versions: HashMap::new(),
+            pool: HashMap::new(),
+            pool_frame: 0,
+            pool_generation: 0,
             resources: res,
             glyphs: HashMap::new(),
             indexed_glyphs: HashMap::new(),
@@ -465,6 +473,54 @@ impl Assets {
                     .expect("an image fits an empty atlas")
             }
         }
+    }
+
+    /// Starts a new frame for [`Assets::pooled`].
+    pub fn next_pool_frame(&mut self) {
+        self.pool_frame += 1;
+    }
+
+    fn sync_pool(&mut self) {
+        if self.pool_generation != self.atlas.generation {
+            self.pool.clear();
+            self.pool_generation = self.atlas.generation;
+        }
+    }
+
+    /// [`Assets::cached`] for images of one size that come into and go out
+    /// of view as the camera moves (the map overview's aggregates): a new
+    /// one takes over the slot of the one drawn longest ago (not this frame
+    /// or the last), instead of filling the atlas until it has to drop
+    /// every glyph and shape and redraw them all in one frame.
+    pub fn pooled(&mut self, key: &str, make: impl FnOnce() -> Image) -> Region {
+        self.sync_pool();
+        let frame = self.pool_frame;
+        if let Some((r, used)) = self.pool.get_mut(key) {
+            *used = frame;
+            return *r;
+        }
+        let image = make();
+        let stale = self
+            .pool
+            .iter()
+            .filter(|(_, (r, used))| {
+                used + 1 < frame && (r.w, r.h) == (image.width, image.height)
+            })
+            .min_by_key(|(_, (_, used))| *used)
+            .map(|(k, _)| k.clone());
+        if let Some(old) = stale {
+            self.pool.remove(&old);
+            if self.atlas.rename(&old, key).is_some()
+                && let Some(r) = self.atlas.overwrite(key, &image)
+            {
+                self.pool.insert(key.to_string(), (r, frame));
+                return r;
+            }
+        }
+        let r = self.cached(key, || image);
+        self.sync_pool();
+        self.pool.insert(key.to_string(), (r, frame));
+        r
     }
 
     /// A dynamic image under `key` that changes over time (a statistics
@@ -838,5 +894,34 @@ mod tests {
         let fill = assets.atlas.fill();
         eprintln!("static atlas fill: {fill:.3}");
         assert!(fill < 0.6, "the static sprites fill {fill:.3} of the atlas");
+    }
+
+    #[test]
+    fn a_pooled_image_takes_over_the_slot_of_one_no_longer_drawn() {
+        let mut assets = Assets::load_default().expect("sprites load");
+        let image = |v: u8| {
+            let mut i = Image::new(16, 16);
+            i.data.fill(v);
+            i
+        };
+        assets.next_pool_frame();
+        let a = assets.pooled("a", || image(1));
+        let b = assets.pooled("b", || image(2));
+        assert_ne!(a, b);
+        // Drawn this frame or the last: kept.
+        assets.next_pool_frame();
+        assert_eq!(assets.pooled("b", || unreachable!()), b);
+        let c = assets.pooled("c", || image(3));
+        assert!(c != a && c != b);
+        // "a" was last drawn two frames ago: "d" reuses its slot.
+        assets.next_pool_frame();
+        assets.atlas.take_uploads();
+        let d = assets.pooled("d", || image(4));
+        assert_eq!(d, a);
+        assert_eq!(assets.atlas.get("a"), None);
+        assert_eq!(assets.atlas.get("d"), Some(a));
+        let uploads = assets.atlas.take_uploads();
+        assert_eq!(uploads.len(), 1);
+        assert!(uploads[0].levels[0].data.contains(&4));
     }
 }
