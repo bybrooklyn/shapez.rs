@@ -9,3 +9,11 @@ Cargo.lock.bak
 tools/oracle/node_modules
 # generated parity artifacts
 /tests/artifacts
+# Python and Node leftovers
+__pycache__/
+*.py[cod]
+node_modules/
+# editor leftovers
+*.swp
+*~
+Thumbs.db
