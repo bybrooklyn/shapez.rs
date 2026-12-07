@@ -73,11 +73,26 @@ fn main() {
         );
         game.camera.center = [0.0, 0.0];
     }
-    // Warm up: the first frames load and seal things.
+    // Warm up: the first frames load and seal things (and, with --gpu,
+    // upload the atlas and make the render target, as the window's first
+    // frames do).
     for _ in 0..10 {
         game.frame(FRAME);
         game.draw();
-        game.assets.atlas.take_uploads();
+        let uploads = game.assets.atlas.take_uploads();
+        if let Some((gpu, renderer)) = &mut gpu {
+            renderer.upload(gpu, &uploads);
+            let camera = game.camera;
+            let _ = render_offscreen(
+                gpu,
+                renderer,
+                VIEW[0] as u32,
+                VIEW[1] as u32,
+                [0.0; 4],
+                &camera,
+                &game.list,
+            );
+        }
     }
     game.mouse_move([VIEW[0] / 2.0, VIEW[1] / 2.0]);
 
