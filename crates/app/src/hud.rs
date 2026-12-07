@@ -462,6 +462,19 @@ impl Ui {
     }
 }
 
+/// `rect` (CSS pixels) with its edges on whole device pixels, as Chromium
+/// paints a box's background.
+pub(crate) fn pixel_snapped(rect: Rect, dpr: f32) -> Rect {
+    let snap = |v: f32| (v * dpr).round() / dpr;
+    let (x0, y0) = (snap(rect.x), snap(rect.y));
+    Rect::new(
+        x0,
+        y0,
+        snap(rect.x + rect.w) - x0,
+        snap(rect.y + rect.h) - y0,
+    )
+}
+
 /// A line of text in a CSS line box of height `line_h` starting at `top`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn text_line(
@@ -2151,7 +2164,7 @@ impl Hud {
             TOOLBAR_BG
         };
         for row in rows {
-            canvas.rounded_rect(S, row, ui.r(0.6), bg);
+            canvas.rounded_rect(S, pixel_snapped(row, canvas.dpr), ui.r(0.6), bg);
         }
         // The building the current tutorial step points at.
         let pointed = match self.tutorial_step() {
@@ -2169,14 +2182,19 @@ impl Hud {
                 if is_pointed {
                     self.draw_tutorial_highlight(canvas, ui, rect, now);
                 } else if selected {
-                    canvas.rounded_rect(S, rect, ui.r(0.54), SELECTED_BG);
+                    canvas.rounded_rect(
+                        S,
+                        pixel_snapped(rect, canvas.dpr),
+                        ui.r(0.54),
+                        SELECTED_BG,
+                    );
                 } else if hover(&rect) {
                     let bg = if self.dark {
                         Rgba::from_rgba(255, 255, 255, 0.07)
                     } else {
                         HOVER_BG
                     };
-                    canvas.rounded_rect(S, rect, ui.r(0.54), bg);
+                    canvas.rounded_rect(S, pixel_snapped(rect, canvas.dpr), ui.r(0.54), bg);
                 }
                 let size = rect.w * 0.7;
                 let (cx, cy) = rect.center();
@@ -2415,6 +2433,10 @@ impl Hud {
     /// 0 to 20% and back each second).
     fn draw_tutorial_highlight(&self, canvas: &mut Canvas, ui: &Ui, rect: Rect, now: f64) {
         let green = Rgba::from_rgba(74, 237, 134, 0.5);
+        // The box and its shadow meet on a pixel edge, as Chromium snaps
+        // a box's background and shadow to whole pixels (between pixels
+        // the two overlap and leave a bright rim).
+        let rect = pixel_snapped(rect, canvas.dpr);
         let (shadow, margin) =
             canvas
                 .assets
@@ -2436,14 +2458,12 @@ impl Hud {
         let size = ui.r(2.5);
         let px = size.round().max(1.0) as u32;
         if let Some(arrow) = canvas.assets.ui_image("icons/tutorial_arrow.png", px, px) {
+            // Laid out on whole pixels, then moved by the animation.
             let (cx, _) = rect.center();
-            let top = rect.y - size + 0.2 * size * k;
-            canvas.sprite(
-                S,
-                &arrow,
-                Rect::new(cx - size / 2.0, top, size, size),
-                Rgba::WHITE,
-            );
+            let snap = |v: f32| (v * canvas.dpr).round() / canvas.dpr;
+            let left = snap(cx - size / 2.0);
+            let top = snap(rect.y - size) + 0.2 * size * k;
+            canvas.sprite(S, &arrow, Rect::new(left, top, size, size), Rgba::WHITE);
         }
     }
 
