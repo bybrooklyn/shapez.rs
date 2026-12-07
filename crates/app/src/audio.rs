@@ -569,7 +569,11 @@ mod tests {
             // A 1 kHz tone survives at full level and the right length.
             let low = resample(&sine(1000.0, 96_000, 0.2), 96_000, to, EFFECT_CUTOFF_HZ);
             assert!((low.len() as f64 - to as f64 * 0.2).abs() <= 1.0);
-            assert!((rms(&low) - std::f32::consts::FRAC_1_SQRT_2).abs() < 0.01, "{}", rms(&low));
+            assert!(
+                (rms(&low) - std::f32::consts::FRAC_1_SQRT_2).abs() < 0.01,
+                "{}",
+                rms(&low)
+            );
             // A 30 kHz tone (above what a 22050 Hz mp3 holds, and what a
             // linear resampler folds back down into the audible range) is
             // gone, as is a 16 kHz one.
@@ -584,13 +588,19 @@ mod tests {
     fn prepared_effects_fade_in_and_out() {
         let res = Resources::Embedded;
         for s in Sound::ALL {
-            let bytes = res.read(&format!("res_raw/sounds/sfx/{}.wav", s.file())).unwrap();
+            let bytes = res
+                .read(&format!("res_raw/sounds/sfx/{}.wav", s.file()))
+                .unwrap();
             let samples = prepare(&bytes, 48_000).unwrap();
             assert_eq!(samples[0], 0.0, "{}", s.file());
             assert!(samples.last().unwrap().abs() < 1e-6, "{}", s.file());
             let effect = decode_mono(&bytes).unwrap();
             let seconds = effect.samples.len() as f64 / effect.rate as f64;
-            assert!((samples.len() as f64 / 48_000.0 - seconds).abs() < 0.001, "{}", s.file());
+            assert!(
+                (samples.len() as f64 / 48_000.0 - seconds).abs() < 0.001,
+                "{}",
+                s.file()
+            );
         }
     }
 }

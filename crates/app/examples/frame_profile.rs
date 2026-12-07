@@ -47,8 +47,12 @@ fn main() {
     let mut game = Game::open_latest(dir, assets, VIEW, 1.0, 1234).expect("open");
     let mut gpu = use_gpu.then(|| {
         let gpu = Gpu::headless().expect("gpu");
-        let renderer =
-            SpriteRenderer::new(&gpu, wgpu::TextureFormat::Rgba8Unorm, ATLAS_SIZE, ATLAS_MIPS);
+        let renderer = SpriteRenderer::new(
+            &gpu,
+            wgpu::TextureFormat::Rgba8Unorm,
+            ATLAS_SIZE,
+            ATLAS_MIPS,
+        );
         (gpu, renderer)
     });
     // Warm up: the first frames load and seal things.
@@ -139,7 +143,10 @@ fn main() {
     for _ in 0..3 {
         list_len = game.draw().len();
     }
-    println!("draw list at zoom {:.2}: {list_len} sprites", game.camera.zoom);
+    println!(
+        "draw list at zoom {:.2}: {list_len} sprites",
+        game.camera.zoom
+    );
 
     // A save (the autosave runs one inside a frame every two minutes), then
     // one with a 160 x 120 field of belts placed.
@@ -172,10 +179,16 @@ fn main() {
         }
         let t = Instant::now();
         game.save().expect("save");
-        println!("save with {placed} belts: {:.1} ms", t.elapsed().as_secs_f64() * 1000.0);
+        println!(
+            "save with {placed} belts: {:.1} ms",
+            t.elapsed().as_secs_f64() * 1000.0
+        );
         let t = Instant::now();
         game.frame(FRAME);
-        println!("a frame with them: {:.2} ms", t.elapsed().as_secs_f64() * 1000.0);
+        println!(
+            "a frame with them: {:.2} ms",
+            t.elapsed().as_secs_f64() * 1000.0
+        );
     }
 
     let verbose = std::env::var_os("PROFILE_VERBOSE").is_some();
@@ -207,8 +220,15 @@ fn main() {
         t.sort_by(|a, b| a.partial_cmp(b).unwrap());
         let n = t.len();
         let over = t.iter().filter(|&&x| x > 16.7).count();
-        let resets = samples.iter().filter(|s| s.phase == phase && s.reset).count();
-        let kb: usize = samples.iter().filter(|s| s.phase == phase).map(|s| s.upload_bytes).sum();
+        let resets = samples
+            .iter()
+            .filter(|s| s.phase == phase && s.reset)
+            .count();
+        let kb: usize = samples
+            .iter()
+            .filter(|s| s.phase == phase)
+            .map(|s| s.upload_bytes)
+            .sum();
         println!(
             "{phase:9}: {n:4} frames, median {:6.2} ms, p95 {:6.2}, max {:6.2}, over 16.7 ms: {over}, atlas resets: {resets}, uploads {:.1} MB",
             t[n / 2],

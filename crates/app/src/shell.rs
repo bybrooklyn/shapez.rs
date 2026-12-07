@@ -1807,7 +1807,11 @@ mod tests {
             let last = shell.list().instances.last().expect("drawn");
             let fade = want.with_alpha(shell.fade_amount()).premultiplied();
             for (got, want) in last.color.iter().zip(fade) {
-                assert!((got - want).abs() < 1e-4, "{theme}: {:?} vs {fade:?}", last.color);
+                assert!(
+                    (got - want).abs() < 1e-4,
+                    "{theme}: {:?} vs {fade:?}",
+                    last.color
+                );
             }
             let _ = std::fs::remove_dir_all(dir);
         }
