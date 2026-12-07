@@ -1,9 +1,10 @@
 //! `ClientAPI`: the puzzle DLC's backend at api.shapez.io. Each request
-//! runs on a thread of its own and is polled ([`Pending::poll`]) where
-//! upstream awaits its promise.
+//! runs on a thread of its own (in a browser, as a `fetch`) and is polled
+//! ([`Pending::poll`]) where upstream awaits its promise.
 
 use std::sync::Mutex;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
+#[cfg(not(target_arch = "wasm32"))]
 use std::time::Duration;
 
 use shapez_render::translations::{has, t};
@@ -73,12 +74,80 @@ pub fn request(endpoint: &str, post: bool, body: Option<Value>) -> Pending {
     let (tx, rx) = channel();
     let url = format!("{ENDPOINT}{endpoint}");
     let token = token();
+    #[cfg(not(target_arch = "wasm32"))]
     std::thread::spawn(move || {
         let _ = tx.send(fetch(&url, post, body, token));
+    });
+    #[cfg(target_arch = "wasm32")]
+    wasm_bindgen_futures::spawn_local(async move {
+        let _ = tx.send(web_fetch(&url, post, body, token).await);
     });
     Pending(rx)
 }
 
+/// `fetch` itself, in the browser build.
+#[cfg(target_arch = "wasm32")]
+async fn web_fetch(
+    url: &str,
+    post: bool,
+    body: Option<Value>,
+    token: Option<String>,
+) -> Result<Value, String> {
+    use wasm_bindgen::JsCast;
+    use wasm_bindgen_futures::JsFuture;
+    let failed = |_| "TypeError: Failed to fetch".to_string();
+    let init = web_sys::RequestInit::new();
+    init.set_method(if post { "POST" } else { "GET" });
+    let headers = web_sys::Headers::new().map_err(failed)?;
+    headers.set("x-api-key", API_KEY).map_err(failed)?;
+    headers
+        .set("Content-Type", "application/json")
+        .map_err(failed)?;
+    if !post {
+        headers.set("Cache-Control", "no-cache").map_err(failed)?;
+    }
+    if let Some(token) = &token {
+        headers.set("x-token", token).map_err(failed)?;
+    }
+    init.set_headers(&headers);
+    init.set_signal(Some(&web_sys::AbortSignal::timeout_with_u32(
+        TIMEOUT_MS as u32,
+    )));
+    if let (true, Some(b)) = (post, &body) {
+        init.set_body(&json::stringify(b).into());
+    }
+    let request = web_sys::Request::new_with_str_and_init(url, &init).map_err(failed)?;
+    let window = web_sys::window().ok_or("TypeError: Failed to fetch")?;
+    let response: web_sys::Response = JsFuture::from(window.fetch_with_request(&request))
+        .await
+        .map_err(|e| {
+            let timed_out = e
+                .dyn_ref::<js_sys::Error>()
+                .is_some_and(|e| e.name() == "TimeoutError");
+            if timed_out {
+                format!("timeout of {TIMEOUT_MS} ms exceeded")
+            } else {
+                "TypeError: Failed to fetch".to_string()
+            }
+        })?
+        .dyn_into()
+        .map_err(failed)?;
+    if response.status() != 200 {
+        return Err(format!(
+            "bad-status: {} / {}",
+            response.status(),
+            response.status_text()
+        ));
+    }
+    let text = JsFuture::from(response.text().map_err(failed)?)
+        .await
+        .map_err(failed)?
+        .as_string()
+        .unwrap_or_default();
+    settle(&text)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn fetch(
     url: &str,
     post: bool,
@@ -132,7 +201,12 @@ fn fetch(
         .body_mut()
         .read_to_string()
         .map_err(|_| "TypeError: Failed to fetch".to_string())?;
-    let data = json::parse(&text).map_err(|e| format!("SyntaxError: {e}"))?;
+    settle(&text)
+}
+
+/// A 200 reply's body: its JSON, or its `{ error }` as the rejection.
+fn settle(text: &str) -> Result<Value, String> {
+    let data = json::parse(text).map_err(|e| format!("SyntaxError: {e}"))?;
     if let Some(error) = data.as_object().and_then(|o| o.get("error"))
         && truthy(error)
     {

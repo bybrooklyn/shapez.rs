@@ -141,7 +141,7 @@ pub struct Game {
     /// The system clipboard, kept open so what we copied stays there (on
     /// X11 the owner has to keep serving it). `None` until first used or
     /// where there is none.
-    clipboard: Option<arboard::Clipboard>,
+    clipboard: Option<crate::clipboard::Clipboard>,
     /// What `copyWireValue` last wrote to the clipboard.
     pub copied: Option<String>,
     /// `HUDWaypoints`' markers on the map overview.
@@ -182,14 +182,7 @@ enum ApiOp {
 
 /// `Math.random()`.
 pub(crate) fn math_random() -> f64 {
-    use std::hash::{BuildHasher, Hasher};
-    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
-    h.write_u128(
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos()),
-    );
-    (h.finish() >> 11) as f64 / (1u64 << 53) as f64
+    (shapez_save::fs::random_u64() >> 11) as f64 / (1u64 << 53) as f64
 }
 
 impl Game {
@@ -612,7 +605,7 @@ impl Game {
     /// `navigator.clipboard.writeText(text)`.
     fn copy_text(&mut self, text: String) {
         if self.clipboard.is_none() {
-            self.clipboard = arboard::Clipboard::new().ok();
+            self.clipboard = crate::clipboard::Clipboard::new().ok();
         }
         if let Some(clipboard) = &mut self.clipboard {
             let _ = clipboard.set_text(text.clone());

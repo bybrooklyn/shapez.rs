@@ -789,7 +789,7 @@ impl Dialogs {
         key: Key,
         ctrl: bool,
         shift: bool,
-        clipboard: &mut Option<arboard::Clipboard>,
+        clipboard: &mut Option<crate::clipboard::Clipboard>,
         now: f64,
     ) -> bool {
         if ctrl && matches!(key, Key::Char('C' | 'X' | 'V')) {
@@ -797,7 +797,7 @@ impl Dialogs {
                 return false;
             };
             if clipboard.is_none() {
-                *clipboard = arboard::Clipboard::new().ok();
+                *clipboard = crate::clipboard::Clipboard::new().ok();
             }
             if key == Key::Char('V') {
                 let text = clipboard.as_mut().and_then(|c| c.get_text().ok());

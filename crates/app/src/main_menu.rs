@@ -306,7 +306,7 @@ pub struct MainMenu {
     pending_rename: Option<String>,
     /// Keys held down (for the rename box's Ctrl and Shift, and repeats).
     held: HashSet<Key>,
-    clipboard: Option<arboard::Clipboard>,
+    clipboard: Option<crate::clipboard::Clipboard>,
     pub mouse: Option<[f32; 2]>,
     /// The dark theme (`html[data-theme=dark]`).
     pub dark: bool,

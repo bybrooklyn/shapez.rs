@@ -1391,6 +1391,18 @@ impl Shell {
 
 /// Opens `url` in the default browser.
 pub fn open_url(url: &str) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        if let Some(window) = web_sys::window() {
+            let _ = window.open_with_url_and_target(url, "_blank");
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    open_url_natively(url);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn open_url_natively(url: &str) {
     #[cfg(target_os = "macos")]
     let result = std::process::Command::new("open").arg(url).spawn();
     #[cfg(target_os = "windows")]

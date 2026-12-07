@@ -107,7 +107,7 @@ pub struct LoginScreen {
     retry_at: Option<f64>,
     pub mouse: Option<[f32; 2]>,
     held: HashSet<Key>,
-    clipboard: Option<arboard::Clipboard>,
+    clipboard: Option<crate::clipboard::Clipboard>,
 }
 
 impl LoginScreen {
@@ -455,7 +455,7 @@ pub struct PuzzleMenuScreen {
     pressed: Option<Option<Target>>,
     pub mouse: Option<[f32; 2]>,
     held: HashSet<Key>,
-    clipboard: Option<arboard::Clipboard>,
+    clipboard: Option<crate::clipboard::Clipboard>,
 }
 
 impl PuzzleMenuScreen {
@@ -1247,7 +1247,7 @@ impl PuzzleMenuScreen {
             }
             if ctrl && matches!(key, Key::Char('C' | 'X' | 'V')) {
                 if self.clipboard.is_none() {
-                    self.clipboard = arboard::Clipboard::new().ok();
+                    self.clipboard = crate::clipboard::Clipboard::new().ok();
                 }
                 if key == Key::Char('V') {
                     if let Some(text) = self.clipboard.as_mut().and_then(|c| c.get_text().ok()) {

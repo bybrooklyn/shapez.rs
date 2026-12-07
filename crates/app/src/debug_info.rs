@@ -3,7 +3,7 @@
 //! frame rate, and in its detailed mode the tiles under the pointer and the
 //! camera, at the bottom right.
 
-use std::time::Instant;
+use web_time::Instant;
 
 use shapez_render::canvas::Canvas;
 use shapez_render::draw::{Rect, Rgba, Space};

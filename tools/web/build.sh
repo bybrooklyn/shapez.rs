@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# Builds the browser version into target/web: shapez_web.js, its .wasm and
+# index.html. Serve that folder over HTTP (any static server, for example
+# `python3 -m http.server -d target/web`) and open it.
+#
+# Needs: rustup target add wasm32-unknown-unknown
+#        cargo install wasm-bindgen-cli --version <the wasm-bindgen in Cargo.lock>
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+want=$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | sed -n 's/^version = "\(.*\)"/\1/p')
+have=$(wasm-bindgen --version 2>/dev/null | awk '{print $2}')
+if [ "$have" != "$want" ]; then
+  echo "need wasm-bindgen-cli $want (have ${have:-none}):" >&2
+  echo "  cargo install wasm-bindgen-cli --version $want --locked" >&2
+  exit 1
+fi
+cargo build --release -p shapez-web --target wasm32-unknown-unknown
+out=target/web
+mkdir -p "$out"
+wasm-bindgen --target web --no-typescript --out-dir "$out" \
+  target/wasm32-unknown-unknown/release/shapez_web.wasm
+cp tools/web/index.html "$out/index.html"
+echo "built $out (serve it over HTTP and open index.html)"

@@ -215,6 +215,17 @@ continue. What upstream has that this build lacks is listed in `PARITY.md`.
     The system cursor follows the pad's pointer; where it can't be moved
     (Wayland) the game draws one. Tests: `gamepad` units and the play test
     `a_controller_lays_belts_zooms_and_moves_the_map`.
+  - **Browser build (2026-12-07):** `crates/web` and `tools/web/build.sh`
+    build the game for `wasm32-unknown-unknown` with `wasm-bindgen`. The
+    window code moved out of `main.rs` into `app/window.rs` so both share
+    it; files go through `save/fs.rs` (std on a desktop, the page's
+    `localStorage` in the browser, each file deflated); the clipboard,
+    file picker, downloads, link opening and the puzzle API's requests
+    have browser versions; the GPU starts asynchronously; sound starts at
+    the first key or click. Checked: `cargo clippy` for wasm32 and a
+    release build. Not yet run in a browser (none in the build machine).
+    Still to do: music in the browser, and saving when the tab closes
+    (autosave covers it until then).
 
 ### Done — Phase 2 (renderer, HUD, window: playable) (2026-12-06)
 

@@ -8,7 +8,7 @@
 //! as upstream's `migrate` does; files from a newer version, or with a
 //! value upstream's `validate` rejects, are refused and the defaults used.
 
-use std::fs;
+use crate::fs;
 use std::path::Path;
 
 use shapez_sim::save::{Object, Value};
@@ -389,7 +389,7 @@ impl AppSettings {
     /// Reads the settings in `dir`, or the defaults when there are none or
     /// they can't be read (`readAsync` falls back to the defaults).
     pub fn load(dir: &Path) -> AppSettings {
-        match fs::read(dir.join(SETTINGS_FILE)) {
+        match fs::read(&dir.join(SETTINGS_FILE)) {
             Ok(bytes) => AppSettings::from_bytes(&bytes).unwrap_or_else(|e| {
                 eprintln!("{SETTINGS_FILE}: {e}; using the default settings");
                 AppSettings::default()

@@ -68,6 +68,10 @@ cargo run --release -p shapez-app -- --bench 30
 # Repair a damaged savegame file (writes NAME-repaired.shapez next to it)
 cargo run --release -p shapez-app -- --repair path/to/savegame.shapez
 
+# Build the browser version into target/web, then serve that folder over
+# HTTP and open it (see "In the browser" below)
+tools/web/build.sh
+
 # Run the test suite (unit + differential parity tests + scripted play)
 cargo test
 
@@ -81,6 +85,15 @@ lay belts), B deletes or stops placing, the triggers zoom, X rotates, Y picks
 the building under the pointer, the bumpers go through the buildings and
 their variants, and Start pauses. The full list is at the top of
 `crates/app/src/gamepad.rs`.
+
+In the browser: `tools/web/build.sh` builds the same game as a WebAssembly
+module (it needs `rustup target add wasm32-unknown-unknown` and the
+`wasm-bindgen-cli` version the script names). It draws with WebGPU, or WebGL 2
+where a browser has no WebGPU; savegames and settings are kept in the page's
+`localStorage`; sound starts at the first key, click or touch (browsers allow
+no sound before one); importing opens the browser's file picker, and exports
+and screenshots download. Music from the game folder isn't there in the
+browser yet. It has been built but not yet tried in a browser.
 
 The differential suite checks the Rust code against fixtures recorded from the
 real upstream JavaScript: 43,011 shape cases, 20,000 RNG draws, 110,080

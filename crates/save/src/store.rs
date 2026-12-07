@@ -24,17 +24,17 @@
 //! stalls the game and a crash mid-save never leaves a half-written file.
 //! Anything that reads waits for the writes before it.
 
-use std::fs;
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, mpsc};
 use std::thread;
-use std::time::{SystemTime, UNIX_EPOCH};
+use web_time::{SystemTime, UNIX_EPOCH};
 
 use shapez_sim::World;
 use shapez_sim::save::{LoadError, SAVEGAME_VERSION, SaveExtras, Value};
 
 use crate::file::{FileError, SavegameData, SavegameList, SavegameMetadata};
+use crate::fs;
 use crate::text;
 
 /// The list's file name.
@@ -45,7 +45,8 @@ pub const LEGACY_LIST_FILE: &str = "savegames.bin";
 /// How far apart (in milliseconds) the timed snapshots of a game are.
 pub const SNAPSHOT_EVERY_MS: f64 = 15.0 * 60.0 * 1000.0;
 /// How many timed snapshots of a game are kept.
-pub const SNAPSHOTS_KEPT: usize = 5;
+/// (Two in the browser, whose storage is small.)
+pub const SNAPSHOTS_KEPT: usize = if cfg!(target_arch = "wasm32") { 2 } else { 5 };
 
 #[derive(Debug)]
 pub enum StoreError {
@@ -110,7 +111,7 @@ pub fn downloads_dir() -> Option<PathBuf> {
             return Some(dir);
         }
         let config = app_data_dir()?.join("user-dirs.dirs");
-        if let (Ok(text), Some(home)) = (std::fs::read_to_string(config), &home) {
+        if let (Ok(text), Some(home)) = (fs::read_to_string(&config), &home) {
             for line in text.lines() {
                 if let Some(value) = line.trim().strip_prefix("XDG_DOWNLOAD_DIR=") {
                     let value = value.trim_matches('"');
@@ -130,7 +131,7 @@ pub fn downloads_dir() -> Option<PathBuf> {
 /// `base.png`, then `base (1).png`, `base (2).png`, ...
 pub fn unique_download_path(dir: &Path, name: &str) -> PathBuf {
     let path = dir.join(name);
-    if !path.exists() {
+    if !fs::exists(&path) {
         return path;
     }
     let (stem, ext) = match name.rfind('.') {
@@ -139,7 +140,7 @@ pub fn unique_download_path(dir: &Path, name: &str) -> PathBuf {
     };
     (1..)
         .map(|n| dir.join(format!("{stem} ({n}){ext}")))
-        .find(|p| !p.exists())
+        .find(|p| !fs::exists(p))
         .expect("a free name")
 }
 
@@ -177,18 +178,9 @@ pub fn now_ms() -> f64 {
 
 /// `crypto.randomUUID()`: a random version 4 UUID.
 pub fn random_uuid() -> String {
-    use std::collections::hash_map::RandomState;
-    use std::hash::{BuildHasher, Hasher};
     let mut bytes = [0u8; 16];
-    for (i, chunk) in bytes.chunks_mut(8).enumerate() {
-        let mut h = RandomState::new().build_hasher();
-        h.write_u128(
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_or(0, |d| d.as_nanos()),
-        );
-        h.write_usize(i);
-        chunk.copy_from_slice(&h.finish().to_le_bytes());
+    for chunk in bytes.chunks_mut(8) {
+        chunk.copy_from_slice(&fs::random_u64().to_le_bytes());
     }
     bytes[6] = (bytes[6] & 0x0f) | 0x40;
     bytes[8] = (bytes[8] & 0x3f) | 0x80;
@@ -203,23 +195,7 @@ pub fn random_uuid() -> String {
     )
 }
 
-/// Writes `bytes` to `path` through a temporary file in the same folder.
-pub fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let dir = path.parent().unwrap_or(Path::new("."));
-    fs::create_dir_all(dir)?;
-    let name = path.file_name().unwrap_or_default().to_string_lossy();
-    let tmp = dir.join(format!(".{name}.{}.tmp", std::process::id()));
-    let result = (|| {
-        let mut file = fs::File::create(&tmp)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        fs::rename(&tmp, path)
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&tmp);
-    }
-    result
-}
+pub use crate::fs::write_atomically;
 
 /// `hasGameDump() ? dump.hubGoals.level : 0`.
 fn level_of(dump: &Value) -> u64 {
@@ -420,8 +396,7 @@ fn snapshots(backups: &Path) -> Vec<(u64, PathBuf)> {
     let mut found: Vec<(u64, PathBuf)> = fs::read_dir(backups)
         .into_iter()
         .flatten()
-        .filter_map(|entry| {
-            let path = entry.ok()?.path();
+        .filter_map(|path| {
             let stem = path.file_name()?.to_str()?.strip_suffix(".shapez")?;
             Some((stem.parse().ok()?, path))
         })
@@ -437,22 +412,17 @@ fn write_game_file(path: &Path, legacy: &Path, backups: &Path, text: &str, now: 
     fs::create_dir_all(backups).map_err(io_err(backups))?;
     let dir = path.parent().unwrap_or(Path::new("."));
     let name = path.file_name().unwrap_or_default().to_string_lossy();
-    let tmp = dir.join(format!(".{name}.{}.tmp", std::process::id()));
-    let written = (|| {
-        let mut file = fs::File::create(&tmp)?;
-        file.write_all(text.as_bytes())?;
-        file.sync_all()
-    })();
-    if let Err(e) = written {
+    let tmp = dir.join(format!(".{name}.{}.tmp", fs::tmp_tag()));
+    if let Err(e) = fs::write_synced(&tmp, text.as_bytes()) {
         let _ = fs::remove_file(&tmp);
         return Err(StoreError::Io(tmp, e));
     }
-    if path.exists() {
+    if fs::exists(path) {
         let previous = backups.join("previous.shapez");
         fs::rename(path, &previous).map_err(io_err(&previous))?;
-    } else if legacy.exists() {
+    } else if fs::exists(legacy) {
         let original = backups.join("original.bin");
-        if original.exists() {
+        if fs::exists(&original) {
             remove_if_there(legacy)?;
         } else {
             fs::rename(legacy, &original).map_err(io_err(&original))?;
@@ -489,7 +459,7 @@ impl SaveStore {
     pub fn open(dir: impl Into<PathBuf>) -> Result<SaveStore> {
         let dir = dir.into();
         fs::create_dir_all(&dir).map_err(io_err(&dir))?;
-        let read = |name: &str| match fs::read(dir.join(name)) {
+        let read = |name: &str| match fs::read(&dir.join(name)) {
             Ok(bytes) => Ok(Some(bytes)),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(StoreError::Io(dir.join(name), e)),
@@ -517,11 +487,7 @@ impl SaveStore {
     /// A list made from the game files in `dir`.
     fn scan(dir: &Path) -> SavegameList {
         let mut savegames: Vec<SavegameMetadata> = Vec::new();
-        let mut entries: Vec<PathBuf> = fs::read_dir(dir)
-            .into_iter()
-            .flatten()
-            .filter_map(|e| Some(e.ok()?.path()))
-            .collect();
+        let mut entries: Vec<PathBuf> = fs::read_dir(dir).into_iter().flatten().collect();
         // `.shapez` before `.bin`, so a game in both is listed from its
         // newer file.
         entries.sort_by_key(|p| p.extension().is_some_and(|e| e == "bin"));
@@ -585,11 +551,11 @@ impl SaveStore {
     /// The file a game is in now (its text file, else its old one).
     fn current_file(&self, internal_id: &str) -> PathBuf {
         let path = self.path_of(internal_id);
-        if path.exists() {
+        if fs::exists(&path) {
             return path;
         }
         let legacy = self.legacy_path_of(internal_id);
-        if legacy.exists() { legacy } else { path }
+        if fs::exists(&legacy) { legacy } else { path }
     }
 
     /// Writes the list (trimming it to the newest games, whose files go).
@@ -743,7 +709,7 @@ impl SaveStore {
                     age(saved_at - backup_time)
                 ),
             );
-            if path.exists() {
+            if fs::exists(&path) {
                 self.keep_damaged(internal_id, &path);
             }
             return Ok(loaded);
@@ -758,7 +724,7 @@ impl SaveStore {
         let mut out = vec![dir.join("previous.shapez")];
         out.extend(snapshots(&dir).into_iter().map(|(_, p)| p));
         out.push(dir.join("original.bin"));
-        out.retain(|p| p.exists());
+        out.retain(|p| fs::exists(p));
         out
     }
 
@@ -771,7 +737,7 @@ impl SaveStore {
             .and_then(|e| e.to_str())
             .unwrap_or("shapez");
         let copy = backups.join(format!("damaged-{}.{ext}", now_ms() as u64));
-        let _ = fs::create_dir_all(&backups).and_then(|()| fs::copy(path, copy));
+        let _ = fs::create_dir_all(&backups).and_then(|()| fs::copy(path, &copy));
     }
 
     /// Names a savegame (`null` clears the name).
