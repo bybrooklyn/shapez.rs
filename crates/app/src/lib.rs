@@ -21,6 +21,7 @@ pub mod layer_preview;
 pub mod main_menu;
 pub mod mass_select;
 pub mod miner_highlight;
+pub mod pacer;
 pub mod placer;
 pub mod puzzle_hud;
 pub mod puzzle_menu;

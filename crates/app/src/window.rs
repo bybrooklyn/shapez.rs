@@ -26,6 +26,7 @@ use crate::audio::Audio;
 use crate::game::{Game, Savegame};
 use crate::gamepad::{Button, Input, PadMapper, PadState};
 use crate::input::{Key, MouseButton};
+use crate::pacer::Pacer;
 use crate::shell::{Shell, ShellRequest, TouchPhase, open_url};
 
 /// How the game starts.
@@ -83,6 +84,9 @@ struct Running {
     pick_savegame_after_frame: bool,
     picked: Picked,
     pad: Pad,
+    /// Rounds frame times to the display's refreshes, as a browser's
+    /// `requestAnimationFrame` times do.
+    pacer: Pacer,
 }
 
 /// The controllers (`gamepad.rs`): the one last used drives the game.
@@ -301,6 +305,7 @@ async fn start(window: Arc<Window>, options: WindowOptions) -> Result<Running, S
         Shell::menu(dir, assets, viewport, dpr, seed)?
     };
     shell.init_language();
+    let pacer = Pacer::new(refresh_hz(&window));
     Ok(Running {
         window,
         surface,
@@ -324,6 +329,7 @@ async fn start(window: Arc<Window>, options: WindowOptions) -> Result<Running, S
         pick_savegame_after_frame: false,
         picked: Rc::new(RefCell::new(None)),
         pad: Pad::new(),
+        pacer,
     })
 }
 
@@ -455,6 +461,14 @@ fn key_of(physical: PhysicalKey, logical_key: &WKey) -> Option<Key> {
     }
 }
 
+/// The refresh rate of the display the window is on, if it says.
+fn refresh_hz(window: &Window) -> Option<f64> {
+    window
+        .current_monitor()
+        .and_then(|m| m.refresh_rate_millihertz())
+        .map(|mhz| mhz as f64 / 1000.0)
+}
+
 /// `AnimationFrame`: a gap over a second (a stall, a hidden window) counts
 /// as one 16 ms frame.
 fn frame_dt(since: Instant, now: Instant) -> f64 {
@@ -513,7 +527,7 @@ impl Running {
 
     fn redraw(&mut self) {
         let now = Instant::now();
-        let dt = frame_dt(self.last_frame, now);
+        let dt = self.pacer.pace(frame_dt(self.last_frame, now));
         self.last_frame = now;
         self.flush_cursor();
         if self.wheel_delta != 0.0 {
@@ -683,8 +697,10 @@ impl ApplicationHandler for App {
                 r.reconfigure();
                 let dpr = r.window.scale_factor() as f32;
                 r.shell.resize(logical(size.width, size.height, dpr), dpr);
+                r.pacer.set_refresh(refresh_hz(&r.window));
                 r.window.request_redraw();
             }
+            WindowEvent::Moved(_) => r.pacer.set_refresh(refresh_hz(&r.window)),
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
                 let size = r.window.inner_size();
                 let dpr = scale_factor as f32;
@@ -704,6 +720,7 @@ impl ApplicationHandler for App {
                     // Frames take over again (`onFrameEmitted`).
                     event_loop.set_control_flow(ControlFlow::Wait);
                     r.last_frame = Instant::now();
+                    r.pacer.reset();
                     r.window.request_redraw();
                 }
             }

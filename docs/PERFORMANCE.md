@@ -98,3 +98,20 @@ the shop's screenshot differs from the full-size blur by at most 4 of 255
 in any channel. On a real GPU any of these is well under a millisecond. Two saves started while the last one is still being
 written contend for the allocator (70-150 ms); autosaves are two minutes
 apart, so it doesn't arise in play.
+
+## Smoothness: why upstream felt more fluid
+
+Upstream advances the game by the time `requestAnimationFrame` hands it,
+which a browser takes from the display's refresh: on a 60 Hz screen every
+frame is 16.67 ms. shapez.rs read the clock when each frame started, which
+wobbles by a millisecond or two with what the last frame cost and when the
+GPU freed a buffer, though the screen still showed one frame per refresh.
+The camera runs at 240 fixed steps a second and the factory at 60 ticks, so
+a 15.4 ms frame took three camera steps and maybe no tick and the next
+17.9 ms one took five and two ticks: panning, zooming and belts shuddered
+with no frame dropped. `app/src/pacer.rs` now rounds frame times to whole
+refreshes (the display's reported rate, or an estimate where it reports
+none, as in a browser), carrying what it rounds off into the next frame so
+the game keeps real time; a hitch or frames not tied to the refresh pass
+through as measured. Its tests show a frame time wobbling by 1.8 ms taking
+three to five camera steps a frame before and four every frame after.
