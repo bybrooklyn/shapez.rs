@@ -259,8 +259,7 @@ struct Fade {
 impl Fade {
     fn get(&self, now: f64) -> f32 {
         let k = (((now - self.at) / HOVER_SECONDS) as f32).clamp(0.0, 1.0);
-        // ease-in-out
-        let e = k * k * (3.0 - 2.0 * k);
+        let e = crate::dialogs::ease_in_out(k);
         self.from + (self.to - self.from) * e
     }
 }
@@ -302,6 +301,8 @@ pub struct MainMenu {
     /// The target under a press.
     pressed: Option<Option<Target>>,
     fades: HashMap<Target, Fade>,
+    /// Each button's press-down, eased where its CSS eases `transform`.
+    press_fx: crate::press::Fx<Target>,
     hovered: Option<Target>,
     /// How far the savegame list is scrolled.
     scroll: f32,
@@ -334,6 +335,7 @@ impl MainMenu {
             entered_at: now,
             pressed: None,
             fades: HashMap::new(),
+            press_fx: Default::default(),
             hovered: None,
             scroll: 0.0,
             pending_delete: None,
@@ -655,6 +657,11 @@ impl MainMenu {
         } else {
             self.target_at(canvas, pos)
         };
+        // `mouseout` cancels a press: releasing, even back over the button,
+        // then does nothing.
+        if matches!(self.pressed, Some(Some(p)) if target != Some(p)) {
+            self.pressed = None;
+        }
         self.set_hover(target, now);
     }
 
@@ -1004,19 +1011,19 @@ impl MainMenu {
         canvas.backdrop_blur(full, r(BACKDROP_BLUR_REM));
         let l = self.layout(canvas, &ui);
         let hover = |t: Target| self.hover_amount(t, now);
-        let pressed = |t: Target| {
-            matches!(self.pressed, Some(Some(p)) if p == t)
-                && self
-                    .mouse
-                    .is_some_and(|m| self.target_at_rect(&l, &ui, t).contains(m[0], m[1]))
-        };
-        let scaled = |rect: Rect, t: Target| {
-            if pressed(t) {
-                scale_rect(rect, 0.98)
+        let pressed = |t: Target| matches!(self.pressed, Some(Some(p)) if p == t);
+        // `.pressed { transform: scale(0.98) }`: instant on every button
+        // but the play and continue button, whose CSS eases `transform`
+        // over 0.12 s.
+        let press = |t: Target| {
+            let timing = if t == Target::Main {
+                crate::press::Timing::EASED
             } else {
-                rect
-            }
+                crate::press::Timing::STYLED
+            };
+            self.press_fx.get(&t, false, pressed(t), timing, now).scale(0.98)
         };
+        let scaled = |rect: Rect, t: Target| scale_rect(rect, press(t));
 
         // The logo.
         if let Some(logo) = canvas
@@ -1139,7 +1146,8 @@ impl MainMenu {
         // The big button.
         {
             let t = Target::Main;
-            let rect = scaled(l.main, t);
+            let rect = l.main;
+            let start = canvas.list.len();
             let k = hover(t);
             let bg = mix(GREEN, GREEN_HOVER, k);
             canvas.rounded_rect(S, rect, r(0.48), bg);
@@ -1157,6 +1165,7 @@ impl MainMenu {
                 spacing,
                 Rgba::WHITE,
             );
+            crate::press::scale_drawn(canvas, start, rect, press(t));
         }
         for (t, rect) in &l.outer {
             let color = if *t == Target::Mods { MODS } else { BLUE };
@@ -1165,10 +1174,11 @@ impl MainMenu {
                 Target::NewGame => t::new_game(),
                 _ => t::mods(),
             };
+            let start = canvas.list.len();
             styled_button(
                 canvas,
                 &ui,
-                scaled(*rect, *t),
+                *rect,
                 &label.to_uppercase(),
                 r(1.4),
                 r(1.8),
@@ -1176,6 +1186,7 @@ impl MainMenu {
                 Rgba::WHITE,
                 hover(*t),
             );
+            crate::press::scale_drawn(canvas, start, *rect, press(*t));
         }
 
         // The savegame list.
@@ -1372,7 +1383,8 @@ impl MainMenu {
                 }
             }
             let t = Target::Puzzle;
-            let b = scaled(l.puzzle_play, t);
+            let b = l.puzzle_play;
+            let start = canvas.list.len();
             let (shadow, margin) = canvas
                 .assets
                 .box_shadow(b.w, b.h, r(0.48), 0.0, r(0.9), r(0.2));
@@ -1398,6 +1410,7 @@ impl MainMenu {
                 PUZZLE_TEXT,
                 hover(t),
             );
+            crate::press::scale_drawn(canvas, start, b, press(t));
         }
 
         // The footer.
@@ -1406,7 +1419,7 @@ impl MainMenu {
             (Target::HelpTranslate, l.help_translate, t::help_translate()),
         ] {
             let a = 0.6 + 0.4 * hover(t);
-            let rect = scaled(rect, t);
+            let start = canvas.list.len();
             text_line(
                 canvas,
                 &label,
@@ -1418,6 +1431,7 @@ impl MainMenu {
                 Rgba::from_rgba(0, 0, 0, a),
                 Align::Left,
             );
+            crate::press::scale_drawn(canvas, start, rect, press(t));
         }
         {
             let t = Target::Tobspr;
@@ -1444,31 +1458,6 @@ impl MainMenu {
         }
 
         self.dialogs.draw(canvas, self.mouse, now);
-    }
-
-    /// The box `t` is hit-tested and drawn in (for the press scale).
-    fn target_at_rect(&self, l: &Layout, ui: &Ui, t: Target) -> Rect {
-        match t {
-            Target::Social(i) => l.social[i],
-            Target::Language => l.language,
-            Target::Settings => l.settings,
-            Target::Exit => l.exit,
-            Target::Main => l.main,
-            Target::Import | Target::NewGame | Target::Mods => l
-                .outer
-                .iter()
-                .find(|(id, _)| *id == t)
-                .map_or(Rect::new(0.0, 0.0, 0.0, 0.0), |(_, r)| *r),
-            Target::Puzzle => l.puzzle_play,
-            Target::Changelog => l.changelog,
-            Target::HelpTranslate => l.help_translate,
-            Target::Tobspr => l.tobspr,
-            // Row buttons: the whole list (a press only scales one of them).
-            Target::Rename(_) | Target::Download(_) | Target::Delete(_) | Target::Resume(_) => {
-                let _ = ui;
-                l.list
-            }
-        }
     }
 
     /// The box of a clickable part, for tests and tools: `"main"`,

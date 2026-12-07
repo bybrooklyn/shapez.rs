@@ -605,6 +605,8 @@ pub struct Dialogs {
     pub stack: Vec<Dialog>,
     /// The button (index) under a press on the top dialog.
     pressed: Option<Option<usize>>,
+    /// Hover and press transitions, per dialog (its show time) and target.
+    fx: crate::press::Fx<(u64, usize)>,
     /// The dark theme: dialogs.scss's `DarkThemeOverride` colors.
     pub dark: bool,
     /// A form's confirm was refused (invalid input): the error sound is
@@ -1233,14 +1235,20 @@ impl Dialogs {
         input.index_at(canvas, size, x - rect.x - ui.r(1.2) + scroll)
     }
 
-    /// A move: a drag from the text box selects.
+    /// A move: leaving a held button cancels its press (`mouseout`); a
+    /// drag from the text box selects.
     pub fn mouse_move(&mut self, canvas: &Canvas, pos: [f32; 2], now: f64) {
-        if !self.selecting {
-            return;
-        }
         let Some(dialog) = self.stack.last() else {
             return;
         };
+        if let Some(Some(held)) = self.pressed
+            && Self::button_at(canvas, dialog, pos, now) != Some(held)
+        {
+            self.pressed = None;
+        }
+        if !self.selecting {
+            return;
+        }
         let ui = Ui::new(canvas.camera.viewport);
         let layout = Self::layout(canvas, &ui, dialog);
         let Some(form) = self.stack.last_mut().and_then(|d| d.form.as_mut()) else {
@@ -1323,6 +1331,15 @@ impl Dialogs {
         let dark = self.dark;
         let layout = Self::layout(canvas, ui, dialog);
         let inner = layout.inner;
+        // Each target's hover and press, as its CSS transitions ease them.
+        let fx = |index: usize, rect: &Rect, timing: crate::press::Timing| {
+            let hovered = mouse.is_some_and(|m| rect.contains(m[0], m[1]));
+            let pressed = matches!(self.pressed, Some(Some(p)) if p == index);
+            self.fx
+                .get(&(dialog.shown_at.to_bits(), index), hovered, pressed, timing, now)
+        };
+        let n_buttons = dialog.buttons.len();
+        let close_index = n_buttons + layout.options.len();
         // box-shadow: 0 0.5rem 1.5rem rgba(0, 0, 0, 0.1)
         let (shadow, margin) =
             canvas
@@ -1389,32 +1406,32 @@ impl Dialogs {
         draw_rich_lines(canvas, ui, &lines, x0, layout.content_top, text, opacity);
         if let (Some(form), Some(input_rect)) = (&dialog.form, layout.input) {
             self.draw_form(
-                canvas, ui, form, &layout, input_rect, mouse, now, opacity, text,
+                canvas,
+                ui,
+                form,
+                &layout,
+                input_rect,
+                mouse,
+                now,
+                opacity,
+                text,
+                (dialog.buttons.len(), dialog.shown_at),
             );
         }
         for (i, (label, rect)) in dialog.options.iter().zip(&layout.options).enumerate() {
-            let hover = mouse.is_some_and(|m| rect.contains(m[0], m[1]));
+            // `transition: background-color 0.12s`; `pressedOption` has no
+            // style.
+            let a = fx(n_buttons + i, rect, crate::press::Timing::STYLED);
             let active = dialog.active == Some(i);
+            let (idle, hovered) = if dark {
+                (Rgba::from_rgba(72, 76, 88, 1.0), Rgba::from_rgba(83, 88, 102, 1.0))
+            } else {
+                (Rgba::hex(0xeeeeee), Rgba::hex(0xe7e7e7))
+            };
             let (bg, fg) = if active {
                 (BLUE, Rgba::WHITE)
-            } else if hover {
-                (
-                    if dark {
-                        Rgba::from_rgba(83, 88, 102, 1.0)
-                    } else {
-                        Rgba::hex(0xe7e7e7)
-                    },
-                    content,
-                )
             } else {
-                (
-                    if dark {
-                        Rgba::from_rgba(72, 76, 88, 1.0)
-                    } else {
-                        Rgba::hex(0xeeeeee)
-                    },
-                    content,
-                )
+                (crate::press::mix(idle, hovered, a.hover), content)
             };
             canvas.rounded_rect(S, *rect, r(0.6), bg.with_alpha(opacity));
             text_line(
@@ -1430,9 +1447,10 @@ impl Dialogs {
             );
         }
         if let Some(close) = layout.close {
-            // `icons/close.png` at 80%, 0.7 opacity (0.4 on hover).
-            let hover = mouse.is_some_and(|m| close.contains(m[0], m[1]));
-            let a = if hover { 0.4 } else { 0.7 };
+            // `icons/close.png` at 80%, 0.7 opacity (0.4 on hover, over
+            // 0.2 s); held, `pressedSmallElement`'s `scale(0.88)`.
+            let fxa = fx(close_index, &close, crate::press::Timing::SLOW_HOVER);
+            let a = fxa.hover_mix(0.7, 0.4);
             let size = close.w * 0.8;
             let px = (size * canvas.dpr).round() as u32;
             let start = canvas.list.len();
@@ -1452,11 +1470,18 @@ impl Dialogs {
             if dark {
                 canvas.list.invert_from(start);
             }
+            crate::press::scale_drawn(canvas, start, close, fxa.scale(0.88));
         }
         for (i, (b, rect)) in dialog.buttons.iter().zip(&layout.buttons).enumerate() {
-            let hover = mouse.is_some_and(|m| rect.contains(m[0], m[1]));
             let locked = Self::locked(dialog, i, now);
-            let o = opacity * if hover && !locked { 0.9 } else { 1.0 };
+            // A timed button takes no pointer events while locked.
+            let a = if locked {
+                fx(i, &Rect::new(0.0, 0.0, 0.0, 0.0), crate::press::Timing::STYLED)
+            } else {
+                fx(i, rect, crate::press::Timing::STYLED)
+            };
+            let o = opacity * a.hover_mix(1.0, 0.9);
+            let start = canvas.list.len();
             canvas.rounded_rect(S, *rect, r(0.48), b.color().with_alpha(o));
             text_line(
                 canvas,
@@ -1503,6 +1528,8 @@ impl Dialogs {
                     Rgba::from_rgba(255, 255, 255, 0.6 * o),
                 );
             }
+            // `.pressed { transform: scale(0.98) }`, at once.
+            crate::press::scale_drawn(canvas, start, *rect, a.scale(0.98));
         }
     }
 
@@ -1519,6 +1546,7 @@ impl Dialogs {
         now: f64,
         opacity: f32,
         text: Rgba,
+        (dialog_buttons, shown_at): (usize, f64),
     ) {
         let x0 = layout.inner.x + ui.r(1.2);
         if let (Some(b), Some((label_top, lines, b_rect))) = (&form.before, &layout.before) {
@@ -1546,9 +1574,21 @@ impl Dialogs {
         );
         // `drawFullSizeOnCanvas` into a 128px canvas shown at 2.5rem:
         // everything fills its box (colors too); 0.9 opacity on hover.
-        for (item, b) in form.items.iter().zip(&layout.items) {
-            let hover = mouse.is_some_and(|m| b.contains(m[0], m[1]));
-            let a = opacity * if hover { 0.9 } else { 1.0 };
+        let first_item = dialog_buttons + layout.options.len() + 1;
+        for (i, (item, b)) in form.items.iter().zip(&layout.items).enumerate() {
+            // `canvas:hover { opacity: 0.9 }` with no transition; held, the
+            // default `pressed` class's `scale(0.98)`.
+            let hovered = mouse.is_some_and(|m| b.contains(m[0], m[1]));
+            let pressed = matches!(self.pressed, Some(Some(p)) if p == first_item + i);
+            let fx = self.fx.get(
+                &(shown_at.to_bits(), first_item + i),
+                hovered,
+                pressed,
+                crate::press::Timing::INSTANT,
+                now,
+            );
+            let a = opacity * fx.hover_mix(1.0, 0.9);
+            let start = canvas.list.len();
             let (cx, cy) = (b.x + b.w / 2.0, b.y + b.h / 2.0);
             match item {
                 Item::Color(color) => {
@@ -1557,6 +1597,7 @@ impl Dialogs {
                 }
                 _ => canvas.item(S, item, cx, cy, b.w, a),
             }
+            crate::press::scale_drawn(canvas, start, *b, fx.scale(0.98));
         }
         // The `<label>`.
         draw_rich_lines(
