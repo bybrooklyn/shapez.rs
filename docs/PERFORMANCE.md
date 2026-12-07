@@ -37,7 +37,7 @@ items as upstream.
 | Build | Side 10 (3,233 buildings) | Side 30 (29,100) | Side 60 (116,400) |
 |---|---|---|---|
 | upstream (Node) | 0.053 | 0.426 | 1.988 |
-| shapez.rs, reference layout | BEFORE10 | BEFORE30 | BEFORE60 |
+| shapez.rs, reference layout | 0.180 | 4.994 | 25.476 |
 | shapez.rs, now | 0.008 | 0.115 | 0.733 |
 
 State hashes, 3000 ticks: side 10 `1cdc60e7233e69ab`, side 30
