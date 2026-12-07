@@ -88,7 +88,7 @@ fn main() {
                 renderer,
                 VIEW[0] as u32,
                 VIEW[1] as u32,
-                [0.0; 4],
+                [0.0, 0.0, 0.0, 1.0],
                 &camera,
                 &game.list,
             );
@@ -126,7 +126,7 @@ fn main() {
                 renderer,
                 VIEW[0] as u32,
                 VIEW[1] as u32,
-                [0.0; 4],
+                [0.0, 0.0, 0.0, 1.0],
                 &camera,
                 &game.list,
             );

@@ -196,6 +196,11 @@ struct Backdrop {
     /// Scales a half or quarter size texture back up, bilinearly.
     up2: wgpu::RenderPipeline,
     up4: wgpu::RenderPipeline,
+    /// `blur_final`, `up2` and `up4` without blending, for a blur that
+    /// covers the whole frame (every pixel fully, nothing under it shows).
+    blur_final_whole: wgpu::RenderPipeline,
+    up2_whole: wgpu::RenderPipeline,
+    up4_whole: wgpu::RenderPipeline,
     /// The `"overlay"` composite of a solid color.
     overlay: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
@@ -315,6 +320,9 @@ impl Backdrop {
             down: pipeline("fs_down", None),
             up2: pipeline("fs_up2", Some(COVERAGE_BLEND)),
             up4: pipeline("fs_up4", Some(COVERAGE_BLEND)),
+            blur_final_whole: pipeline("fs_blur_final", None),
+            up2_whole: pipeline("fs_up2", None),
+            up4_whole: pipeline("fs_up4", None),
             overlay: pipeline("fs_overlay", None),
             layout,
             uniforms,
@@ -727,6 +735,13 @@ impl SpriteRenderer {
         let targets = self.backdrop.targets.as_ref().unwrap();
         let mut start = 0;
         let mut first = Some(clear);
+        // A last blur over the whole frame (the menus' and pages' backdrop)
+        // writes straight onto the target, and what follows is drawn there:
+        // the copy of the scene is skipped. It covers every pixel fully, so
+        // what was under it never shows; the frame is opaque, so the alpha
+        // the copy would have brought is the clear's.
+        let mut direct = false;
+        let last = blurs.len() - 1;
         for (i, b) in blurs.iter().enumerate() {
             let at = b.at.min(list.instances.len());
             {
@@ -746,6 +761,20 @@ impl SpriteRenderer {
             if x1 <= x0 || y1 <= y0 {
                 continue;
             }
+            let whole = b.rect.x * scale <= 0.0
+                && b.rect.y * scale <= 0.0
+                && (b.rect.x + b.rect.w) * scale >= size[0] as f32
+                && (b.rect.y + b.rect.h) * scale >= size[1] as f32;
+            direct = i == last
+                && whole
+                && b.overlay.is_none()
+                && b.radius * scale <= 0.0
+                && clear[3] >= 1.0;
+            let (out, load) = if direct {
+                (target, Some(clear))
+            } else {
+                (&targets.scene, None)
+            };
             if b.overlay.is_some() {
                 {
                     let mut pass = color_pass(encoder, "overlay", &targets.tmp, None);
@@ -767,7 +796,15 @@ impl SpriteRenderer {
             }
             let (halvings, _, _, radius) = blur_plan((b.sigma * scale).max(0.01));
             if halvings > 0 {
-                self.scaled_blur(encoder, targets, i, [x0, y0, x1, y1], halvings, radius);
+                self.scaled_blur(
+                    encoder,
+                    targets,
+                    i,
+                    [x0, y0, x1, y1],
+                    halvings,
+                    radius,
+                    (out, load),
+                );
                 continue;
             }
             {
@@ -786,8 +823,12 @@ impl SpriteRenderer {
                 pass.draw(0..3, 0..1);
             }
             {
-                let mut pass = color_pass(encoder, "blur-v", &targets.scene, None);
-                pass.set_pipeline(&self.backdrop.blur_final);
+                let mut pass = color_pass(encoder, "blur-v", out, load);
+                pass.set_pipeline(if direct {
+                    &self.backdrop.blur_final_whole
+                } else {
+                    &self.backdrop.blur_final
+                });
                 pass.set_bind_group(
                     0,
                     &targets.from_tmp,
@@ -796,6 +837,13 @@ impl SpriteRenderer {
                 pass.set_scissor_rect(x0, y0, x1 - x0, y1 - y0);
                 pass.draw(0..3, 0..1);
             }
+        }
+        if direct {
+            if start < list.instances.len() {
+                let mut pass = color_pass(encoder, "sprites", target, None);
+                self.sprites(&mut pass, start, list.instances.len());
+            }
+            return;
         }
         {
             let mut pass = color_pass(encoder, "sprites", &targets.scene, first.take());
@@ -819,7 +867,10 @@ impl SpriteRenderer {
         [x0, y0, x1, y1]: [u32; 4],
         halvings: u32,
         radius: u32,
+        (out, load): (&wgpu::TextureView, Option<[f64; 4]>),
     ) {
+        // Onto a cleared target: the blur covers the whole frame.
+        let whole = load.is_some();
         let k = 1 << halvings;
         let [sw, sh] = if halvings == 2 {
             t.low_size
@@ -843,11 +894,12 @@ impl SpriteRenderer {
                        target: &wgpu::TextureView,
                        from: &wgpu::BindGroup,
                        offset: [u32; 1],
-                       [a, b, c, d]: [u32; 4]| {
+                       [a, b, c, d]: [u32; 4],
+                       load: Option<[f64; 4]>| {
             if c <= a || d <= b {
                 return;
             }
-            let mut pass = color_pass(encoder, label, target, None);
+            let mut pass = color_pass(encoder, label, target, load);
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, from, &offset);
             pass.set_scissor_rect(a, b, c - a, d - b);
@@ -861,7 +913,15 @@ impl SpriteRenderer {
             [ex0, ey0, ex1, ey1]
         };
         let m = [m[0].min(mw), m[1].min(mh), m[2].min(mw), m[3].min(mh)];
-        run("blur-half", &bd.down, &t.mid, &t.from_scene, uniform(0), m);
+        run(
+            "blur-half",
+            &bd.down,
+            &t.mid,
+            &t.from_scene,
+            uniform(0),
+            m,
+            None,
+        );
         // Where the blur runs: (a, its other) at that size.
         let (a, from_a, b, from_b, up) = if halvings == 2 {
             let e = [ex0, ey0, ex1, ey1];
@@ -872,10 +932,13 @@ impl SpriteRenderer {
                 &t.from_mid,
                 uniform(0),
                 e,
+                None,
             );
-            (&t.low_a, &t.from_low_a, &t.low_b, &t.from_low_b, &bd.up4)
+            let up = if whole { &bd.up4_whole } else { &bd.up4 };
+            (&t.low_a, &t.from_low_a, &t.low_b, &t.from_low_b, up)
         } else {
-            (&t.mid, &t.from_mid, &t.mid_b, &t.from_mid_b, &bd.up2)
+            let up = if whole { &bd.up2_whole } else { &bd.up2 };
+            (&t.mid, &t.from_mid, &t.mid_b, &t.from_mid_b, up)
         };
         run(
             "blur-h",
@@ -884,6 +947,7 @@ impl SpriteRenderer {
             from_a,
             uniform(0),
             [rx0, ey0, rx1, ey1],
+            None,
         );
         run(
             "blur-v",
@@ -892,14 +956,16 @@ impl SpriteRenderer {
             from_b,
             uniform(1),
             [rx0, ry0, rx1, ry1],
+            None,
         );
         run(
             "blur-up",
             up,
-            &t.scene,
+            out,
             from_a,
             uniform(0),
             [x0, y0, x1, y1],
+            load,
         );
     }
 
