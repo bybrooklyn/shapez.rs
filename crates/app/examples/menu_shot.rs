@@ -2,7 +2,7 @@
 //! (`tools/parity/upstream_shot.mjs` with `MAIN_MENU=1`).
 //!
 //!   [SHAPEZ_LANG=id] menu_shot SAVES_DIR OUT.png [MS [W H]] [move X Y] [click X Y]
-//!       [press NAME] [scroll Y]
+//!       [press NAME] [scroll Y] [request settings|keybindings]
 //!
 //! `press NAME` clicks a part of the menu by name (`changelog`, `import`,
 //! ...) once it has faded in, and gives the next state its fade; `scroll Y`
@@ -55,9 +55,14 @@ fn main() {
             continue;
         }
         // `dialog N`: the open dialog's button N (after a timed button's
-        // second); `ppress NAME`: a part of the puzzle menu; `type TEXT`;
+        // second); `ppress NAME`: a part of the puzzle menu; `spress NAME`:
+        // a part of the settings; `sopt N`: an open chooser's option N;
+        // `type TEXT`;
         // `wait MS`.
-        if matches!(args[i].as_str(), "dialog" | "ppress" | "type" | "wait") {
+        if matches!(
+            args[i].as_str(),
+            "dialog" | "ppress" | "spress" | "sopt" | "type" | "wait"
+        ) {
             let wait = match args[i].as_str() {
                 "dialog" => 1100.0,
                 "wait" => args[i + 1].parse().expect("ms"),
@@ -71,6 +76,8 @@ fn main() {
             let r = match args[i].as_str() {
                 "dialog" => shell.dialog_rect(args[i + 1].parse().expect("an index"), false),
                 "ppress" => shell.puzzle_menu_rect(&args[i + 1]),
+                "spress" => shell.settings_rect(&args[i + 1]),
+                "sopt" => shell.settings_option(args[i + 1].parse().expect("an index")),
                 "type" => {
                     shell.text_input(&args[i + 1]);
                     None
@@ -82,8 +89,28 @@ fn main() {
                 shell.mouse_move([x, y]);
                 shell.mouse_down([x, y], MouseButton::Left);
                 shell.mouse_up([x, y], MouseButton::Left);
-            } else if matches!(args[i].as_str(), "dialog" | "ppress") {
+            } else if matches!(args[i].as_str(), "dialog" | "ppress" | "spress" | "sopt") {
                 panic!("no {} {}", args[i], args[i + 1]);
+            }
+            i += 2;
+            continue;
+        }
+        // `request settings`: the game's pause menu settings button (the
+        // settings float over the game).
+        if args[i] == "request" {
+            let mut left = 500.0;
+            while left > 0.0 {
+                shell.frame(frame);
+                left -= frame;
+            }
+            if let Screen::Game(g) = &mut shell.screen {
+                g.request = match args[i + 1].as_str() {
+                    "settings" => Some(shapez_app::game::StateRequest::Settings),
+                    "keybindings" => Some(shapez_app::game::StateRequest::Keybindings),
+                    other => panic!("can't request {other}"),
+                };
+            } else {
+                panic!("not in the game");
             }
             i += 2;
             continue;

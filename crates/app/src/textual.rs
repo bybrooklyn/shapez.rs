@@ -77,6 +77,7 @@ const SCROLL_TRACK: Rgba = Rgba::from_rgba(0, 0, 0, 0.05);
 const SCROLL_THUMB: Rgba = Rgba::hex(0xcdd0d4);
 const SCROLL_THUMB_HOVER: Rgba = Rgba::hex(0xd8dce0);
 
+#[derive(Clone, Copy)]
 struct Palette {
     page: Rgba,
     title: Rgba,
@@ -182,6 +183,9 @@ pub struct TextualScreen {
     /// Where `app_settings.bin` is kept.
     dir: PathBuf,
     pub dialogs: Dialogs,
+    /// Floating over the running game: the page shows the game through
+    /// it.
+    pub overlay: bool,
     scroll: f32,
     hovered: Option<Target>,
     pressed: Option<Option<Target>>,
@@ -204,6 +208,7 @@ impl TextualScreen {
             settings,
             dir,
             dialogs: Dialogs::default(),
+            overlay: false,
             scroll: 0.0,
             hovered: None,
             pressed: None,
@@ -783,6 +788,20 @@ impl TextualScreen {
         let px = |v: f32| (v * dpr).round().max(1.0) as u32;
         let dark = self.is_dark();
         let p = if dark { &DARK } else { &LIGHT };
+        // Over the game: frosted glass (the shell blurs the game first).
+        let frosted;
+        let p = if self.overlay {
+            use crate::hud::{FROST_CARD_ALPHA, FROST_PAGE_ALPHA, FROST_PANEL_ALPHA};
+            frosted = Palette {
+                page: p.page.with_alpha(FROST_PAGE_ALPHA),
+                content: p.content.with_alpha(FROST_PANEL_ALPHA),
+                hint_bg: p.hint_bg.with_alpha(FROST_CARD_ALPHA),
+                ..*p
+            };
+            &frosted
+        } else {
+            p
+        };
         canvas.fill(S, Rect::new(0.0, 0.0, ui.w, ui.h), p.page);
         let mouse = self.mouse.filter(|_| !self.dialogs.is_open());
 

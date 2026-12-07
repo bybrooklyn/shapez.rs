@@ -77,6 +77,15 @@ const SELECTED_BG: Rgba = Rgba::from_rgba(113, 173, 230, 0.4);
 const HOVER_BG: Rgba = Rgba::from_rgba(30, 40, 90, 0.1);
 /// `rgba($ingameHudBg, 0.07)`: Sass replaces the alpha.
 const TOOLBAR_BG: Rgba = Rgba::from_rgba(0x33, 0x34, 0x3b, 0.07);
+/// The frosted glass the settings float on over the game (and the main
+/// menu's boxes): what's behind is blurred this much (rem)...
+pub(crate) const FROST_BLUR_REM: f32 = 1.2;
+/// ...then tinted with the page color at this opacity,
+pub(crate) const FROST_PAGE_ALPHA: f32 = 0.38;
+/// panels (the white container) at this one,
+pub(crate) const FROST_PANEL_ALPHA: f32 = 0.5;
+/// and the cards and buttons on them at this one.
+pub(crate) const FROST_CARD_ALPHA: f32 = 0.6;
 pub(crate) const MODAL_BG: Rgba = Rgba::from_rgba(160, 165, 180, 0.8);
 /// `.ingameDialog` in the dark theme: lightness($darkModeGameBackground,
 /// -5%) at 0.9.

@@ -102,6 +102,7 @@ const SCROLL_THUMB_HOVER: Rgba = Rgba::hex(0xd8dce0);
 
 /// The dark theme's colors (`DarkThemeOverride` in `settings.scss`,
 /// `textual_game_state.scss` and `common.scss`).
+#[derive(Clone, Copy)]
 struct Palette {
     page: Rgba,
     title: Rgba,
@@ -300,6 +301,9 @@ pub struct SettingsScreen {
     /// time (Unix ms), if known.
     version: String,
     built_ms: Option<f64>,
+    /// Floating over the running game (opened from its pause menu): the
+    /// page shows the game through it.
+    pub overlay: bool,
 }
 
 impl SettingsScreen {
@@ -326,6 +330,7 @@ impl SettingsScreen {
                 commit
             ),
             built_ms: option_env!("SHAPEZ_BUILD_TIME").and_then(|s| s.parse().ok()),
+            overlay: false,
         };
         screen.dialogs.dark = screen.is_dark();
         screen
@@ -850,6 +855,21 @@ impl SettingsScreen {
         let px = |v: f32| (v * dpr).round().max(1.0) as u32;
         let dark = self.is_dark();
         let p = if dark { &DARK } else { &LIGHT };
+        // Over the game: frosted glass (the shell blurs the game first).
+        let frosted;
+        let p = if self.overlay {
+            use crate::hud::{FROST_CARD_ALPHA, FROST_PAGE_ALPHA, FROST_PANEL_ALPHA};
+            frosted = Palette {
+                page: p.page.with_alpha(FROST_PAGE_ALPHA),
+                container: p.container.with_alpha(FROST_PANEL_ALPHA),
+                card: p.card.with_alpha(FROST_CARD_ALPHA),
+                button: p.button.with_alpha(FROST_CARD_ALPHA),
+                ..*p
+            };
+            &frosted
+        } else {
+            p
+        };
         canvas.fill(S, Rect::new(0.0, 0.0, ui.w, ui.h), p.page);
         let mouse = self.mouse.filter(|_| !self.dialogs.is_open());
         let pressed = |t: Target, rect: Rect| {

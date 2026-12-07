@@ -99,6 +99,27 @@ enum Change {
     Puzzle(PuzzleCreation),
 }
 
+/// A settings page floating over the running game: the pause menu's
+/// settings button (and the pages it opens), and the level 5 dialog's
+/// keybindings. The game keeps running and showing underneath, so nothing
+/// is saved and reloaded on the way (upstream leaves the game for a state
+/// of its own).
+enum Overlay {
+    Settings(Box<SettingsScreen>),
+    /// A textual page; `from_settings`: its back returns to the settings
+    /// (else it closes).
+    Textual {
+        screen: Box<TextualScreen>,
+        from_settings: bool,
+    },
+}
+
+/// What an overlay page asked for.
+enum OverlayAction {
+    Settings(Option<SettingsAction>),
+    Textual(Option<TextualAction>),
+}
+
 /// Where a textual state goes back to.
 enum TextualBack {
     /// `moveToStateAddGoBack` from the settings.
@@ -155,6 +176,11 @@ pub struct Shell {
     return_to: Option<ReturnTo>,
     /// Where the textual state returns to, while it shows.
     textual_back: Option<TextualBack>,
+    /// A page floating over the game, and when it opened (its fade-in).
+    overlay: Option<(Overlay, f64)>,
+    /// Whether the pause menu was open under the overlay (it comes back
+    /// when the overlay closes).
+    overlay_over_pause: bool,
 }
 
 impl Shell {
@@ -218,6 +244,8 @@ impl Shell {
             settings,
             return_to: None,
             textual_back: None,
+            overlay: None,
+            overlay_over_pause: false,
         }
     }
 
@@ -314,6 +342,143 @@ impl Shell {
                 }
             }
             None => {}
+        }
+    }
+
+    /// Runs `f` on the overlay with a canvas over the game's assets, then
+    /// acts on what it returns; false without an overlay.
+    fn with_overlay(
+        &mut self,
+        f: impl FnOnce(&mut Overlay, &Canvas) -> Option<OverlayAction>,
+    ) -> bool {
+        let (Screen::Game(g), Some((overlay, _))) = (&mut self.screen, &mut self.overlay) else {
+            return false;
+        };
+        let canvas = Canvas::new(&mut self.scratch, &mut g.assets, self.camera, self.dpr);
+        if let Some(action) = f(overlay, &canvas) {
+            self.act_overlay(action);
+        }
+        true
+    }
+
+    /// Floats `overlay` over the game, hovered where the pointer is.
+    fn show_overlay(&mut self, mut overlay: Overlay) {
+        let Screen::Game(g) = &mut self.screen else {
+            return;
+        };
+        if self.overlay.is_none() {
+            // The game takes no input while the page is up.
+            g.release_all_keys();
+            self.overlay_over_pause = g.settings_menu.visible;
+            g.settings_menu.close();
+        }
+        if let Some(m) = self.mouse {
+            let canvas = Canvas::new(&mut self.scratch, &mut g.assets, self.camera, self.dpr);
+            match &mut overlay {
+                Overlay::Settings(st) => st.mouse_move(&canvas, m, self.realtime),
+                Overlay::Textual { screen, .. } => screen.mouse_move(&canvas, m, self.realtime),
+            }
+        }
+        // Going between pages of the overlay doesn't fade the backdrop
+        // in again.
+        let at = match &self.overlay {
+            Some(_) => self.realtime - 1.0,
+            None => self.realtime,
+        };
+        self.overlay = Some((overlay, at));
+    }
+
+    /// The pause menu's settings button: the settings over the game.
+    fn open_settings_overlay(&mut self) {
+        let mut screen = SettingsScreen::new(self.settings.clone(), self.dir.clone());
+        screen.overlay = true;
+        self.show_overlay(Overlay::Settings(Box::new(screen)));
+    }
+
+    fn open_textual_overlay(&mut self, page: Page, from_settings: bool) {
+        let mut screen = TextualScreen::new(page, self.settings.clone(), self.dir.clone());
+        screen.overlay = true;
+        self.show_overlay(Overlay::Textual {
+            screen: Box::new(screen),
+            from_settings,
+        });
+    }
+
+    /// Takes the overlay's settings as the app's (it saves them itself).
+    fn sync_overlay_settings(&mut self) {
+        match &self.overlay {
+            Some((Overlay::Settings(st), _)) => self.settings = st.settings.clone(),
+            Some((Overlay::Textual { screen, .. }, _)) => self.settings = screen.settings.clone(),
+            None => {}
+        }
+    }
+
+    /// Back from the overlay: the game, with the settings applied, and the
+    /// pause menu again if it was open.
+    fn close_overlay(&mut self) {
+        self.sync_overlay_settings();
+        self.overlay = None;
+        if let Screen::Game(g) = &mut self.screen {
+            g.apply_settings(&self.settings);
+            if std::mem::take(&mut self.overlay_over_pause) {
+                g.settings_menu.show(&g.world, self.realtime);
+            }
+            if let Some(m) = self.mouse {
+                g.mouse_move(m);
+            }
+        }
+    }
+
+    fn act_overlay(&mut self, action: OverlayAction) {
+        match action {
+            OverlayAction::Settings(Some(SettingsAction::Back)) => self.close_overlay(),
+            OverlayAction::Settings(Some(SettingsAction::OpenUrl(url))) => {
+                self.requests.push(ShellRequest::OpenUrl(url.to_string()))
+            }
+            OverlayAction::Textual(Some(TextualAction::OpenUrl(url))) => {
+                self.requests.push(ShellRequest::OpenUrl(url))
+            }
+            OverlayAction::Settings(Some(SettingsAction::Open(page))) => {
+                self.sync_overlay_settings();
+                self.open_textual_overlay(page, true);
+            }
+            OverlayAction::Settings(Some(SettingsAction::Restart)) => {
+                self.sync_overlay_settings();
+                self.overlay = None;
+                self.overlay_over_pause = false;
+                self.leave(Change::Restart);
+            }
+            OverlayAction::Settings(Some(SettingsAction::Changed(id))) => {
+                self.sync_overlay_settings();
+                // Applied to the game underneath at once (it shows).
+                if let Screen::Game(g) = &mut self.screen {
+                    g.apply_settings(&self.settings);
+                }
+                match id {
+                    "uiScale" => set_ui_scale(self.settings.ui_scale() as f32),
+                    "fullscreen" => self
+                        .requests
+                        .push(ShellRequest::Fullscreen(self.settings.bool("fullscreen"))),
+                    _ => {}
+                }
+            }
+            OverlayAction::Textual(Some(TextualAction::Back)) => {
+                self.sync_overlay_settings();
+                match &self.overlay {
+                    Some((
+                        Overlay::Textual {
+                            from_settings: true,
+                            ..
+                        },
+                        _,
+                    )) => self.open_settings_overlay(),
+                    _ => self.close_overlay(),
+                }
+            }
+            OverlayAction::Textual(Some(TextualAction::KeybindingsChanged)) => {
+                self.sync_overlay_settings()
+            }
+            OverlayAction::Settings(None) | OverlayAction::Textual(None) => {}
         }
     }
 
@@ -554,6 +719,30 @@ impl Shell {
                     }
                 }
             }
+            (Screen::Game(mut game), Change::Restart) => {
+                // A language change from the settings over the game: saved,
+                // then the app starts over on the menu.
+                if game.creation.is_none()
+                    && let Err(e) = game.save()
+                {
+                    eprintln!("saving failed: {e}");
+                }
+                let (assets, savegame) = game.into_parts();
+                self.assets = Some(assets);
+                let store = match savegame {
+                    Some(sg) => Ok(sg.store),
+                    None => SaveStore::open(self.dir.clone()).map_err(|e| e.to_string()),
+                };
+                self.apply_language();
+                match store {
+                    Ok(store) => Screen::Menu(Box::new(self.new_menu(store))),
+                    Err(e) => {
+                        eprintln!("shapez: can't open the savegames: {e}");
+                        self.requests.push(ShellRequest::Exit);
+                        Screen::Empty
+                    }
+                }
+            }
             (Screen::Menu(_), Change::Login) => {
                 // The savegames are opened again on the way back.
                 let mut login = LoginScreen::new(self.dark());
@@ -779,6 +968,16 @@ impl Shell {
     }
 
     pub fn key_down(&mut self, key: Key) {
+        if let (Screen::Game(_), Some((overlay, _))) = (&self.screen, &mut self.overlay) {
+            let action = match overlay {
+                Overlay::Settings(st) => OverlayAction::Settings(st.key_down(key, self.realtime)),
+                Overlay::Textual { screen, .. } => {
+                    OverlayAction::Textual(screen.key_down(key, self.realtime))
+                }
+            };
+            self.act_overlay(action);
+            return;
+        }
         let fading = self.fading();
         match &mut self.screen {
             Screen::Game(g) => g.key_down(key),
@@ -852,6 +1051,16 @@ impl Shell {
 
     pub fn mouse_move(&mut self, pos: [f32; 2]) {
         self.mouse = Some(pos);
+        let now = self.realtime;
+        if self.with_overlay(|overlay, canvas| {
+            match overlay {
+                Overlay::Settings(st) => st.mouse_move(canvas, pos, now),
+                Overlay::Textual { screen, .. } => screen.mouse_move(canvas, pos, now),
+            }
+            None
+        }) {
+            return;
+        }
         match &mut self.screen {
             Screen::Game(g) => g.mouse_move(pos),
             Screen::Menu(m) => {
@@ -946,6 +1155,13 @@ impl Shell {
 
     pub fn mouse_left(&mut self) {
         self.mouse = None;
+        if let (Screen::Game(_), Some((overlay, _))) = (&self.screen, &mut self.overlay) {
+            match overlay {
+                Overlay::Settings(st) => st.mouse_left(self.realtime),
+                Overlay::Textual { screen, .. } => screen.mouse_left(self.realtime),
+            }
+            return;
+        }
         match &mut self.screen {
             Screen::Game(g) => g.mouse_left(),
             Screen::Menu(m) => m.mouse_left(self.realtime),
@@ -958,6 +1174,21 @@ impl Shell {
     }
 
     pub fn mouse_down(&mut self, pos: [f32; 2], button: MouseButton) {
+        let now = self.realtime;
+        if self.with_overlay(|overlay, canvas| match overlay {
+            Overlay::Settings(st) => {
+                if button == MouseButton::Left {
+                    st.mouse_down(canvas, pos, now);
+                }
+                None
+            }
+            // The change keybinding dialog takes every mouse button.
+            Overlay::Textual { screen, .. } => Some(OverlayAction::Textual(
+                screen.mouse_down(canvas, pos, button, now),
+            )),
+        }) {
+            return;
+        }
         let fading = self.fading();
         match &mut self.screen {
             Screen::Game(g) => g.mouse_down(pos, button),
@@ -1013,6 +1244,20 @@ impl Shell {
     }
 
     pub fn mouse_up(&mut self, pos: [f32; 2], button: MouseButton) {
+        let now = self.realtime;
+        if self.with_overlay(|overlay, canvas| {
+            if button != MouseButton::Left {
+                return None;
+            }
+            Some(match overlay {
+                Overlay::Settings(st) => OverlayAction::Settings(st.mouse_up(canvas, pos, now)),
+                Overlay::Textual { screen, .. } => {
+                    OverlayAction::Textual(screen.mouse_up(canvas, pos, now))
+                }
+            })
+        }) {
+            return;
+        }
         let fading = self.fading();
         match &mut self.screen {
             Screen::Game(g) => {
@@ -1077,6 +1322,18 @@ impl Shell {
 
     /// Wheel movement, browser sign (positive scrolls down).
     pub fn wheel(&mut self, delta_y: f64) {
+        if self.overlay.is_some() && matches!(self.screen, Screen::Game(_)) {
+            if let Some(pos) = self.mouse {
+                self.with_overlay(|overlay, canvas| {
+                    match overlay {
+                        Overlay::Settings(st) => st.wheel(canvas, pos, delta_y),
+                        Overlay::Textual { screen, .. } => screen.wheel(canvas, pos, delta_y),
+                    }
+                    None
+                });
+            }
+            return;
+        }
         match &mut self.screen {
             Screen::Game(g) => g.wheel(delta_y),
             Screen::Menu(m) => {
@@ -1133,8 +1390,10 @@ impl Shell {
             if let Some(request) = g.request.take() {
                 match request {
                     StateRequest::Menu => self.leave(Change::Menu),
-                    StateRequest::Settings => self.leave(Change::Settings),
-                    StateRequest::Keybindings => self.leave(Change::Open(Page::Keybindings)),
+                    StateRequest::Settings => self.open_settings_overlay(),
+                    StateRequest::Keybindings => {
+                        self.open_textual_overlay(Page::Keybindings, false)
+                    }
                     StateRequest::PuzzleMenu { continue_queue } => {
                         let queue = match (&g.puzzle, continue_queue) {
                             (Some(p), true) => p.next_puzzles.clone(),
@@ -1172,6 +1431,26 @@ impl Shell {
         let list = match &mut self.screen {
             Screen::Game(g) => {
                 g.draw();
+                if let Some((overlay, at)) = &self.overlay {
+                    let mut canvas = Canvas::new(&mut g.list, &mut g.assets, self.camera, self.dpr);
+                    let [w, h] = self.camera.viewport;
+                    let full = Rect::new(0.0, 0.0, w, h);
+                    // The game frosted under the page (blurred here, tinted
+                    // by the page), fading in like `.ingameDialog`.
+                    canvas.backdrop_blur(
+                        full,
+                        crate::hud::Ui::new([w, h]).r(crate::hud::FROST_BLUR_REM),
+                    );
+                    let start = canvas.list.len();
+                    match overlay {
+                        Overlay::Settings(st) => {
+                            st.draw(&mut canvas, self.realtime, shapez_save::store::now_ms())
+                        }
+                        Overlay::Textual { screen, .. } => screen.draw(&mut canvas, self.realtime),
+                    }
+                    let (_, opacity, _) = crate::dialogs::entrance(self.realtime - at);
+                    canvas.list.fade_from(start, opacity);
+                }
                 &mut g.list
             }
             Screen::Menu(m) => {
@@ -1284,6 +1563,12 @@ impl Shell {
     /// The box of a part of the settings screen (see
     /// [`SettingsScreen::rect_of`]).
     pub fn settings_rect(&mut self, name: &str) -> Option<Rect> {
+        if let (Screen::Game(g), Some((Overlay::Settings(st), _))) =
+            (&mut self.screen, &self.overlay)
+        {
+            let canvas = Canvas::new(&mut self.scratch, &mut g.assets, self.camera, self.dpr);
+            return st.rect_of(&canvas, name);
+        }
         let Screen::Settings(st) = &self.screen else {
             return None;
         };
@@ -1294,6 +1579,12 @@ impl Shell {
 
     /// The box of a part of a textual state (see [`TextualScreen::rect`]).
     pub fn textual_rect(&mut self, name: &str) -> Option<Rect> {
+        if let (Screen::Game(g), Some((Overlay::Textual { screen, .. }, _))) =
+            (&mut self.screen, &self.overlay)
+        {
+            let canvas = Canvas::new(&mut self.scratch, &mut g.assets, self.camera, self.dpr);
+            return screen.rect(&canvas, name);
+        }
         let Screen::Textual(tx) = &self.screen else {
             return None;
         };
@@ -1329,6 +1620,13 @@ impl Shell {
 
     /// Scrolls a textual state's box to `y`, for tools.
     pub fn textual_scroll(&mut self, y: f32) {
+        if let (Screen::Game(g), Some((Overlay::Textual { screen, .. }, _))) =
+            (&mut self.screen, &mut self.overlay)
+        {
+            let canvas = Canvas::new(&mut self.scratch, &mut g.assets, self.camera, self.dpr);
+            screen.set_scroll(&canvas, y);
+            return;
+        }
         let Screen::Textual(tx) = &mut self.screen else {
             return;
         };
@@ -1344,6 +1642,18 @@ impl Shell {
     /// The box of the open dialog's button `index` (or, with `option`, its
     /// option `index`) on the menu, the settings or a textual state.
     pub fn dialog_rect(&mut self, index: usize, option: bool) -> Option<Rect> {
+        if let (Screen::Game(g), Some((overlay, _))) = (&mut self.screen, &self.overlay) {
+            let dialogs = match overlay {
+                Overlay::Settings(st) => &st.dialogs,
+                Overlay::Textual { screen, .. } => &screen.dialogs,
+            };
+            let canvas = Canvas::new(&mut self.scratch, &mut g.assets, self.camera, self.dpr);
+            return if option {
+                dialogs.option_rect(&canvas, index)
+            } else {
+                dialogs.button_rect(&canvas, index)
+            };
+        }
         let dialogs = match &self.screen {
             Screen::Menu(m) => &m.dialogs,
             Screen::Settings(s) => &s.dialogs,
@@ -1362,6 +1672,12 @@ impl Shell {
     }
 
     pub fn settings_option(&mut self, index: usize) -> Option<Rect> {
+        if let (Screen::Game(g), Some((Overlay::Settings(st), _))) =
+            (&mut self.screen, &self.overlay)
+        {
+            let canvas = Canvas::new(&mut self.scratch, &mut g.assets, self.camera, self.dpr);
+            return st.dialogs.option_rect(&canvas, index);
+        }
         let Screen::Settings(st) = &self.screen else {
             return None;
         };
@@ -1386,20 +1702,30 @@ impl Shell {
     }
 
     pub fn state_name(&self) -> &'static str {
+        if let (Screen::Game(_), Some((overlay, _))) = (&self.screen, &self.overlay) {
+            return match overlay {
+                Overlay::Settings(_) => "settings",
+                Overlay::Textual { screen, .. } => page_name(screen.page),
+            };
+        }
         match &self.screen {
             Screen::Menu(_) => "menu",
             Screen::Settings(_) => "settings",
-            Screen::Textual(t) => match t.page {
-                Page::Keybindings => "keybindings",
-                Page::Mods => "mods",
-                Page::About => "about",
-                Page::Changelog => "changelog",
-            },
+            Screen::Textual(t) => page_name(t.page),
             Screen::Game(_) => "game",
             Screen::Login(_) => "login",
             Screen::PuzzleMenu(_) => "puzzleMenu",
             Screen::Empty => "none",
         }
+    }
+}
+
+fn page_name(page: Page) -> &'static str {
+    match page {
+        Page::Keybindings => "keybindings",
+        Page::Mods => "mods",
+        Page::About => "about",
+        Page::Changelog => "changelog",
     }
 }
 
@@ -1710,11 +2036,21 @@ mod tests {
         };
         assert!(!g.hud.vignette);
         assert_eq!(g.prefs.autosave_seconds, None);
-        // The pause menu's settings button saves the game and comes back
-        // to it.
+        // The pause menu's settings button floats the settings over the
+        // running game: no save, no reload, and changes reach it at once.
         g.request = Some(StateRequest::Settings);
         run(&mut shell, 450.0);
         assert_eq!(shell.state_name(), "settings");
+        assert!(matches!(shell.screen, Screen::Game(_)));
+        let r = shell.settings_rect("category:1").unwrap();
+        press_at(&mut shell, r);
+        let r = shell.settings_rect("value:3").unwrap();
+        press_at(&mut shell, r);
+        assert!(shell.settings.bool("vignette"));
+        let Screen::Game(g) = &shell.screen else {
+            unreachable!()
+        };
+        assert!(g.hud.vignette);
         let r = shell.settings_rect("back").unwrap();
         press_at(&mut shell, r);
         run(&mut shell, 450.0);
@@ -1722,7 +2058,7 @@ mod tests {
         let Screen::Game(g) = &shell.screen else {
             unreachable!()
         };
-        assert!(g.savegame.as_ref().unwrap().internal_id.is_some());
+        assert!(g.savegame.as_ref().unwrap().internal_id.is_none());
         let _ = std::fs::remove_dir_all(dir);
     }
 
