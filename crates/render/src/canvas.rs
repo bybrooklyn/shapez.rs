@@ -307,11 +307,12 @@ impl<'a> Canvas<'a> {
     }
 }
 
-/// What `font = "bold ..."` does on upstream's game canvas (the window-size
-/// canvas everything in the game is drawn on): nothing. Chromium draws a
-/// canvas that big on the GPU, and its GPU text has no fake bold, so the
-/// regular-only GameFont stays regular there (small canvases, drawn in
-/// software, do embolden; `tools/parity/text_probe.mjs` shows both).
+/// What `font = "bold ..."` does on upstream's game canvas (the canvas in
+/// the page that everything in the game is drawn on): nothing. A canvas in
+/// the document takes `font-synthesis: none` from `body`, so the
+/// regular-only GameFont stays regular there. Canvases outside the
+/// document, such as the hub's offscreen texture, do embolden
+/// (`tools/parity/text_probe.mjs` draws on one of those).
 pub const GAME_CANVAS_BOLD: bool = false;
 
 /// The pixel size text of `size` units is rasterized at: on screen the

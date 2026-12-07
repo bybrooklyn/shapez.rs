@@ -27,8 +27,9 @@ pub(crate) const S: Space = Space::Screen;
 
 /// What `font-weight: bold` does in upstream's HTML HUD: nothing. Its one
 /// font face is regular and `html, body` set `font-synthesis: none`, so
-/// bold DOM text renders at regular weight. (Canvas text on the map does
-/// get emboldened: the canvas `font` doesn't inherit that property.)
+/// bold DOM text renders at regular weight. So does bold text on the game
+/// canvas, which is in the page ([`shapez_render::canvas::GAME_CANVAS_BOLD`]);
+/// offscreen canvases do embolden.
 pub(crate) const DOM_BOLD: bool = false;
 
 /// The `uiScale` setting's factor, as `f32` bits (1.0 by default).
