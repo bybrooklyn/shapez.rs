@@ -490,11 +490,15 @@ impl Shell {
     }
 
     fn act_login(&mut self, action: Option<LoginAction>) {
-        if let Some(LoginAction::Finish) = action {
-            self.leave(Change::PuzzleMenu {
+        match action {
+            Some(LoginAction::Finish) => self.leave(Change::PuzzleMenu {
                 queue: Vec::new(),
                 error: None,
-            });
+            }),
+            Some(LoginAction::OpenUrl) => self
+                .requests
+                .push(ShellRequest::OpenUrl(crate::api::steam_sign_in_url())),
+            None => {}
         }
     }
 
@@ -739,7 +743,7 @@ impl Shell {
             }
             (Screen::Menu(_), Change::Login) => {
                 // The savegames are opened again on the way back.
-                let mut login = LoginScreen::new(self.dark());
+                let mut login = LoginScreen::new(self.dark(), Some(self.dir.clone()));
                 if let Some(m) = self.mouse {
                     let canvas = Canvas::new(
                         &mut self.scratch,
@@ -1379,6 +1383,7 @@ impl Shell {
 
     pub fn frame(&mut self, dt_ms: f64) {
         self.realtime += dt_ms.clamp(0.0, 1000.0) / 1000.0;
+        crate::api::tick(self.realtime);
         if let Screen::Game(g) = &mut self.screen {
             g.frame(dt_ms);
             if let Some(request) = g.request.take() {

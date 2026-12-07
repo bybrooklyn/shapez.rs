@@ -215,7 +215,8 @@ fn from_the_main_menu_through_the_login_to_the_puzzle_menu_and_back() {
     run(&mut shell, 600.0);
     assert!(shows(&mut shell, "api login"));
     shell.text_input("a-token");
-    dialog_button(&mut shell, 1);
+    // Cancel, "sign in with Steam", OK.
+    dialog_button(&mut shell, 2);
     assert!(api::is_logged_in());
     assert_eq!(api::token().as_deref(), Some("a-token"));
     run(&mut shell, 450.0);

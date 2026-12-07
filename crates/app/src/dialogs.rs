@@ -89,6 +89,8 @@ pub enum Purpose {
     /// The login's `offlineMode`: `retry` tries again in 2 s,
     /// `playOffline` goes on without a token.
     OfflineMode,
+    /// The Steam sign-in wasn't accepted: its ok shows the token form again.
+    ApiLoginFailed,
     /// The puzzle menu's `puzzleCreateOffline`: `continue` opens the editor
     /// anyway.
     PuzzleCreateOffline,
@@ -142,6 +144,10 @@ impl Button {
 
     /// `T.dialogs.buttons[id]`.
     pub fn label(&self) -> String {
+        // The login's own button, which upstream's markup doesn't have.
+        if self.id == "steamSignIn" {
+            return "Steam login".to_string();
+        }
         let path = format!("dialogs.buttons.{}", self.id);
         if shapez_render::translations::has(&path) {
             shapez_render::translations::t(&path)

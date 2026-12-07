@@ -6,6 +6,7 @@
 //! form and the grid of puzzles the server lists.
 
 use std::collections::HashSet;
+use std::path::PathBuf;
 use std::sync::Mutex;
 
 use shapez_render::canvas::Canvas;
@@ -62,7 +63,14 @@ const POPUP_HOVER: Rgba = Rgba::hex(0x1e90ff);
 pub enum LoginAction {
     /// `finishLoading`: on to the puzzle menu.
     Finish,
+    /// Open the Steam sign-in in the browser.
+    OpenUrl,
 }
+
+/// The token form's text: upstream's, plus the server's own Steam sign-in
+/// (the browser build's `ssoSignIn` link), whose address is pasted back.
+const LOGIN_DESC: &str = "Enter the Puzzle DLC API token, or sign in with Steam (an account \
+     that owns shapez) and paste the address your browser ends up on:";
 
 /// `hintsShown`: the tips shown this session.
 static HINTS_SHOWN: Mutex<Vec<usize>> = Mutex::new(Vec::new());
@@ -108,10 +116,15 @@ pub struct LoginScreen {
     pub mouse: Option<[f32; 2]>,
     held: HashSet<Key>,
     clipboard: Option<crate::clipboard::Clipboard>,
+    /// Where a Steam session is kept between runs.
+    session_file: Option<PathBuf>,
+    /// A sign-in token being traded for a session (`/v1/sso/refresh`);
+    /// `true` when it was kept from an earlier run.
+    checking: Option<(api::Pending, bool)>,
 }
 
 impl LoginScreen {
-    pub fn new(dark: bool) -> LoginScreen {
+    pub fn new(dark: bool, dir: Option<PathBuf>) -> LoginScreen {
         let mut dialogs = Dialogs::default();
         dialogs.dark = dark;
         // `.prefab_LoadingState { text-align: center }` reaches its dialogs.
@@ -127,6 +140,8 @@ impl LoginScreen {
             mouse: None,
             held: HashSet::new(),
             clipboard: None,
+            session_file: dir.as_deref().map(api::session_file),
+            checking: None,
         }
     }
 
@@ -148,6 +163,10 @@ impl LoginScreen {
             self.retry_at = None;
             action = action.or(self.try_login(now));
         }
+        if let Some(result) = self.checking.as_ref().and_then(|(p, _)| p.poll()) {
+            let (_, saved) = self.checking.take().expect("checked above");
+            action = action.or(self.on_session(result, saved, now));
+        }
         if (now - self.hint_at) * 1000.0 > self.hint_duration {
             self.hint_at = now;
             self.hint = random_hint();
@@ -158,39 +177,111 @@ impl LoginScreen {
         action
     }
 
-    /// `tryLogin()`: the dev token, or `apiTryLogin`'s token form.
+    /// `tryLogin()`: the dev token, a session that's still running or was
+    /// kept from an earlier run, or the token form.
     fn try_login(&mut self, now: f64) -> Option<LoginAction> {
         if let Some(token) = api::dev_token() {
             api::set_token(Some(token));
             return Some(LoginAction::Finish);
         }
+        if api::has_session() && api::is_logged_in() {
+            return Some(LoginAction::Finish);
+        }
+        if let Some(token) = self.session_file.as_deref().and_then(api::saved_session) {
+            self.checking = Some((api::sso_refresh(&token), true));
+            return None;
+        }
+        self.show_token_form(now);
+        None
+    }
+
+    fn show_token_form(&mut self, now: f64) {
         let form = Form::new(Vec::new(), "", None, "", Validator::NonEmpty, now);
         self.dialogs.show_form(
             Purpose::ApiLogin,
             "API Login",
-            "Enter the Puzzle DLC API token:",
+            LOGIN_DESC,
             form,
-            &["cancel", "ok:good"],
+            &["cancel", "steamSignIn", "ok:good"],
             false,
+            now,
+        );
+    }
+
+    /// The reply to trading a sign-in token for a session.
+    fn on_session(
+        &mut self,
+        result: Result<shapez_sim::save::value::Value, String>,
+        saved: bool,
+        now: f64,
+    ) -> Option<LoginAction> {
+        let error = match result.as_ref().map(api::refreshed_token) {
+            Ok(Some(token)) => {
+                api::start_session(token, self.session_file.clone(), now);
+                return Some(LoginAction::Finish);
+            }
+            Ok(None) => "no-token".to_string(),
+            Err(e) => e.clone(),
+        };
+        if let Some(f) = &self.session_file
+            && (!saved || api::refusal(&error))
+        {
+            let _ = shapez_save::fs::remove_file(f);
+        }
+        if saved && !api::refusal(&error) {
+            // The server can't be reached: as when the token form is
+            // cancelled, the offline dialog (its retry tries again).
+            self.offline(now);
+            return None;
+        }
+        self.dialogs.show_warning(
+            Purpose::ApiLoginFailed,
+            "Steam sign-in failed",
+            &format!(
+                "The server didn't accept the sign-in ({error}). Sign in again, \
+                 with an account that owns shapez."
+            ),
+            &["ok:good"],
             now,
         );
         None
     }
 
+    fn offline(&mut self, now: f64) {
+        self.dialogs.show_warning(
+            Purpose::OfflineMode,
+            &t("dialogs.offlineMode.title"),
+            &t("dialogs.offlineMode.desc"),
+            &["retry", "playOffline:bad"],
+            now,
+        );
+    }
+
     fn on_answer(&mut self, answer: Answer, now: f64) -> Option<LoginAction> {
         match (answer.purpose, answer.button) {
             (Purpose::ApiLogin, "ok") => {
-                api::set_token(self.dialogs.answered_text.take());
-                Some(LoginAction::Finish)
+                let text = self.dialogs.answered_text.take().unwrap_or_default();
+                match api::sso_token_from(&text) {
+                    Some(token) => {
+                        self.checking = Some((api::sso_refresh(&token), false));
+                        None
+                    }
+                    None => {
+                        api::set_token(Some(text.trim().to_string()));
+                        Some(LoginAction::Finish)
+                    }
+                }
+            }
+            (Purpose::ApiLogin, "steamSignIn") => {
+                self.show_token_form(now);
+                Some(LoginAction::OpenUrl)
             }
             (Purpose::ApiLogin, _) => {
-                self.dialogs.show_warning(
-                    Purpose::OfflineMode,
-                    &t("dialogs.offlineMode.title"),
-                    &t("dialogs.offlineMode.desc"),
-                    &["retry", "playOffline:bad"],
-                    now,
-                );
+                self.offline(now);
+                None
+            }
+            (Purpose::ApiLoginFailed, _) => {
+                self.show_token_form(now);
                 None
             }
             (Purpose::OfflineMode, "retry") => {

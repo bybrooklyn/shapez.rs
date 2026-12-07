@@ -13,6 +13,65 @@ use shapez_sim::save::value::{Object, Value};
 
 /// `getEndpoint()`.
 pub const ENDPOINT: &str = "https://api.shapez.io";
+
+/// Where requests go: [`ENDPOINT`], or `SHAPEZ_API_ENDPOINT` in a native
+/// build (upstream's dev builds talk to a local server the same way).
+pub fn endpoint() -> String {
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Ok(e) = std::env::var("SHAPEZ_API_ENDPOINT")
+        && !e.is_empty()
+    {
+        return e.trim_end_matches('/').to_string();
+    }
+    ENDPOINT.to_string()
+}
+
+/// The server's own Steam sign-in (`main_menu.js`'s `ssoSignIn` link):
+/// Steam's login page, which ends on shapez.io with
+/// `?steam_sso_auth_token=...` in the address when the account owns the
+/// game.
+pub fn steam_sign_in_url() -> String {
+    format!("{}/v1/noauth/steam-sso", endpoint())
+}
+
+/// The sign-in token in an address the Steam sign-in ended on
+/// (`preloader.js` reads `steam_sso_auth_token=` from the query), if the
+/// pasted text is one.
+pub fn sso_token_from(text: &str) -> Option<String> {
+    const KEY: &str = "steam_sso_auth_token=";
+    let at = text.find(KEY)? + KEY.len();
+    let raw: String = text[at..]
+        .chars()
+        .take_while(|c| !matches!(c, '&' | '#') && !c.is_whitespace())
+        .collect();
+    let token = percent_decode(&raw);
+    (!token.is_empty()).then_some(token)
+}
+
+/// `decodeURIComponent`, keeping a malformed escape as it is.
+fn percent_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let hex = |b: u8| (b as char).to_digit(16).map(|d| d as u8);
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let escaped = (bytes[i] == b'%' && i + 2 < bytes.len())
+            .then(|| Some(hex(bytes[i + 1])? * 16 + hex(bytes[i + 2])?))
+            .flatten();
+        match escaped {
+            Some(b) => {
+                out.push(b);
+                i += 3;
+            }
+            None => {
+                out.push(bytes[i]);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 /// The `x-api-key` header upstream sends.
 const API_KEY: &str = "d5c54aaa491f200709afff082c153ef2";
 /// `timeoutPromise(fetch(...), 15000)`.
@@ -45,6 +104,15 @@ pub fn dev_token() -> Option<String> {
     std::env::var("SHAPEZ_API_TOKEN").ok()
 }
 
+/// What a request sends: nothing, JSON (`JSON.stringify(body)`) or a bare
+/// string (`/v1/sso/refresh` posts the token itself).
+#[derive(Debug, Clone)]
+enum Body {
+    None,
+    Json(Value),
+    Text(String),
+}
+
 /// A request in flight: its promise.
 #[derive(Debug)]
 pub struct Pending(Receiver<Result<Value, String>>);
@@ -71,8 +139,12 @@ impl Pending {
 /// isn't JSON or a `{ error }` reply rejects (the error translated from
 /// `backendErrors` when it has a text there).
 pub fn request(endpoint: &str, post: bool, body: Option<Value>) -> Pending {
+    send(endpoint, post, body.map_or(Body::None, Body::Json))
+}
+
+fn send(endpoint: &str, post: bool, body: Body) -> Pending {
     let (tx, rx) = channel();
-    let url = format!("{ENDPOINT}{endpoint}");
+    let url = format!("{}{endpoint}", self::endpoint());
     let token = token();
     #[cfg(not(target_arch = "wasm32"))]
     std::thread::spawn(move || {
@@ -90,7 +162,7 @@ pub fn request(endpoint: &str, post: bool, body: Option<Value>) -> Pending {
 async fn web_fetch(
     url: &str,
     post: bool,
-    body: Option<Value>,
+    body: Body,
     token: Option<String>,
 ) -> Result<Value, String> {
     use wasm_bindgen::JsCast;
@@ -100,9 +172,11 @@ async fn web_fetch(
     init.set_method(if post { "POST" } else { "GET" });
     let headers = web_sys::Headers::new().map_err(failed)?;
     headers.set("x-api-key", API_KEY).map_err(failed)?;
-    headers
-        .set("Content-Type", "application/json")
-        .map_err(failed)?;
+    if !matches!(body, Body::Text(_)) {
+        headers
+            .set("Content-Type", "application/json")
+            .map_err(failed)?;
+    }
     if !post {
         headers.set("Cache-Control", "no-cache").map_err(failed)?;
     }
@@ -113,8 +187,10 @@ async fn web_fetch(
     init.set_signal(Some(&web_sys::AbortSignal::timeout_with_u32(
         TIMEOUT_MS as u32,
     )));
-    if let (true, Some(b)) = (post, &body) {
-        init.set_body(&json::stringify(b).into());
+    match (post, &body) {
+        (true, Body::Json(b)) => init.set_body(&json::stringify(b).into()),
+        (true, Body::Text(t)) => init.set_body(&t.as_str().into()),
+        _ => {}
     }
     let request = web_sys::Request::new_with_str_and_init(url, &init).map_err(failed)?;
     let window = web_sys::window().ok_or("TypeError: Failed to fetch")?;
@@ -148,12 +224,7 @@ async fn web_fetch(
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn fetch(
-    url: &str,
-    post: bool,
-    body: Option<Value>,
-    token: Option<String>,
-) -> Result<Value, String> {
+fn fetch(url: &str, post: bool, body: Body, token: Option<String>) -> Result<Value, String> {
     let agent = ureq::Agent::new_with_config(
         ureq::Agent::config_builder()
             .http_status_as_error(false)
@@ -161,17 +232,18 @@ fn fetch(
             .build(),
     );
     let response = if post {
-        let mut req = agent
-            .post(url)
-            .header("x-api-key", API_KEY)
-            .header("Content-Type", "application/json");
+        let mut req = agent.post(url).header("x-api-key", API_KEY);
+        if !matches!(body, Body::Text(_)) {
+            req = req.header("Content-Type", "application/json");
+        }
         if let Some(token) = &token {
             req = req.header("x-token", token);
         }
         // `body: undefined` sends nothing.
         match body {
-            Some(b) => req.send(json::stringify(&b)),
-            None => req.send_empty(),
+            Body::Json(b) => req.send(json::stringify(&b)),
+            Body::Text(t) => req.send(t),
+            Body::None => req.send_empty(),
         }
     } else {
         let mut req = agent
@@ -322,6 +394,122 @@ pub fn submit_puzzle(title: &str, short_key: &str, data: &Value) -> Pending {
     )
 }
 
+// ---- the Steam sign-in's session --------------------------------------------
+
+/// `steam_sso.js`'s `verify`: the sign-in token is traded for a session
+/// token, and that one again every two minutes while the app runs.
+pub const SSO_REFRESH_SECONDS: f64 = 120.0;
+
+/// `fetch(apiUrl + "/v1/sso/refresh", { method: "POST", body: token })`.
+pub fn sso_refresh(token: &str) -> Pending {
+    send("/v1/sso/refresh", true, Body::Text(token.to_string()))
+}
+
+/// The new session token in a refresh's reply (`responseText.token`).
+pub fn refreshed_token(reply: &Value) -> Option<String> {
+    match reply.as_object()?.get("token")? {
+        Value::String(t) if !t.is_empty() => Some(t.clone()),
+        _ => None,
+    }
+}
+
+/// Whether a failed refresh means the session is over (the server said
+/// no), not just that it couldn't be reached.
+pub fn refusal(error: &str) -> bool {
+    !(error.starts_with("TypeError") || error.starts_with("timeout"))
+}
+
+/// A signed-in Steam session: where it's kept and when it's next renewed.
+struct Session {
+    file: Option<std::path::PathBuf>,
+    next: f64,
+    pending: Option<Pending>,
+}
+
+static SESSION: Mutex<Option<Session>> = Mutex::new(None);
+
+/// The file a Steam session is kept in between runs, beside the app
+/// settings (as the browser keeps `steam_sso_auth_token`).
+pub fn session_file(dir: &std::path::Path) -> std::path::PathBuf {
+    dir.join("puzzle_session")
+}
+
+/// A session kept from an earlier run.
+pub fn saved_session(file: &std::path::Path) -> Option<String> {
+    let bytes = shapez_save::fs::read(file).ok()?;
+    let token = String::from_utf8(bytes).ok()?.trim().to_string();
+    (!token.is_empty()).then_some(token)
+}
+
+fn save_session(file: &Option<std::path::PathBuf>, token: &str) {
+    if let Some(f) = file {
+        let _ = shapez_save::fs::write_synced(f, token.as_bytes());
+    }
+}
+
+/// Logged in with a session token from `/v1/sso/refresh`: it's used for
+/// every call, kept on disk and renewed every two minutes.
+pub fn start_session(token: String, file: Option<std::path::PathBuf>, now: f64) {
+    save_session(&file, &token);
+    set_token(Some(token));
+    *SESSION.lock().unwrap() = Some(Session {
+        file,
+        next: now + SSO_REFRESH_SECONDS,
+        pending: None,
+    });
+}
+
+/// Forgets the running session and logs out, leaving the kept one on
+/// disk (as quitting the app does).
+pub fn end_session() {
+    *SESSION.lock().unwrap() = None;
+    set_token(None);
+}
+
+/// Whether a Steam session is running.
+pub fn has_session() -> bool {
+    SESSION.lock().unwrap().is_some()
+}
+
+/// `setInterval(verify, 120000)`: renews the session when it's due. A
+/// reply without a token logs out and forgets the session (upstream's
+/// `?sso_logout`); a network failure keeps it for the next try.
+pub fn tick(now: f64) {
+    let mut guard = SESSION.lock().unwrap();
+    let Some(session) = guard.as_mut() else {
+        return;
+    };
+    if session.pending.is_none() && now >= session.next {
+        session.next = now + SSO_REFRESH_SECONDS;
+        if let Some(t) = token() {
+            session.pending = Some(sso_refresh(&t));
+        }
+    }
+    let Some(result) = session.pending.as_ref().and_then(Pending::poll) else {
+        return;
+    };
+    session.pending = None;
+    let over = match &result {
+        Ok(reply) => match refreshed_token(reply) {
+            Some(t) => {
+                save_session(&session.file, &t);
+                set_token(Some(t));
+                false
+            }
+            None => true,
+        },
+        Err(e) => refusal(e),
+    };
+    if over {
+        if let Some(f) = &session.file {
+            let _ = shapez_save::fs::remove_file(f);
+        }
+        *guard = None;
+        drop(guard);
+        set_token(None);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -334,5 +522,29 @@ mod tests {
         set_token(Some("x".into()));
         assert!(is_logged_in());
         set_token(None);
+    }
+
+    #[test]
+    fn the_steam_sign_in_token_comes_out_of_the_address() {
+        assert_eq!(
+            sso_token_from("https://shapez.io/?steam_sso_auth_token=ab%2Bc_d&x=1"),
+            Some("ab+c_d".to_string())
+        );
+        assert_eq!(
+            sso_token_from("  shapez.io?steam_sso_auth_token=xyz#top\n"),
+            Some("xyz".to_string())
+        );
+        assert_eq!(sso_token_from("just-a-token"), None);
+        assert_eq!(sso_token_from("?steam_sso_auth_token="), None);
+        assert_eq!(percent_decode("100%"), "100%");
+        assert_eq!(percent_decode("%zz%41"), "%zzA");
+    }
+
+    #[test]
+    fn only_a_reached_server_ends_a_session() {
+        assert!(!refusal("TypeError: Failed to fetch"));
+        assert!(!refusal("timeout of 15000 ms exceeded"));
+        assert!(refusal("bad-status: 401 / Unauthorized"));
+        assert!(refusal("invalid-token"));
     }
 }
