@@ -402,8 +402,15 @@ impl SettingsScreen {
             (buttons, about, version_top, list)
         } else {
             // The sidebar's `auto` column: its max-content width, which is
-            // the `.other` block's about button, held to 21rem..32rem.
-            let content_w = Self::button_w(canvas, ui, &T::about());
+            // the `.other` block's about and privacy buttons on one line
+            // (inline blocks, a space apart), held to 21rem..32rem. The
+            // privacy button is gone here but keeps its room, so the
+            // sidebar and the cards line up with upstream's.
+            let space = canvas.measure(S, "a a", ui.r(1.4), false)
+                - canvas.measure(S, "aa", ui.r(1.4), false);
+            let content_w = Self::button_w(canvas, ui, &T::about())
+                + space
+                + Self::button_w(canvas, ui, "Privacy Policy");
             let sidebar_w = content_w.clamp(r(21.0), r(32.0));
             let button_h = r(2.4);
             let pitch = button_h + r(0.3);
