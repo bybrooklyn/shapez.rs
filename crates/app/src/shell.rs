@@ -606,6 +606,11 @@ impl Shell {
             }
         }
         self.apply_language();
+        // The menu was opened before the language was known: its flag
+        // (`data-languageicon`) is read from the setting once resolved.
+        if let Screen::Menu(menu) = &mut self.screen {
+            menu.language = self.settings.enum_id("language").to_string();
+        }
     }
 
     /// Switches the strings to the stored language.

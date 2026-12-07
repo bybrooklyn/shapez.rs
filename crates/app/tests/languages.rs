@@ -89,3 +89,21 @@ fn picking_a_language_restarts_the_app_in_it() {
     assert!(drawn(&mut shell).iter().any(|s| s == "JOUER"));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_first_start_shows_the_detected_languages_flag() {
+    let dir = std::env::temp_dir().join(format!("shapez-langflag-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // No settings yet: the language is "auto-detect" until startup picks one.
+    let assets = Assets::load_default().unwrap();
+    let mut shell = Shell::menu(PathBuf::from(&dir), assets, [1280.0, 720.0], 1.0, 7).unwrap();
+    shell.init_language();
+    let stored = AppSettings::load(&dir).enum_id("language").to_string();
+    assert_ne!(stored, "auto-detect");
+    match &shell.screen {
+        shapez_app::shell::Screen::Menu(menu) => assert_eq!(menu.language, stored),
+        _ => panic!("the menu"),
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

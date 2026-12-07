@@ -31,6 +31,8 @@ fn main() {
     let assets = Assets::load_default().expect("assets");
     let mut shell =
         Shell::menu(PathBuf::from(&args[1]), assets, [w, h], 1.0, 1234).expect("open saves");
+    // As the game starts: auto-detect resolves to a language.
+    shell.init_language();
     // `SHAPEZ_LANG=ja` draws the menu in that language.
     if let Ok(id) = std::env::var("SHAPEZ_LANG") {
         shapez_render::translations::set_language_id(&id).expect("language");

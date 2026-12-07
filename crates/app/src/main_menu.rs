@@ -1048,10 +1048,13 @@ impl MainMenu {
             let a = 0.8 + 0.2 * hover(t);
             circle_shadow(canvas, &ui, c, a);
             circle(canvas, c, Rgba::hex(0x222428).with_alpha(a));
-            if let Some(flag) = canvas.assets.svg(
+            // `border-radius: 50%` clips the flag to the circle.
+            let side = px(c.w);
+            if let Some(flag) = canvas.assets.svg_rounded(
                 &format!("res/ui/languages/{}.svg", self.language),
-                px(c.w),
+                side,
                 px(c.h),
+                side as f32 / 2.0,
             ) {
                 canvas.sprite(S, &flag, c, Rgba::WHITE.with_alpha(a));
             }

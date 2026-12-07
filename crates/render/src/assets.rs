@@ -600,6 +600,19 @@ impl Assets {
         Some(self.cached(&key, || image))
     }
 
+    /// [`Assets::svg`] with its corners cut to `radius` pixels
+    /// (`border-radius` on a background image; half the size is a circle).
+    pub fn svg_rounded(&mut self, path: &str, w: u32, h: u32, radius: f32) -> Option<Region> {
+        let key = format!("svg/{path}@{w}x{h}r{}", (radius * 100.0).round());
+        if let Some(r) = self.atlas.get(&key) {
+            return Some(r);
+        }
+        let bytes = self.resources.read(path)?;
+        let mut image = Image::render_svg(&bytes, path, w, h).ok()?;
+        image.round_corners(radius);
+        Some(self.cached(&key, || image))
+    }
+
     /// Frame `index` of the main menu's background video, in one atlas
     /// slot that each new frame overwrites.
     pub fn bg_video_frame(&mut self, video: &BgVideo, index: usize) -> Region {
