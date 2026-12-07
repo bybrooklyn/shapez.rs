@@ -142,6 +142,43 @@ waits out the rest of it (`Running::next_frame_at`; a display that reports
 no rate counts as 60 Hz, as in a browser). With vsync working, as on a
 normal desktop, nothing changes.
 
+### Where shapez.rs's memory goes
+
+Split from `/proc/PID/smaps` (PSS, averaged over 5 seconds after a 10
+second settle, the same saves and display as above). "Driver" is lavapipe:
+`libLLVM`, its Vulkan library and the GPU memory it keeps in ordinary RAM
+(the sprite atlas alone is 4096 x 4096 with mipmaps, 89 MB). On a machine
+with a GPU that part is the real driver's, and the textures sit in video
+memory. "Game" is everything else: the heap, the binary's pages, the other
+libraries.
+
+| | before | after |
+|---|---|---|
+| Main menu, game / driver | 74 / 189 MB | 51 / 189 MB |
+| Fresh game, game / driver | 84 / 175 MB | 61 / 175 MB |
+| Bench factory, game / driver | 150 / 175 MB | 88 / 175 MB |
+
+What changed:
+
+- The sprites waiting for their first upload (padded, with every mip
+  level) took about 30 MB at startup. They were freed after the upload, but
+  glibc kept the heap. After a large upload the window now calls
+  `malloc_trim`, so it goes back to the system.
+- The low quality textures setting kept a full-size copy of every sprite
+  it redraws (8 MB) for when the setting is switched. It now reads them
+  again from the built-in resources when that happens.
+- Every entity carried every component inline, 744 bytes, though most are
+  belts. The four rarely used ones (storage, belt reader, filter, puzzle
+  goal) are now boxed, which makes an entity 488 bytes: 7 MB less for the
+  bench factory's 29,100 buildings. The ones the simulation reads every
+  tick (processors, miners, tunnels) stay inline; boxing those too made an
+  entity 256 bytes but the simulation about 10% slower.
+
+Of the game's 51 MB on the menu, about 16 MB is the binary's own pages
+(the built-in pictures, sounds and translations as they're read) and
+about 28 MB of the heap is lavapipe's own device setup, so what the game
+itself allocates is roughly 10 MB.
+
 ## Smoothness: why upstream felt more fluid
 
 Upstream advances the game by the time `requestAnimationFrame` hands it,

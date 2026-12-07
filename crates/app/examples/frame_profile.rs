@@ -99,6 +99,7 @@ fn main() {
     let mut samples = Vec::new();
     // The frosted settings page's blur over the frame (the "frost" phase).
     let frost = std::cell::Cell::new(false);
+    let max_fill = std::cell::Cell::new(0.0f32);
     let mut step = |game: &mut Game, phase: &'static str, samples: &mut Vec<Sample>| {
         let generation = game.assets.atlas.generation;
         let t0 = Instant::now();
@@ -142,6 +143,7 @@ fn main() {
             upload_bytes,
             reset: game.assets.atlas.generation != generation,
         });
+        max_fill.set(max_fill.get().max(game.assets.atlas.fill()));
     };
 
     // Zoom out: a wheel step every 3 frames until the zoom stops changing.
@@ -199,6 +201,10 @@ fn main() {
     for i in 0..1000 {
         game.mouse_move([200.0 + (i % 800) as f32, 300.0 + (i % 200) as f32]);
     }
+    println!(
+        "atlas: at most {:.0}% of its height used",
+        max_fill.get() * 100.0
+    );
     println!("mouse_move: {:.4} ms each", t.elapsed().as_secs_f64());
     let mut list_len = 0;
     for _ in 0..3 {

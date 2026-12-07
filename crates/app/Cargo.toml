@@ -38,6 +38,10 @@ rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
 # `fetch` for the puzzle API (`ClientAPI`), on background threads.
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 
+# `malloc_trim`, to hand the startup sprite copies back to the system.
+[target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]
+libc = "0.2"
+
 # The browser build (`crates/web`).
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wgpu = { version = "31", features = ["webgl"] }

@@ -484,6 +484,17 @@ fn refresh_hz(window: &Window) -> Option<f64> {
 
 /// `AnimationFrame`: a gap over a second (a stall, a hidden window) counts
 /// as one 16 ms frame.
+/// Hands memory the allocator holds but no longer uses back to the system.
+/// The sprites waiting for their first upload take tens of megabytes at
+/// startup; glibc keeps that much heap after they're freed unless asked.
+fn release_freed_memory() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // SAFETY: malloc_trim only returns free pages; it touches nothing in use.
+    unsafe {
+        libc::malloc_trim(0);
+    }
+}
+
 fn frame_dt(since: Instant, now: Instant) -> f64 {
     let dt = now.duration_since(since).as_secs_f64() * 1000.0;
     if dt > 1000.0 { 16.0 } else { dt }
@@ -579,6 +590,15 @@ impl Running {
         let camera = self.shell.camera();
         let uploads = self.shell.assets_mut().atlas.take_uploads();
         self.renderer.upload(&self.gpu, &uploads);
+        let uploaded: usize = uploads
+            .iter()
+            .flat_map(|u| &u.levels)
+            .map(|l| l.data.len())
+            .sum();
+        drop(uploads);
+        if uploaded > 4 << 20 {
+            release_freed_memory();
+        }
         if let Some(export) = self.shell.take_export() {
             let image = render_offscreen_tiled(
                 &self.gpu,

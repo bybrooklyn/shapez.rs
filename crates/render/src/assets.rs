@@ -218,9 +218,10 @@ pub struct Assets {
     /// thread (offscreen screenshots, which draw one frame).
     pub blocking_loads: bool,
     resources: Resources,
-    /// The sprites from upstream's atlas, as packed, with how much smaller
-    /// its 0.25 atlas has them.
-    lq_scales: Vec<(String, u32, Image)>,
+    /// The sprites from upstream's atlas, with how much smaller its 0.25
+    /// atlas has them and their packed size. Their pixels are read again
+    /// from `resources` when the setting changes rather than kept (8 MB).
+    lq_scales: Vec<(String, u32, u32, u32)>,
     /// Whether they are drawn at that resolution now.
     low_quality: bool,
     /// `sprites/wires/wires_preview.png`'s pixels: the layer preview's
@@ -280,6 +281,15 @@ pub struct Glyph {
     pub left: f32,
     pub top: f32,
     pub advance: f32,
+}
+
+/// Where the sprite packed under `key` comes from, for one in
+/// [`Assets::set_low_quality`]'s list.
+fn lq_source(key: &str) -> String {
+    match key.strip_prefix("belt/") {
+        Some(rest) => format!("res_raw/sprites/belt/built/{rest}.png"),
+        None => format!("res_raw/sprites/{key}.png"),
+    }
 }
 
 fn load(res: &Resources, rel: &str, scale_to: Option<(u32, u32)>) -> Result<Image, ImageError> {
@@ -390,7 +400,7 @@ impl Assets {
         images.sort_by_key(|(_, i)| std::cmp::Reverse((i.height, i.width)));
         for (key, image) in images {
             if let Some((_, scale)) = lq_scales.iter().find(|(k, _)| *k == key) {
-                lq_sources.push((key.clone(), *scale, image.clone()));
+                lq_sources.push((key.clone(), *scale, image.width, image.height));
             }
             add(&mut atlas, key, image);
         }
@@ -424,8 +434,11 @@ impl Assets {
             return;
         }
         self.low_quality = on;
-        for (key, scale, image) in &self.lq_scales {
-            let (w, h) = (image.width, image.height);
+        for (key, scale, w, h) in &self.lq_scales {
+            let (w, h, scale) = (*w, *h, *scale);
+            let Ok(image) = load(&self.resources, &lq_source(key), Some((w, h))) else {
+                continue;
+            };
             if on {
                 // Level 0 becomes the 0.25 atlas's sprite drawn larger;
                 // the mips stay, as upstream's zoomed-out frames already
@@ -433,14 +446,14 @@ impl Assets {
                 let top = image
                     .resized((w / scale).max(1), (h / scale).max(1))
                     .upscaled_bilinear(w, h);
-                if *scale > 2 {
+                if scale > 2 {
                     // (Colors: packed at full size, so the mips too.)
                     self.atlas.overwrite(key, &top);
                 } else {
-                    self.atlas.overwrite_levels(key, &top, image);
+                    self.atlas.overwrite_levels(key, &top, &image);
                 }
             } else {
-                self.atlas.overwrite(key, image);
+                self.atlas.overwrite(key, &image);
             }
         }
     }
@@ -984,6 +997,38 @@ fn lock_arrow_image(dims: u32) -> Image {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn low_quality_sprites_read_back_the_pixels_that_were_packed() {
+        let mut assets = Assets::load_default().expect("sprites load");
+        let uploads = assets.atlas.take_uploads();
+        assert!(!assets.lq_scales.is_empty());
+        for (key, _, w, h) in &assets.lq_scales {
+            let region = assets.atlas.get(key).expect("packed");
+            let image = load(&assets.resources, &lq_source(key), Some((*w, *h)))
+                .unwrap_or_else(|e| panic!("{key}: {e:?}"));
+            assert_eq!((image.width, image.height), (region.w, region.h), "{key}");
+            // The upload whose padded image holds the region.
+            let up = uploads
+                .iter()
+                .find(|u| {
+                    let l = &u.levels[0];
+                    u.x <= region.x
+                        && u.y <= region.y
+                        && region.x + region.w <= u.x + l.width
+                        && region.y + region.h <= u.y + l.height
+                })
+                .expect("uploaded");
+            let l = &up.levels[0];
+            let (ox, oy) = (region.x - up.x, region.y - up.y);
+            for y in 0..region.h {
+                let a = ((oy + y) * l.width + ox) as usize * 4;
+                let b = (y * image.width) as usize * 4;
+                let n = region.w as usize * 4;
+                assert!(l.data[a..a + n] == image.data[b..b + n], "{key} row {y}");
+            }
+        }
+    }
 
     #[test]
     fn every_sprite_loads_and_leaves_room_for_shapes_and_glyphs() {
