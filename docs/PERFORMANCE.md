@@ -69,7 +69,8 @@ cost more the more buildings there were, whatever they were. A profile
 `frame_profile` (`crates/app/examples/frame_profile.rs`) plays the game at
 1280x720 with no window and times every frame of a camera run: zoom out to
 the map overview, settle, pan across it, zoom back in, then the pause menu
-(its backdrop blur) and the shop. `PROFILE_FACTORY=30` puts the benchmark's
+(its backdrop blur), the shop, and a frame under the frosted settings page's
+wider blur. `PROFILE_FACTORY=30` puts the benchmark's
 side-30 factory (29,098 buildings, items moving) under the camera, `--gpu`
 also renders each frame on the GPU (here lavapipe, a software rasterizer:
 the weak-GPU case), and `PROFILE_VERBOSE=1` prints every frame. It also
@@ -84,13 +85,16 @@ December 2026 pass, side 30, same machine (CPU frame + draw unless noted):
 | Zoom out, worst frame | 9.6 ms | 6.0 ms | Same |
 | Autosave (in a frame) | 30-33 ms cold, 18-20 warm | 20-21 cold, 12-13 warm | Savegame keys borrowed, not allocated per field |
 | Software GPU, pan frames over 16.7 ms | 49 of 240 | 0 of 240 | The above |
-| Software GPU, pause menu frame | 53.6 ms | 42.9 ms | Blur weights precomputed, two texels per linear sample |
+| Software GPU, pause menu frame | 53.6 ms | 42.9 ms, then 19.1 ms | Blur weights precomputed, two texels per linear sample; then blurred at half size |
+| Software GPU, shop frame | 45.5 ms | 22.4 ms | Blurred at half size |
+| Software GPU, frosted settings frame | 117.4 ms | 16.1 ms | Blurred at a quarter size |
 
 Checked and fine: shaders and pipelines are made at start-up, not on first
 use; the atlas wasn't reset once in the run; sound effects are decoded once
 on a loader thread and music is read on its own thread; a sim tick is
-0.13 ms. On lavapipe the blur still costs about 30 ms at 1280x720 (CE's
-`backdrop-filter` is as costly on a software GPU); on a real GPU it is well
-under a millisecond. Two saves started while the last one is still being
+0.13 ms. Blurs of 4 physical pixels and up run on a half-size copy of the
+frame, and of 12 and up on a quarter-size one, then are scaled back up:
+the shop's screenshot differs from the full-size blur by at most 4 of 255
+in any channel. On a real GPU any of these is well under a millisecond. Two saves started while the last one is still being
 written contend for the allocator (70-150 ms); autosaves are two minutes
 apart, so it doesn't arise in play.

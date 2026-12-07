@@ -138,12 +138,43 @@ fn blur_taps(sigma: f32, radius: u32) -> (f32, Vec<(f32, f32)>) {
 /// Blurs per frame (two passes each).
 const MAX_BLURS: usize = 16;
 
+/// From these sigmas (physical pixels) up, a blur runs at half and at a
+/// quarter of the size: the frame is halved (once or twice), blurred
+/// there, and scaled back up. A blur that wide has nothing fine left for
+/// the scaling to lose, and it saves most of the work: the frosted pages
+/// blur by about 20 pixels, ~120 reads a pixel at full size and a
+/// sixteenth of the pixels at a quarter; the menus' 5 pixel CSS blur
+/// halves to a quarter of the pixels. Narrower blurs stay exact.
+const HALF_SIGMA: f32 = 4.0;
+const QUARTER_SIGMA: f32 = 12.0;
+
+/// The taps and reach of a blur of `sigma` physical pixels, and how many
+/// times the frame is halved first (the taps are then in those texels).
+fn blur_plan(sigma: f32) -> (u32, f32, Vec<(f32, f32)>, u32) {
+    let halvings = if sigma >= QUARTER_SIGMA {
+        2
+    } else if sigma >= HALF_SIGMA {
+        1
+    } else {
+        0
+    };
+    let sigma = sigma / (1 << halvings) as f32;
+    let radius = ((3.0 * sigma).ceil() as u32).clamp(1, 2 * MAX_BLUR_PAIRS as u32);
+    let (center, pairs) = blur_taps(sigma, radius);
+    (halvings, center, pairs, radius)
+}
+
 /// What `backdrop-filter: blur()` needs: the frame is drawn into `scene`,
 /// blurred through `tmp` where a blur is asked for, then copied to the
 /// target.
 struct Backdrop {
     blur: wgpu::RenderPipeline,
     blit: wgpu::RenderPipeline,
+    /// Halves a texture (each texel the average of the 2x2 under it).
+    down: wgpu::RenderPipeline,
+    /// Scales a half or quarter size texture back up, bilinearly.
+    up2: wgpu::RenderPipeline,
+    up4: wgpu::RenderPipeline,
     /// The `"overlay"` composite of a solid color.
     overlay: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
@@ -160,6 +191,17 @@ struct BackdropTargets {
     from_scene: wgpu::BindGroup,
     /// Reads `tmp`.
     from_tmp: wgpu::BindGroup,
+    /// Half and quarter size scratch for the wide blurs.
+    mid: wgpu::TextureView,
+    mid_b: wgpu::TextureView,
+    low_a: wgpu::TextureView,
+    low_b: wgpu::TextureView,
+    mid_size: [u32; 2],
+    low_size: [u32; 2],
+    from_mid: wgpu::BindGroup,
+    from_mid_b: wgpu::BindGroup,
+    from_low_a: wgpu::BindGroup,
+    from_low_b: wgpu::BindGroup,
 }
 
 impl Backdrop {
@@ -248,6 +290,9 @@ impl Backdrop {
         Backdrop {
             blur: pipeline("fs_blur"),
             blit: pipeline("fs_blit"),
+            down: pipeline("fs_down"),
+            up2: pipeline("fs_up2"),
+            up4: pipeline("fs_up4"),
             overlay: pipeline("fs_overlay"),
             layout,
             uniforms,
@@ -264,7 +309,7 @@ impl Backdrop {
         size: [u32; 2],
     ) -> &BackdropTargets {
         if self.targets.as_ref().is_none_or(|t| t.size != size) {
-            let texture = |label| {
+            let texture = |label, size: [u32; 2]| {
                 device
                     .create_texture(&wgpu::TextureDescriptor {
                         label: Some(label),
@@ -284,8 +329,15 @@ impl Backdrop {
                     })
                     .create_view(&wgpu::TextureViewDescriptor::default())
             };
-            let scene = texture("scene");
-            let tmp = texture("blur");
+            let half = |s: [u32; 2]| [s[0].div_ceil(2).max(1), s[1].div_ceil(2).max(1)];
+            let mid_size = half(size);
+            let low_size = half(mid_size);
+            let scene = texture("scene", size);
+            let tmp = texture("blur", size);
+            let mid = texture("blur-half", mid_size);
+            let mid_b = texture("blur-half", mid_size);
+            let low_a = texture("blur-quarter", low_size);
+            let low_b = texture("blur-quarter", low_size);
             let bind = |view: &wgpu::TextureView| {
                 device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("backdrop"),
@@ -312,12 +364,26 @@ impl Backdrop {
             };
             let from_scene = bind(&scene);
             let from_tmp = bind(&tmp);
+            let from_mid = bind(&mid);
+            let from_mid_b = bind(&mid_b);
+            let from_low_a = bind(&low_a);
+            let from_low_b = bind(&low_b);
             self.targets = Some(BackdropTargets {
                 size,
                 scene,
                 tmp,
                 from_scene,
                 from_tmp,
+                mid,
+                mid_b,
+                low_a,
+                low_b,
+                mid_size,
+                low_size,
+                from_mid,
+                from_mid_b,
+                from_low_a,
+                from_low_b,
             });
         }
         self.targets.as_ref().unwrap()
@@ -604,9 +670,8 @@ impl SpriteRenderer {
         let blurs = &list.backdrop_blurs[..list.backdrop_blurs.len().min(MAX_BLURS)];
         for (i, b) in blurs.iter().enumerate() {
             let sigma = (b.sigma * scale).max(0.01);
-            let radius = ((3.0 * sigma).ceil() as u32).clamp(1, 2 * MAX_BLUR_PAIRS as u32);
             let color = b.overlay.map(|c| c.0).unwrap_or([0.0; 4]);
-            let (center, pairs) = blur_taps(sigma, radius);
+            let (_, center, pairs, _) = blur_plan(sigma);
             let mut taps = [[0.0; 4]; MAX_BLUR_PAIRS / 2];
             for (j, (offset, weight)) in pairs.iter().enumerate() {
                 taps[j / 2][2 * (j % 2)] = *offset;
@@ -669,11 +734,14 @@ impl SpriteRenderer {
                 pass.draw(0..3, 0..1);
                 continue;
             }
+            let (halvings, _, _, radius) = blur_plan((b.sigma * scale).max(0.01));
+            if halvings > 0 {
+                self.scaled_blur(encoder, targets, i, [x0, y0, x1, y1], halvings, radius);
+                continue;
+            }
             {
                 // The vertical pass reads `radius` rows above and below the
                 // rectangle; nothing else of the horizontal pass is used.
-                let sigma = (b.sigma * scale).max(0.01);
-                let radius = ((3.0 * sigma).ceil() as u32).clamp(1, 96);
                 let hy0 = y0.saturating_sub(radius);
                 let hy1 = (y1 + radius).min(size[1]);
                 let mut pass = color_pass(encoder, "blur-h", &targets.tmp, None);
@@ -706,6 +774,102 @@ impl SpriteRenderer {
         pass.set_pipeline(&self.backdrop.blit);
         pass.set_bind_group(0, &targets.from_scene, &[0]);
         pass.draw(0..3, 0..1);
+    }
+
+    /// Blur `i` over the physical rectangle `[x0, y0, x1, y1]` of the scene
+    /// at half (`halvings` 1) or a quarter (2) of the size, `radius` of
+    /// those texels either side.
+    #[allow(clippy::too_many_arguments)]
+    fn scaled_blur(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        t: &BackdropTargets,
+        i: usize,
+        [x0, y0, x1, y1]: [u32; 4],
+        halvings: u32,
+        radius: u32,
+    ) {
+        let k = 1 << halvings;
+        let [sw, sh] = if halvings == 2 {
+            t.low_size
+        } else {
+            t.mid_size
+        };
+        let [mw, mh] = t.mid_size;
+        // The small texels the rectangle's scaling-up reads (one more each
+        // side for the bilinear filter), then those the blur reads.
+        let rx0 = (x0 / k).saturating_sub(1);
+        let ry0 = (y0 / k).saturating_sub(1);
+        let rx1 = (x1.div_ceil(k) + 1).min(sw);
+        let ry1 = (y1.div_ceil(k) + 1).min(sh);
+        let ex0 = rx0.saturating_sub(radius);
+        let ey0 = ry0.saturating_sub(radius);
+        let ex1 = (rx1 + radius).min(sw);
+        let ey1 = (ry1 + radius).min(sh);
+        let uniform = |pass: usize| [(2 * i + pass) as u32 * BLUR_STRIDE as u32];
+        let mut run = |label: &str,
+                       pipeline: &wgpu::RenderPipeline,
+                       target: &wgpu::TextureView,
+                       from: &wgpu::BindGroup,
+                       offset: [u32; 1],
+                       [a, b, c, d]: [u32; 4]| {
+            if c <= a || d <= b {
+                return;
+            }
+            let mut pass = color_pass(encoder, label, target, None);
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, from, &offset);
+            pass.set_scissor_rect(a, b, c - a, d - b);
+            pass.draw(0..3, 0..1);
+        };
+        let bd = &self.backdrop;
+        // The half-size texels under the region the blur reads.
+        let m = if halvings == 2 {
+            [2 * ex0, 2 * ey0, 2 * ex1, 2 * ey1]
+        } else {
+            [ex0, ey0, ex1, ey1]
+        };
+        let m = [m[0].min(mw), m[1].min(mh), m[2].min(mw), m[3].min(mh)];
+        run("blur-half", &bd.down, &t.mid, &t.from_scene, uniform(0), m);
+        // Where the blur runs: (a, its other) at that size.
+        let (a, from_a, b, from_b, up) = if halvings == 2 {
+            let e = [ex0, ey0, ex1, ey1];
+            run(
+                "blur-quarter",
+                &bd.down,
+                &t.low_a,
+                &t.from_mid,
+                uniform(0),
+                e,
+            );
+            (&t.low_a, &t.from_low_a, &t.low_b, &t.from_low_b, &bd.up4)
+        } else {
+            (&t.mid, &t.from_mid, &t.mid_b, &t.from_mid_b, &bd.up2)
+        };
+        run(
+            "blur-h",
+            &bd.blur,
+            b,
+            from_a,
+            uniform(0),
+            [rx0, ey0, rx1, ey1],
+        );
+        run(
+            "blur-v",
+            &bd.blur,
+            a,
+            from_b,
+            uniform(1),
+            [rx0, ry0, rx1, ry1],
+        );
+        run(
+            "blur-up",
+            up,
+            &t.scene,
+            from_a,
+            uniform(0),
+            [x0, y0, x1, y1],
+        );
     }
 
     /// Draws instances `start..end` of the uploaded list.
@@ -856,9 +1020,27 @@ pub fn render_offscreen_tiled(
 
 #[cfg(test)]
 mod tests {
-    use super::blur_taps;
+    use super::{blur_plan, blur_taps};
 
     /// The folded taps give every texel the weight a plain Gaussian would.
+    #[test]
+    fn wide_blurs_run_on_a_smaller_frame_with_the_same_spread() {
+        // The menus' CSS blur (5 px) halves once, the frosted pages' (about
+        // 20 px) twice; each still spreads as far in screen pixels.
+        assert_eq!(blur_plan(3.0).0, 0);
+        assert_eq!(blur_plan(4.8).0, 1);
+        assert_eq!(blur_plan(19.2).0, 2);
+        for sigma in [4.8f32, 9.6, 19.2, 38.4] {
+            let (halvings, center, pairs, _) = blur_plan(sigma);
+            let k = (1 << halvings) as f32;
+            let variance: f32 = pairs.iter().map(|(o, w)| 2.0 * w * o * o).sum::<f32>();
+            let spread = variance.sqrt() * k;
+            assert!((spread - sigma).abs() < 0.1 * sigma, "{sigma}: {spread}");
+            let total = center + 2.0 * pairs.iter().map(|p| p.1).sum::<f32>();
+            assert!((total - 1.0).abs() < 1e-4);
+        }
+    }
+
     #[test]
     fn blur_taps_spread_the_same_weights_as_reading_every_texel() {
         for (sigma, radius) in [(4.1, 13), (0.4, 2), (10.0, 30), (1.0, 1)] {

@@ -97,12 +97,19 @@ fn main() {
     game.mouse_move([VIEW[0] / 2.0, VIEW[1] / 2.0]);
 
     let mut samples = Vec::new();
+    // The frosted settings page's blur over the frame (the "frost" phase).
+    let frost = std::cell::Cell::new(false);
     let mut step = |game: &mut Game, phase: &'static str, samples: &mut Vec<Sample>| {
         let generation = game.assets.atlas.generation;
         let t0 = Instant::now();
         game.frame(FRAME);
         let t1 = Instant::now();
         game.draw();
+        if frost.get() {
+            // FROST_BLUR_REM (1.2) at about 16 px to the rem.
+            let full = shapez_render::draw::Rect::new(0.0, 0.0, VIEW[0], VIEW[1]);
+            game.list.backdrop_blur(full, 19.2);
+        }
         let t2 = Instant::now();
         let uploads = game.assets.atlas.take_uploads();
         let upload_bytes = uploads
@@ -180,6 +187,12 @@ fn main() {
     for _ in 0..60 {
         step(&mut game, "shop", &mut samples);
     }
+    game.hud.close_shop();
+    frost.set(true);
+    for _ in 0..60 {
+        step(&mut game, "frost", &mut samples);
+    }
+    frost.set(false);
 
     // What one raw mouse move costs (a 1000 Hz mouse sends ~16 a frame).
     let t = Instant::now();
@@ -267,7 +280,9 @@ fn main() {
             );
         }
     }
-    for phase in ["zoom out", "settle", "pan", "zoom in", "pause", "shop"] {
+    for phase in [
+        "zoom out", "settle", "pan", "zoom in", "pause", "shop", "frost",
+    ] {
         let mut t: Vec<f64> = samples
             .iter()
             .filter(|s| s.phase == phase)

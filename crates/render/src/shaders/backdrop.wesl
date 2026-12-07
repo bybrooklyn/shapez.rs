@@ -48,6 +48,29 @@ fn fs_blur(@builtin(position) position: vec4f) -> @location(0) vec4f {
     return sum;
 }
 
+// Half the size: each texel is the linear sample at the corner of the 2x2
+// texels under it, their average.
+@fragment
+fn fs_down(@builtin(position) position: vec4f) -> @location(0) vec4f {
+    let uv = position.xy * 2.0 / vec2f(textureDimensions(source));
+    return textureSampleLevel(source, linear, uv, 0.0);
+}
+
+// Back up from half or a quarter: a small texel's center is two or four
+// pixels' worth along, so pixel `p` reads the small texture at `p / 2` or
+// `p / 4`.
+@fragment
+fn fs_up2(@builtin(position) position: vec4f) -> @location(0) vec4f {
+    let uv = position.xy / (vec2f(textureDimensions(source)) * 2.0);
+    return textureSampleLevel(source, linear, uv, 0.0);
+}
+
+@fragment
+fn fs_up4(@builtin(position) position: vec4f) -> @location(0) vec4f {
+    let uv = position.xy / (vec2f(textureDimensions(source)) * 4.0);
+    return textureSampleLevel(source, linear, uv, 0.0);
+}
+
 @fragment
 fn fs_blit(@builtin(position) position: vec4f) -> @location(0) vec4f {
     return textureLoad(source, vec2i(position.xy), 0);
