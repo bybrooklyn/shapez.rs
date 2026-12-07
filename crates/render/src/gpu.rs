@@ -97,14 +97,44 @@ pub struct SpriteRenderer {
 #[derive(Debug, Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct BlurUniform {
     step: [i32; 2],
-    sigma: f32,
-    radius: i32,
+    /// The center texel's weight.
+    center: f32,
+    /// How many `taps` are used.
+    pairs: i32,
     /// The overlay pass's color, its alpha the `globalAlpha`.
     color: [f32; 4],
+    /// (offset, weight) twice per vec4: each a pair of neighboring texels
+    /// read in one linear sample, mirrored on both sides.
+    taps: [[f32; 4]; MAX_BLUR_PAIRS / 2],
 }
 
-/// Uniform slots are this far apart (wgpu's dynamic offset alignment).
-const BLUR_STRIDE: u64 = 256;
+/// The widest blur: 96 texels either side, read 2 at a time.
+const MAX_BLUR_PAIRS: usize = 48;
+
+/// Uniform slots are this far apart (a multiple of wgpu's dynamic offset
+/// alignment, 256, that holds a `BlurUniform`).
+const BLUR_STRIDE: u64 = 512;
+const _: () = assert!(size_of::<BlurUniform>() as u64 <= BLUR_STRIDE);
+
+/// A blur's normalized Gaussian weights, folded so each pair of
+/// neighboring texels is one linear sample between them (the same sum as
+/// reading every texel, in half the reads): the center's weight, then
+/// `(offset, weight)` per pair.
+fn blur_taps(sigma: f32, radius: u32) -> (f32, Vec<(f32, f32)>) {
+    let k = -0.5 / (sigma * sigma);
+    let g = |i: u32| ((i * i) as f32 * k).exp();
+    let total = 1.0 + 2.0 * (1..=radius).map(g).sum::<f32>();
+    let pairs = (1..=radius)
+        .step_by(2)
+        .map(|i| {
+            let a = g(i);
+            let b = if i < radius { g(i + 1) } else { 0.0 };
+            let w = a + b;
+            ((i as f32 * a + (i + 1) as f32 * b) / w, w / total)
+        })
+        .collect();
+    (1.0 / total, pairs)
+}
 /// Blurs per frame (two passes each).
 const MAX_BLURS: usize = 16;
 
@@ -118,6 +148,7 @@ struct Backdrop {
     overlay: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
     uniforms: wgpu::Buffer,
+    sampler: wgpu::Sampler,
     targets: Option<BackdropTargets>,
 }
 
@@ -154,13 +185,27 @@ impl Backdrop {
                     binding: 1,
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
                         view_dimension: wgpu::TextureViewDimension::D2,
                         multisampled: false,
                     },
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
             ],
+        });
+        // Linear, clamped to the edge: a sample between two texels is
+        // their weighted sum, and the edge texels repeat like Skia's.
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("blur"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("backdrop"),
@@ -206,6 +251,7 @@ impl Backdrop {
             overlay: pipeline("fs_overlay"),
             layout,
             uniforms,
+            sampler,
             targets: None,
         }
     }
@@ -256,6 +302,10 @@ impl Backdrop {
                         wgpu::BindGroupEntry {
                             binding: 1,
                             resource: wgpu::BindingResource::TextureView(view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: wgpu::BindingResource::Sampler(&self.sampler),
                         },
                     ],
                 })
@@ -554,14 +604,21 @@ impl SpriteRenderer {
         let blurs = &list.backdrop_blurs[..list.backdrop_blurs.len().min(MAX_BLURS)];
         for (i, b) in blurs.iter().enumerate() {
             let sigma = (b.sigma * scale).max(0.01);
-            let radius = ((3.0 * sigma).ceil() as i32).clamp(1, 96);
+            let radius = ((3.0 * sigma).ceil() as u32).clamp(1, 2 * MAX_BLUR_PAIRS as u32);
             let color = b.overlay.map(|c| c.0).unwrap_or([0.0; 4]);
+            let (center, pairs) = blur_taps(sigma, radius);
+            let mut taps = [[0.0; 4]; MAX_BLUR_PAIRS / 2];
+            for (j, (offset, weight)) in pairs.iter().enumerate() {
+                taps[j / 2][2 * (j % 2)] = *offset;
+                taps[j / 2][2 * (j % 2) + 1] = *weight;
+            }
             for (pass, step) in [[1, 0], [0, 1]].into_iter().enumerate() {
                 let uniform = BlurUniform {
                     step,
-                    sigma,
-                    radius,
+                    center,
+                    pairs: pairs.len() as i32,
                     color,
+                    taps,
                 };
                 gpu.queue.write_buffer(
                     &self.backdrop.uniforms,
@@ -795,4 +852,36 @@ pub fn render_offscreen_tiled(
         }
     }
     image
+}
+
+#[cfg(test)]
+mod tests {
+    use super::blur_taps;
+
+    /// The folded taps give every texel the weight a plain Gaussian would.
+    #[test]
+    fn blur_taps_spread_the_same_weights_as_reading_every_texel() {
+        for (sigma, radius) in [(4.1, 13), (0.4, 2), (10.0, 30), (1.0, 1)] {
+            let k = -0.5 / (sigma * sigma);
+            let g = |i: u32| ((i * i) as f32 * k).exp();
+            let total = 1.0 + 2.0 * (1..=radius).map(g).sum::<f32>();
+            let (center, pairs) = blur_taps(sigma, radius);
+            let mut weights = vec![0.0f32; radius as usize + 2];
+            weights[0] = center;
+            for (offset, weight) in pairs {
+                // A linear sample at `offset` splits between its texels.
+                let lo = offset.floor();
+                let f = offset - lo;
+                weights[lo as usize] += weight * (1.0 - f);
+                weights[lo as usize + 1] += weight * f;
+            }
+            for i in 0..=radius {
+                assert!(
+                    (weights[i as usize] - g(i) / total).abs() < 1e-6,
+                    "{sigma} {i}"
+                );
+            }
+            assert!(weights[radius as usize + 1].abs() < 1e-7);
+        }
+    }
 }

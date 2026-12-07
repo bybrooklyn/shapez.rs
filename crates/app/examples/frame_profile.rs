@@ -166,6 +166,21 @@ fn main() {
         }
     }
 
+    // The pause menu over the factory (its backdrop blur), then the shop.
+    let now = game.realtime;
+    game.settings_menu.show(&game.world, now);
+    for _ in 0..60 {
+        step(&mut game, "pause", &mut samples);
+    }
+    game.settings_menu.close();
+    for _ in 0..30 {
+        step(&mut game, "pause", &mut samples);
+    }
+    game.hud.open_shop();
+    for _ in 0..60 {
+        step(&mut game, "shop", &mut samples);
+    }
+
     // What one raw mouse move costs (a 1000 Hz mouse sends ~16 a frame).
     let t = Instant::now();
     for i in 0..1000 {
@@ -252,7 +267,7 @@ fn main() {
             );
         }
     }
-    for phase in ["zoom out", "settle", "pan", "zoom in"] {
+    for phase in ["zoom out", "settle", "pan", "zoom in", "pause", "shop"] {
         let mut t: Vec<f64> = samples
             .iter()
             .filter(|s| s.phase == phase)

@@ -1,20 +1,26 @@
 // CSS `backdrop-filter: blur()`: a separable Gaussian over what was drawn so
-// far, and the blit that copies the finished frame to the window. Both read
-// texels directly, in gamma space like the sprite blending.
+// far, and the blit that copies the finished frame to the window, in gamma
+// space like the sprite blending.
 
 struct Blur {
     // One texel along the pass's axis: (1, 0) or (0, 1).
     step: vec2i,
-    // The standard deviation in physical pixels.
-    sigma: f32,
-    // Taps either side of the center.
-    radius: i32,
+    // The center texel's weight.
+    center: f32,
+    // How many taps are used.
+    pairs: i32,
     // The overlay pass's color; its alpha is the canvas `globalAlpha`.
     color: vec4f,
+    // (offset, weight) twice per vec4: a pair of neighboring texels read
+    // in one linear sample, mirrored on both sides (weights normalized).
+    taps: array<vec4f, 24>,
 }
 
 @group(0) @binding(0) var<uniform> blur: Blur;
 @group(0) @binding(1) var source: texture_2d<f32>;
+// Linear and clamped to the edge (Skia's backdrop filters repeat the edge
+// texels).
+@group(0) @binding(2) var linear: sampler;
 
 @vertex
 fn vs_main(@builtin(vertex_index) vertex: u32) -> @builtin(position) vec4f {
@@ -23,24 +29,23 @@ fn vs_main(@builtin(vertex_index) vertex: u32) -> @builtin(position) vec4f {
     return vec4f(p * 2.0 - 1.0, 0.0, 1.0);
 }
 
-// Skia's backdrop filters repeat the edge texels (clamp).
-fn texel(p: vec2i) -> vec4f {
-    let size = vec2i(textureDimensions(source));
-    return textureLoad(source, clamp(p, vec2i(0), size - 1), 0);
-}
-
 @fragment
 fn fs_blur(@builtin(position) position: vec4f) -> @location(0) vec4f {
-    let p = vec2i(position.xy);
-    let k = -0.5 / (blur.sigma * blur.sigma);
-    var sum = texel(p);
-    var total = 1.0;
-    for (var i = 1; i <= blur.radius; i++) {
-        let w = exp(f32(i * i) * k);
-        sum += w * (texel(p + blur.step * i) + texel(p - blur.step * i));
-        total += 2.0 * w;
+    // `position` is the texel's center, so the other axis reads exactly
+    // one texel; along the pass, each sample between two texels is their
+    // weighted sum.
+    let size = vec2f(textureDimensions(source));
+    let uv = position.xy / size;
+    let step = vec2f(blur.step) / size;
+    var sum = blur.center * textureSampleLevel(source, linear, uv, 0.0);
+    for (var j = 0; j < blur.pairs; j++) {
+        let t = blur.taps[j / 2];
+        let tap = select(t.zw, t.xy, (j & 1) == 0);
+        let d = step * tap.x;
+        sum += tap.y * (textureSampleLevel(source, linear, uv + d, 0.0)
+            + textureSampleLevel(source, linear, uv - d, 0.0));
     }
-    return sum / total;
+    return sum;
 }
 
 @fragment
