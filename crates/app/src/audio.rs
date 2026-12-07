@@ -178,6 +178,16 @@ fn music_path(music: Music) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
+/// Reads a file through and drops what it read, so the system has it
+/// cached for the reads that follow.
+fn warm_page_cache(path: &std::path::Path) -> std::io::Result<()> {
+    use std::io::Read;
+    let mut file = std::fs::File::open(path)?;
+    let mut buf = vec![0u8; 1 << 20];
+    while file.read(&mut buf)? > 0 {}
+    Ok(())
+}
+
 /// A decoded effect: mono samples at their own rate.
 struct Effect {
     rate: u32,
@@ -191,9 +201,16 @@ fn decode_mono(bytes: &[u8]) -> Option<Effect> {
     let channels = decoder.channels().max(1) as usize;
     let rate = decoder.sample_rate();
     let all: Vec<f32> = decoder.collect();
+    // ffmpeg's `-ac 1` (upstream's encode): a stereo pair is summed at
+    // -3 dB each, not averaged, so stereo effects are that much louder.
+    let gain = if channels == 2 {
+        std::f32::consts::FRAC_1_SQRT_2
+    } else {
+        1.0 / channels as f32
+    };
     let samples = all
         .chunks(channels)
-        .map(|frame| frame.iter().sum::<f32>() / frame.len() as f32)
+        .map(|frame| frame.iter().sum::<f32>() * gain)
         .collect();
     Some(Effect { rate, samples })
 }
@@ -303,7 +320,11 @@ fn open_stream() -> Result<rodio::OutputStream, rodio::StreamError> {
     let fixed = || -> Option<rodio::OutputStream> {
         let device = rodio::cpal::default_host().default_output_device()?;
         let config = device.default_output_config().ok()?;
-        let frames = (config.sample_rate().0 / 50).next_power_of_two();
+        // About 45 ms in all, in four periods of about 11: a smaller
+        // buffer crackled whenever the CPU was busy (opening a save, or a
+        // software GPU driver using every core), and a UI sound 45 ms late
+        // can't be told apart from one 20 ms late.
+        let frames = (config.sample_rate().0 / 25).next_power_of_two();
         let frames = match config.buffer_size() {
             rodio::cpal::SupportedBufferSize::Range { min, max } => frames.clamp(*min, *max),
             rodio::cpal::SupportedBufferSize::Unknown => frames,
@@ -324,7 +345,7 @@ fn open_stream() -> Result<rodio::OutputStream, rodio::StreamError> {
 type Effects = Vec<(Sound, Vec<f32>)>;
 
 /// A music file read and decoded off the main thread.
-type MusicSource = rodio::decoder::LoopedDecoder<std::io::Cursor<Vec<u8>>>;
+type MusicSource = rodio::decoder::LoopedDecoder<std::io::BufReader<std::fs::File>>;
 
 /// The audio device and what plays on it.
 pub struct Audio {
@@ -489,16 +510,21 @@ impl Audio {
         let Some(path) = music_path(music) else {
             return;
         };
-        // Reading and probing a few megabytes of mp3 would stall the frame,
-        // and streaming it from disk on the audio thread can starve the
-        // device; both happen here, once.
+        // Probing the mp3 would stall the frame, so it happens here. The
+        // file is read through once first, so the audio thread's reads come
+        // from the page cache and never wait on the disk; it is then
+        // streamed rather than held (the theme alone is 79 MB).
         let (tx, rx) = mpsc::channel();
         let spawned = std::thread::Builder::new()
             .name("shapez-music".into())
             .spawn(move || {
-                let source = std::fs::read(&path)
+                let source = warm_page_cache(&path)
+                    .and_then(|()| std::fs::File::open(&path))
                     .ok()
-                    .and_then(|bytes| rodio::Decoder::new_looped(std::io::Cursor::new(bytes)).ok());
+                    .and_then(|file| {
+                        rodio::Decoder::new_looped(std::io::BufReader::with_capacity(1 << 16, file))
+                            .ok()
+                    });
                 if source.is_none() {
                     eprintln!("shapez: could not play {}", path.display());
                 }
@@ -529,16 +555,28 @@ mod tests {
 
     #[test]
     fn the_repository_has_every_piece_of_music() {
-        let dir =
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../render/assets/res_raw/sounds/music");
         for music in [Music::Menu, Music::Theme, Music::Puzzle] {
-            let path = dir.join(format!("{}.mp3", music.file()));
-            let bytes =
-                std::fs::read(&path).unwrap_or_else(|_| panic!("{} missing", path.display()));
-            let decoder = rodio::Decoder::new(std::io::Cursor::new(bytes)).expect("decodes");
+            let path = music_path(music).expect("found");
+            let file = std::fs::File::open(&path).unwrap();
+            // As the game opens it: streamed from the file.
+            let decoder =
+                rodio::Decoder::new_looped(std::io::BufReader::new(file)).expect("decodes");
             use rodio::Source;
             assert_eq!((decoder.sample_rate(), decoder.channels()), (44100, 2));
+            assert!(decoder.take(44100).count() == 44100);
         }
+    }
+
+    #[test]
+    fn stereo_effects_mix_down_as_ffmpeg_does() {
+        // `ffmpeg -i tutorial_step.wav -ac 1` peaks at 0.677 (upstream's
+        // encode); averaging the channels gave 0.478.
+        let bytes = Resources::Embedded
+            .read("res_raw/sounds/sfx/tutorial_step.wav")
+            .unwrap();
+        let effect = decode_mono(&bytes).unwrap();
+        let peak = effect.samples.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+        assert!((peak - 0.677).abs() < 0.002, "{peak}");
     }
 
     #[test]
