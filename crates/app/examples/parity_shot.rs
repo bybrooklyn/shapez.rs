@@ -289,11 +289,52 @@ fn shot(dir: PathBuf, out: PathBuf, w: u32, h: u32) {
             game.draw();
         }
     }
-    let camera = game.camera;
-    game.draw();
-    renderer.upload(&gpu, &game.assets.atlas.take_uploads());
-    let image = render_offscreen(&gpu, &mut renderer, w, h, [0.0; 4], &camera, &game.list);
-    std::fs::write(out, image.to_png()).expect("write png");
+    // $PARITY_STEPS: pointer steps and frames written along the way, for
+    // hover and press timing (`move X Y`, `down X Y`, `up X Y`, `run MS`
+    // in 60 Hz frames, `snap PATH`).
+    let mut snap = |game: &mut Game, path: &std::path::Path| {
+        let camera = game.camera;
+        game.draw();
+        renderer.upload(&gpu, &game.assets.atlas.take_uploads());
+        let image = render_offscreen(&gpu, &mut renderer, w, h, [0.0; 4], &camera, &game.list);
+        std::fs::write(path, image.to_png()).expect("write png");
+    };
+    if let Ok(steps) = std::env::var("PARITY_STEPS") {
+        use shapez_app::input::MouseButton;
+        let words: Vec<&str> = steps.split_whitespace().collect();
+        let num = |s: &str| -> f32 { s.parse().expect("a number") };
+        let mut i = 0;
+        while i < words.len() {
+            match words[i] {
+                "move" | "down" | "up" => {
+                    let pos = [num(words[i + 1]), num(words[i + 2])];
+                    game.mouse_move(pos);
+                    match words[i] {
+                        "down" => game.mouse_down(pos, MouseButton::Left),
+                        "up" => game.mouse_up(pos, MouseButton::Left),
+                        _ => {}
+                    }
+                    i += 3;
+                }
+                "run" => {
+                    let mut left = num(words[i + 1]) as f64;
+                    while left > 0.0 {
+                        let dt = left.min(1000.0 / 60.0);
+                        game.frame(dt);
+                        game.draw();
+                        left -= dt;
+                    }
+                    i += 2;
+                }
+                "snap" => {
+                    snap(&mut game, std::path::Path::new(words[i + 1]));
+                    i += 2;
+                }
+                other => panic!("unknown step {other}"),
+            }
+        }
+    }
+    snap(&mut game, &out);
 }
 
 /// `$PARITY_SETTINGS`: `id=value,id=value` over the default settings,
