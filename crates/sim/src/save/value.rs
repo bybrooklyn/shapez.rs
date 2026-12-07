@@ -48,6 +48,25 @@ impl Object {
         Object::default()
     }
 
+    /// An object with room for `n` properties.
+    pub fn with_capacity(n: usize) -> Object {
+        Object {
+            entries: Vec::with_capacity(n),
+        }
+    }
+
+    /// `obj[key] = value` for a fixed name that the object doesn't have
+    /// yet and that isn't an array index (the names a dump writes): no
+    /// search, the same order [`Object::insert`] gives.
+    pub fn field(mut self, key: &'static str, value: Value) -> Object {
+        debug_assert!(
+            array_index(key).is_none() && self.get(key).is_none(),
+            "{key}"
+        );
+        self.entries.push((Key::Borrowed(key), value));
+        self
+    }
+
     /// `obj[key] = value`.
     pub fn insert(&mut self, key: impl Into<Key>, value: Value) {
         let key = key.into();

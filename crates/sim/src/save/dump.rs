@@ -144,9 +144,9 @@ fn err<T>(path: &str, message: impl Into<String>) -> Result<T> {
 // ------------------------------------------------------------------- write
 
 fn vector(x: f64, y: f64) -> Value {
-    Object::new()
-        .with("x", round4(x).into())
-        .with("y", round4(y).into())
+    Object::with_capacity(2)
+        .field("x", round4(x).into())
+        .field("y", round4(y).into())
         .into()
 }
 
@@ -157,9 +157,9 @@ pub fn item_value(item: &Item) -> Value {
         Item::Color(color) => color.name().into(),
         Item::Boolean(b) => Value::Number(if *b { 1.0 } else { 0.0 }),
     };
-    Object::new()
-        .with("$", item.registry_id().into())
-        .with("data", data)
+    Object::with_capacity(2)
+        .field("$", item.registry_id().into())
+        .field("data", data)
         .into()
 }
 
@@ -202,9 +202,9 @@ fn pending_filter_items(items: &[PendingFilterItem]) -> Value {
         items
             .iter()
             .map(|p| {
-                Object::new()
-                    .with("item", item_value(&p.item))
-                    .with("progress", round4(p.progress).into())
+                Object::with_capacity(4)
+                    .field("item", item_value(&p.item))
+                    .field("progress", round4(p.progress).into())
                     .into()
             })
             .collect(),
@@ -215,65 +215,68 @@ fn pending_filter_items(items: &[PendingFilterItem]) -> Value {
 /// not empty, in the order upstream adds them to the building.
 fn entity_value(entity: &Entity) -> Value {
     let sme = &entity.static_map;
-    let mut components = Object::new().with(
+    let mut components: Vec<(&'static str, Value)> = Vec::with_capacity(5);
+    components.push((
         "StaticMapEntity",
-        Object::new()
-            .with(
+        Object::with_capacity(4)
+            .field(
                 "origin",
                 vector(f64::from(sme.origin.x), f64::from(sme.origin.y)),
             )
-            .with("rotation", round4(f64::from(sme.rotation.degrees())).into())
-            .with(
+            .field("rotation", round4(f64::from(sme.rotation.degrees())).into())
+            .field(
                 "originalRotation",
                 round4(f64::from(sme.original_rotation.degrees())).into(),
             )
-            .with("code", u64::from(sme.code.0).into())
+            .field("code", u64::from(sme.code.0).into())
             .into(),
-    );
+    ));
     if let Some(miner) = &entity.miner {
-        components.insert(
+        components.push((
             "Miner",
-            Object::new()
-                .with("lastMiningTime", round4(miner.last_mining_time).into())
-                .with(
+            Object::with_capacity(4)
+                .field("lastMiningTime", round4(miner.last_mining_time).into())
+                .field(
                     "itemChainBuffer",
                     Value::Array(miner.item_chain_buffer.iter().map(item_value).collect()),
                 )
                 .into(),
-        );
+        ));
     }
     if let Some(processor) = &entity.item_processor {
-        components.insert(
+        components.push((
             "ItemProcessor",
-            Object::new()
-                .with("nextOutputSlot", processor.next_output_slot.into())
+            Object::with_capacity(4)
+                .field("nextOutputSlot", processor.next_output_slot.into())
                 .into(),
-        );
+        ));
     }
     if let Some(ejector) = &entity.item_ejector {
         let slots = ejector
             .slots
             .iter()
             .map(|slot| {
-                Object::new()
-                    .with("item", opt_item_value(&slot.item))
-                    .with("progress", round4(slot.progress).into())
+                Object::with_capacity(4)
+                    .field("item", opt_item_value(&slot.item))
+                    .field("progress", round4(slot.progress).into())
                     .into()
             })
             .collect();
-        components.insert(
+        components.push((
             "ItemEjector",
-            Object::new().with("slots", Value::Array(slots)).into(),
-        );
+            Object::with_capacity(4)
+                .field("slots", Value::Array(slots))
+                .into(),
+        ));
     }
     if let Some(storage) = &entity.storage {
-        components.insert(
+        components.push((
             "Storage",
-            Object::new()
-                .with("storedCount", storage.stored_count.into())
-                .with("storedItem", opt_item_value(&storage.stored_item))
+            Object::with_capacity(4)
+                .field("storedCount", storage.stored_count.into())
+                .field("storedItem", opt_item_value(&storage.stored_item))
                 .into(),
-        );
+        ));
     }
     if let Some(underground) = &entity.underground_belt {
         let pending = underground
@@ -283,72 +286,79 @@ fn entity_value(entity: &Entity) -> Value {
                 Value::Array(vec![item_value(item), round4(*remaining).into()])
             })
             .collect();
-        components.insert(
+        components.push((
             "UndergroundBelt",
-            Object::new()
-                .with("pendingItems", Value::Array(pending))
+            Object::with_capacity(4)
+                .field("pendingItems", Value::Array(pending))
                 .into(),
-        );
+        ));
     }
     if let Some(pins) = &entity.wired_pins {
         let slots = pins
             .slots
             .iter()
             .map(|slot| {
-                Object::new()
-                    .with("value", opt_item_value(&slot.value))
+                Object::with_capacity(4)
+                    .field("value", opt_item_value(&slot.value))
                     .into()
             })
             .collect();
-        components.insert(
+        components.push((
             "WiredPins",
-            Object::new().with("slots", Value::Array(slots)).into(),
-        );
+            Object::with_capacity(4)
+                .field("slots", Value::Array(slots))
+                .into(),
+        ));
     }
     if let Some(signal) = &entity.constant_signal {
-        components.insert(
+        components.push((
             "ConstantSignal",
-            Object::new().with("signal", opt_item_value(signal)).into(),
-        );
+            Object::with_capacity(4)
+                .field("signal", opt_item_value(signal))
+                .into(),
+        ));
     }
     if let Some(toggled) = entity.lever {
-        components.insert(
+        components.push((
             "Lever",
-            Object::new().with("toggled", Value::Bool(toggled)).into(),
-        );
+            Object::with_capacity(4)
+                .field("toggled", Value::Bool(toggled))
+                .into(),
+        ));
     }
     if let Some(reader) = &entity.belt_reader {
-        components.insert(
+        components.push((
             "BeltReader",
-            Object::new()
-                .with("lastItem", opt_item_value(&reader.last_item))
+            Object::with_capacity(4)
+                .field("lastItem", opt_item_value(&reader.last_item))
                 .into(),
-        );
+        ));
     }
     if let Some(filter) = &entity.filter {
-        components.insert(
+        components.push((
             "Filter",
-            Object::new()
-                .with(
+            Object::with_capacity(4)
+                .field(
                     "pendingItemsToLeaveThrough",
                     pending_filter_items(&filter.pending_items_to_leave_through),
                 )
-                .with(
+                .field(
                     "pendingItemsToReject",
                     pending_filter_items(&filter.pending_items_to_reject),
                 )
                 .into(),
-        );
+        ));
     }
-    let mut ordered = Object::new();
-    for id in component_order(entity) {
-        if let Some(v) = components.get(id) {
-            ordered.insert(*id, v.clone());
+    let order = component_order(entity);
+    let mut ordered = Object::with_capacity(components.len());
+    for id in order {
+        if let Some(at) = components.iter().position(|(k, _)| k == id) {
+            ordered = ordered.field(id, components.swap_remove(at).1);
         }
     }
-    Object::new()
-        .with("uid", entity.uid.0.into())
-        .with("components", ordered.into())
+    Object::with_capacity(4)
+        .field("uid", entity.uid.0.into())
+        .field("components", ordered.into())
         .into()
 }
 
