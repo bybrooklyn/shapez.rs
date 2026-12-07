@@ -291,6 +291,32 @@ impl Image {
         out
     }
 
+    /// The image as CSS `background: center / cover` draws it in a `size` x
+    /// `size` box: scaled (smoothly, either way) until it fills the box,
+    /// then cut to it, centered.
+    pub fn cover(&self, size: u32) -> Image {
+        let s = (size as f32 / self.width as f32).max(size as f32 / self.height as f32);
+        let w = ((self.width as f32 * s).round() as u32).max(size);
+        let h = ((self.height as f32 * s).round() as u32).max(size);
+        let scaled = if w > self.width || h > self.height {
+            self.upscaled_bilinear(w, h)
+        } else {
+            self.resized(w, h)
+        };
+        if w == size && h == size {
+            return scaled;
+        }
+        let (x0, y0) = ((w - size) / 2, (h - size) / 2);
+        let mut out = Image::new(size, size);
+        for y in 0..size {
+            let src = (((y0 + y) * w + x0) * 4) as usize;
+            let dst = ((y * size) * 4) as usize;
+            out.data[dst..dst + (size * 4) as usize]
+                .copy_from_slice(&scaled.data[src..src + (size * 4) as usize]);
+        }
+        out
+    }
+
     /// Copies `src` into this image at `(x, y)` (clipped).
     pub fn blit(&mut self, src: &Image, x: u32, y: u32) {
         for row in 0..src.height {
@@ -410,8 +436,12 @@ impl Image {
     /// (`border-radius` with `overflow` clipping), anti-aliased.
     pub fn round_corners(&mut self, radius: f32) {
         let (w, h) = (self.width as f32, self.height as f32);
-        for y in 0..self.height {
-            for x in 0..self.width {
+        // Only the four corner squares can be cut.
+        let r = (radius.ceil() as u32 + 1).min(self.width).min(self.height);
+        let xs = (0..r).chain(self.width.saturating_sub(r).max(r)..self.width);
+        for x in xs {
+            let ys = (0..r).chain(self.height.saturating_sub(r).max(r)..self.height);
+            for y in ys {
                 let cov =
                     rounded_rect_coverage(x as f32 + 0.5, y as f32 + 0.5, 0.0, 0.0, w, h, radius);
                 if cov < 1.0 {
@@ -539,6 +569,29 @@ pub fn premultiply(r: u8, g: u8, b: u8, a: u8) -> [u8; 4] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cover_fills_the_box_and_cuts_the_overflow_evenly() {
+        // 40 x 20: left half red, right half blue, a green column in the
+        // middle. Covering 10 x 10 scales it to 20 x 10 and keeps the
+        // middle half.
+        let mut image = Image::filled(40, 20, [255, 0, 0, 255]);
+        for y in 0..20 {
+            for x in 20..40 {
+                let o = ((y * 40 + x) * 4) as usize;
+                image.data[o..o + 4].copy_from_slice(&[0, 0, 255, 255]);
+            }
+        }
+        let out = image.cover(10);
+        assert_eq!((out.width, out.height), (10, 10));
+        assert_eq!(out.pixel(0, 5), [255, 0, 0, 255]);
+        assert_eq!(out.pixel(9, 5), [0, 0, 255, 255]);
+        // Enlarging: 8 x 4 into 16 fills the height, keeps the middle.
+        let small = Image::filled(8, 4, [0, 255, 0, 255]);
+        let big = small.cover(16);
+        assert_eq!((big.width, big.height), (16, 16));
+        assert_eq!(big.pixel(8, 8), [0, 255, 0, 255]);
+    }
 
     #[test]
     fn upstreams_tutorial_gif_decodes() {

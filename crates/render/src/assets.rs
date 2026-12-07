@@ -211,7 +211,9 @@ pub struct Assets {
     indexed_glyphs: HashMap<GlyphKey<(u16, u16)>, Option<Glyph>>,
     /// The animated GIF last asked for, its frames already scaled and
     /// clipped: `(key, frames, frame in the atlas slot, atlas generation)`.
-    gif: Option<(String, Vec<GifFrame>, usize, u64)>,
+    /// The animated GIF last asked for: its path, its frames as decoded,
+    /// and the key, frame and atlas generation of the one in the atlas.
+    gif: Option<GifState>,
     resources: Resources,
     /// The sprites from upstream's atlas, as packed, with how much smaller
     /// its 0.25 atlas has them.
@@ -226,6 +228,13 @@ pub struct Assets {
     pool: HashMap<String, (Region, u64)>,
     pool_frame: u64,
     pool_generation: u64,
+}
+
+/// See [`Assets::ui_gif_frame`].
+struct GifState {
+    rel: String,
+    frames: Vec<GifFrame>,
+    shown: Option<(String, usize, u64)>,
 }
 
 /// A glyph cache key: the glyph, its size in 64ths of a pixel, bold, the
@@ -424,9 +433,7 @@ impl Assets {
     /// of the atlas is nearly full, so no region in use goes stale mid-frame.
     pub fn begin_frame(&mut self) {
         if self.atlas.fill() > 0.92 {
-            self.atlas.reset_dynamic();
-            self.shapes.clear();
-            self.glyphs.clear();
+            self.reset_dynamic();
         }
     }
 
@@ -448,9 +455,7 @@ impl Assets {
             None => {
                 // Full mid-frame: drop the dynamic part and accept a stale
                 // frame rather than failing.
-                self.atlas.reset_dynamic();
-                self.shapes.clear();
-                self.glyphs.clear();
+                self.reset_dynamic();
                 self.atlas
                     .insert(&key, &image)
                     .expect("a shape fits an empty atlas")
@@ -469,9 +474,7 @@ impl Assets {
         match self.atlas.insert(key, &image) {
             Some(r) => r,
             None => {
-                self.atlas.reset_dynamic();
-                self.shapes.clear();
-                self.glyphs.clear();
+                self.reset_dynamic();
                 self.atlas
                     .insert(key, &image)
                     .expect("an image fits an empty atlas")
@@ -539,9 +542,7 @@ impl Assets {
         let region = match self.atlas.overwrite(key, &image) {
             Some(r) => r,
             None => {
-                self.atlas.reset_dynamic();
-                self.shapes.clear();
-                self.glyphs.clear();
+                self.reset_dynamic();
                 self.atlas
                     .insert(key, &image)
                     .expect("an image fits an empty atlas")
@@ -652,61 +653,62 @@ impl Assets {
         Some(self.cached(&key, || image))
     }
 
+    /// Empties the atlas's dynamic part and every cache of regions in it
+    /// (shapes and both glyph caches), which would otherwise point at
+    /// slots now holding something else.
+    fn reset_dynamic(&mut self) {
+        self.atlas.reset_dynamic();
+        self.shapes.clear();
+        self.glyphs.clear();
+        self.indexed_glyphs.clear();
+    }
+
     /// The frame showing `t_ms` milliseconds into an animated GIF from
-    /// upstream's `res/ui`, scaled to `size` x `size` pixels (the GIFs are
-    /// square, so `background-size: cover` is a plain scale) with corners
-    /// rounded by `radius`. Every frame shares one atlas slot. Only one GIF
-    /// is kept decoded at a time.
+    /// upstream's `res/ui`, as `background: center / cover` puts it in a
+    /// `size` x `size` box (scaled to fill it, the overflow cut off evenly;
+    /// not every GIF is square) with corners rounded by `radius`. Every
+    /// frame shares one atlas slot, and only the frame shown is scaled, as
+    /// it comes up. Only one GIF is kept decoded at a time.
     pub fn ui_gif_frame(&mut self, rel: &str, size: u32, radius: f32, t_ms: f64) -> Option<Region> {
-        let key = format!("res_ui_gif/{rel}@{size}r{}", (radius * 100.0).round());
-        if self.gif.as_ref().is_none_or(|g| g.0 != key) {
+        if self.gif.as_ref().is_none_or(|g| g.rel != rel) {
             let path = format!("res/ui/{rel}");
             let bytes = self.resources.read(&path)?;
             let frames = Image::decode_gif(&bytes, &path).ok()?;
-            let frames = frames
-                .into_iter()
-                .map(|f| {
-                    let mut image = f.image.resized(size, size);
-                    image.round_corners(radius);
-                    GifFrame {
-                        image,
-                        delay_ms: f.delay_ms,
-                    }
-                })
-                .collect();
-            self.gif = Some((key.clone(), frames, usize::MAX, 0));
+            self.gif = Some(GifState {
+                rel: rel.to_string(),
+                frames,
+                shown: None,
+            });
         }
+        let key = format!("res_ui_gif/{rel}@{size}r{}", (radius * 100.0).round());
         let generation = self.atlas.generation;
-        let (_, frames, shown, shown_gen) = self.gif.as_mut()?;
-        let total: u32 = frames.iter().map(|f| f.delay_ms).sum();
+        let gif = self.gif.as_mut()?;
+        let total: u32 = gif.frames.iter().map(|f| f.delay_ms).sum();
         let mut t = t_ms.max(0.0) as u64 % total.max(1) as u64;
         let mut index = 0;
-        for (i, f) in frames.iter().enumerate() {
+        for (i, f) in gif.frames.iter().enumerate() {
             if t < f.delay_ms as u64 {
                 index = i;
                 break;
             }
             t -= f.delay_ms as u64;
         }
-        if *shown == index
-            && *shown_gen == generation
+        if gif.shown.as_ref() == Some(&(key.clone(), index, generation))
             && let Some(r) = self.atlas.get(&key)
         {
             return Some(r);
         }
-        let image = frames[index].image.clone();
-        *shown = index;
+        let mut image = gif.frames[index].image.cover(size);
+        image.round_corners(radius);
         let region = match self.atlas.overwrite(&key, &image) {
             Some(r) => r,
             None => {
-                self.atlas.reset_dynamic();
-                self.shapes.clear();
-                self.glyphs.clear();
+                self.reset_dynamic();
                 self.atlas.insert(&key, &image)?
             }
         };
         if let Some(g) = self.gif.as_mut() {
-            g.3 = self.atlas.generation;
+            g.shown = Some((key, index, self.atlas.generation));
         }
         Some(region)
     }
@@ -758,10 +760,7 @@ impl Assets {
             let region = match self.atlas.insert(&key, &raster.image) {
                 Some(r) => r,
                 None => {
-                    self.atlas.reset_dynamic();
-                    self.shapes.clear();
-                    self.glyphs.clear();
-                    self.indexed_glyphs.clear();
+                    self.reset_dynamic();
                     self.atlas.insert(&key, &raster.image)?
                 }
             };
@@ -803,10 +802,7 @@ impl Assets {
             let region = match self.atlas.insert(&key, &raster.image) {
                 Some(r) => r,
                 None => {
-                    self.atlas.reset_dynamic();
-                    self.shapes.clear();
-                    self.glyphs.clear();
-                    self.indexed_glyphs.clear();
+                    self.reset_dynamic();
                     self.atlas.insert(&key, &raster.image)?
                 }
             };
