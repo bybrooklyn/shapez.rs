@@ -128,10 +128,42 @@ pub fn load_file(file: &str) -> Result<Strings, String> {
     parse_yaml(text).map_err(|e| format!("{rel}: {e}"))
 }
 
+/// English strings shapez.rs words differently from upstream: the about
+/// page, which upstream writes in Tobias Springer's first person, credits
+/// the people behind shapez without speaking for him, and says what this
+/// rewrite is. Other languages keep their translation of `about.body` and
+/// get `about.rewrite` in English after it.
+const ENGLISH_OVERRIDES: &[(&str, &str)] = &[
+    (
+        "about.body",
+        "shapez is open source. It was created by <a href=\"https://github.com/tobspr\" target=\"_blank\">Tobias Springer</a> (tobspr Games) and is now kept going by the people behind <a href=\"https://github.com/tobspr-games/shapez-community-edition\" target=\"_blank\">shapez Community Edition</a>.<br><br>\
+If you want to contribute, check out <a href=\"<githublink>\" target=\"_blank\">shapez on GitHub</a>.<br><br>\
+This game wouldn't have been possible without the great Discord community around it - You should really join the <a href=\"<discordlink>\" target=\"_blank\">Discord server</a>!<br><br>\
+The soundtrack was made by <a href=\"https://soundcloud.com/pettersumelius\" target=\"_blank\">Peppsen</a> - He's awesome.<br><br>\
+And thanks to <a href=\"https://github.com/niklas-dahl\" target=\"_blank\">Niklas</a>, whose Factorio sessions with Tobias are where shapez began.",
+    ),
+    (
+        "about.rewrite",
+        "This version is shapez.rs, a rewrite of shapez Community Edition in Rust: the same game, rules, look and sound, drawn by its own renderer instead of a browser, and able to open your Community Edition savegames. It isn't made by tobspr Games.",
+    ),
+];
+
+/// Upstream's English with [`ENGLISH_OVERRIDES`] applied.
+fn english() -> Result<Strings, String> {
+    let mut en = load_file("en")?;
+    for (key, value) in ENGLISH_OVERRIDES {
+        match en.iter_mut().find(|(k, _)| k == key) {
+            Some((_, v)) => *v = value.to_string(),
+            None => en.push((key.to_string(), value.to_string())),
+        }
+    }
+    Ok(en)
+}
+
 /// Switches the strings to the language whose file is `base-<file>.yaml`
 /// (`"en"` for English alone).
 pub fn set_language(file: &str) -> Result<(), String> {
-    let en = load_file("en")?;
+    let en = english()?;
     let lang = if file == "en" {
         Vec::new()
     } else {
@@ -171,7 +203,7 @@ pub fn set_translations(t: Translations) {
 /// (`a` → `á`): text drawn from it has no plain ASCII letters, so any
 /// that show were never looked up.
 pub fn pseudo_english() -> Result<Translations, String> {
-    let en = load_file("en")?;
+    let en = english()?;
     let lang = en.iter().map(|(k, v)| (k.clone(), pseudo(v))).collect();
     Ok(Translations::new(en, lang))
 }
@@ -206,7 +238,7 @@ fn current() -> Arc<Translations> {
     if let Some(t) = CURRENT.read().unwrap().as_ref() {
         return t.clone();
     }
-    let en = load_file("en").expect("upstream's base-en.yaml");
+    let en = english().expect("upstream's base-en.yaml");
     let t = Arc::new(Translations::new(en, Vec::new()));
     *CURRENT.write().unwrap() = Some(t.clone());
     t

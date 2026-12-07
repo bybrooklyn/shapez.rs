@@ -1161,9 +1161,9 @@ fn scale_rect(r: Rect, k: f32) -> Rect {
     Rect::new(cx - r.w * k / 2.0, cy - r.h * k / 2.0, r.w * k, r.h * k)
 }
 
-/// `T.about.body` with its links filled in.
+/// `T.about.body` with its links filled in, then what shapez.rs is.
 fn about_body() -> String {
-    t("about.body")
+    format!("{}<br><br>{}", t("about.body"), t("about.rewrite"))
         .replace("<githublink>", URL_GITHUB)
         .replace("<discordlink>", URL_DISCORD)
 }
