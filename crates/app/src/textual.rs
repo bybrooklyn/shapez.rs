@@ -21,7 +21,7 @@ use shapez_save::AppSettings;
 use crate::audio::{self, Sound};
 use crate::changelog_data::CHANGELOG;
 use crate::dialogs::{Dialogs, Purpose};
-use crate::hud::{S, Ui, text_line, wrap};
+use crate::hud::{S, Ui, layout_unit, text_line, wrap};
 use crate::input::{Key, MouseButton, keymap, label_of_code};
 use crate::main_menu::{URL_DISCORD, URL_GITHUB};
 
@@ -344,13 +344,14 @@ impl TextualScreen {
         // A line box's extent above and below the baseline for an inline
         // box of `size` and `line_h` (half-leading on both sides).
         let extent = |size: f32, line_h: f32| {
-            let (asc, desc) = font.line_metrics(size);
-            let half = (line_h - (asc + desc)) / 2.0;
-            (asc + half, desc + half)
+            let line_h = layout_unit(line_h);
+            let (asc, desc) = font.dom_line_metrics(size);
+            let half = ((line_h - (asc + desc)) / 2.0).floor();
+            (asc + half, line_h - asc - half)
         };
-        // `.entry`'s line: its strut (the root font, `line-height:
-        // normal`), `.version` (Heading) and `.date` (PlainText).
-        let (sa, sd) = font.line_metrics(r(1.0));
+        // `.entry`'s line: its strut (the body's font, 1.6rem on a 2.1rem
+        // line), `.version` (Heading) and `.date` (PlainText).
+        let (sa, sd) = extent(r(1.6), r(2.1));
         let (va, vd) = extent(r(1.9), r(2.1));
         let (da, dd) = extent(r(1.3), r(1.7));
         let above = sa.max(va).max(da);
@@ -365,7 +366,7 @@ impl TextualScreen {
             let mut items = Vec::new();
             for words in &entry.items {
                 let lines = lay_out_words(canvas, ui, words, text_w);
-                let h = lines.len() as f32 * r(1.7);
+                let h = lines.len() as f32 * layout_unit(r(1.7));
                 items.push((item_y, lines));
                 item_y += h;
             }
@@ -1052,7 +1053,7 @@ impl TextualScreen {
                 .items
                 .last()
                 .map_or(top + 20.0 + e.header_h, |(t, lines)| {
-                    l.inner.y + t + dy + lines.len() as f32 * r(1.7)
+                    l.inner.y + t + dy + lines.len() as f32 * layout_unit(r(1.7))
                 });
             if bottom < clip_top || top > clip_bottom {
                 continue;
@@ -1079,11 +1080,15 @@ impl TextualScreen {
                 // across for the font's whole-pixel ascent `A`, its box
                 // `A·2/3 + 8` left of the text, 1 px in and
                 // `3·(A − A·2/3) / 2` down from the ascent's top.
-                let (asc, desc) = canvas.assets.font.line_metrics(r(1.3));
-                let a = asc.round() as i32;
+                let (asc, _) = canvas.assets.font.dom_line_metrics(r(1.3));
+                let a = asc as i32;
                 let offset = a * 2 / 3;
                 let bullet = ((offset + 1) / 2) as f32;
-                let baseline = item_top + (r(1.7) - (asc + desc)) / 2.0 + asc;
+                let baseline =
+                    canvas
+                        .assets
+                        .font
+                        .dom_baseline(item_top, layout_unit(r(1.7)), r(1.3));
                 let disc = Rect::new(
                     x0 - (offset + 8) as f32 + 1.0,
                     baseline - a as f32 + (3 * (a - offset) / 2) as f32,
@@ -1092,7 +1097,7 @@ impl TextualScreen {
                 );
                 canvas.rounded_rect(S, disc, bullet / 2.0, p.text);
                 for (k, line) in lines.iter().enumerate() {
-                    let y = item_top + k as f32 * r(1.7);
+                    let y = item_top + k as f32 * layout_unit(r(1.7));
                     for placed in line {
                         let color = if placed.run.link.is_some() {
                             BLUE

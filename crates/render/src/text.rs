@@ -434,6 +434,21 @@ impl Font {
         (m.ascent, -m.descent)
     }
 
+    /// [`Font::line_metrics`] as Blink lays out DOM text: `SimpleFontData`
+    /// rounds the ascent and descent to whole pixels.
+    pub fn dom_line_metrics(&self, px: f32) -> (f32, f32) {
+        let (asc, desc) = self.line_metrics(px);
+        (asc.round(), desc.round())
+    }
+
+    /// The baseline of DOM text at `px` in a line box of height `line_h`
+    /// whose top is `top`: Blink floors the half-leading above the text
+    /// (`CalculateLeadingSpace`) and adds the rounded ascent.
+    pub fn dom_baseline(&self, top: f32, line_h: f32, px: f32) -> f32 {
+        let (asc, desc) = self.dom_line_metrics(px);
+        top + ((line_h - (asc + desc)) / 2.0).floor() + asc
+    }
+
     /// How far below `y` canvas puts the baseline of text drawn with
     /// `textBaseline = "middle"` at `px`: Blink centers the em box, the
     /// typographic ascent and descent scaled to add up to the size.

@@ -475,6 +475,12 @@ pub(crate) fn pixel_snapped(rect: Rect, dpr: f32) -> Rect {
     )
 }
 
+/// A length as Blink stores it in layout (`LayoutUnit`): floored to
+/// 1/64 of a pixel. Line heights and line boxes step by these.
+pub(crate) fn layout_unit(v: f32) -> f32 {
+    (v * 64.0).floor() / 64.0
+}
+
 /// A line of text in a CSS line box of height `line_h` starting at `top`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn text_line(
@@ -488,8 +494,7 @@ pub(crate) fn text_line(
     color: Rgba,
     align: Align,
 ) {
-    let (asc, desc) = canvas.assets.font.line_metrics(size);
-    let baseline = top + (line_h - (asc + desc)) / 2.0 + asc;
+    let baseline = canvas.assets.font.dom_baseline(top, line_h, size);
     canvas.text(S, text, x, baseline, size, bold, color, align);
 }
 

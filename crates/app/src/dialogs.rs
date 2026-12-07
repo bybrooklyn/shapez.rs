@@ -1669,8 +1669,8 @@ fn draw_input(
         prefix.push(c);
         xs.push(canvas.measure(S, &prefix, size, false) - scroll);
     }
-    let (asc, desc) = canvas.assets.font.line_metrics(size);
-    let glyph_top = top + (r(2.1) - (asc + desc)) / 2.0;
+    let (asc, desc) = canvas.assets.font.dom_line_metrics(size);
+    let glyph_top = canvas.assets.font.dom_baseline(top, r(2.1), size) - asc;
     let (a, b) = input.selection();
     if input.focused && a != b {
         let xa = xs[a].clamp(0.0, width);
@@ -1799,8 +1799,7 @@ fn draw_rich_lines(
                 Align::Left,
             );
             if frag.link {
-                let (asc, desc) = canvas.assets.font.line_metrics(r(1.3));
-                let baseline = top + (r(1.7) - (asc + desc)) / 2.0 + asc;
+                let baseline = canvas.assets.font.dom_baseline(top, r(1.7), r(1.3));
                 let w = canvas.measure(S, &frag.text, r(1.3), false);
                 let thickness = (r(1.3) / 15.0).max(1.0);
                 canvas.fill(
