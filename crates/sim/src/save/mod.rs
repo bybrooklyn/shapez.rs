@@ -8,7 +8,9 @@
 //! - [`msgpack`]: the encoding upstream uses (`@msgpack/msgpack`), byte for
 //!   byte,
 //! - `dump`: [`World::to_dump`](crate::World::to_dump) and
-//!   [`World::from_dump`](crate::World::from_dump).
+//!   [`World::from_dump`](crate::World::from_dump),
+//! - `repair`: [`World::from_dump_repairing`](crate::World::from_dump_repairing),
+//!   which fixes what `from_dump` refuses and says what it changed.
 //!
 //! Files, compression and the savegame list live in the `shapez-save`
 //! crate, which needs no simulation.
@@ -16,6 +18,7 @@
 mod dump;
 pub mod json;
 pub mod msgpack;
+mod repair;
 pub mod value;
 
 pub use dump::{Camera, LoadError, MAX_COORDINATE, SaveExtras, Waypoint, item_value, round4};
