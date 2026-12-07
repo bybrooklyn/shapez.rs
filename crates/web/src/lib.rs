@@ -1,8 +1,9 @@
 //! shapez.rs in the browser. `tools/web/build.sh` builds this crate for
 //! `wasm32-unknown-unknown` and binds it with `wasm-bindgen`; `index.html`
 //! next to it loads the module, which opens the game in a canvas filling
-//! the page. Savegames and settings live in the page's `localStorage`
-//! (see `shapez_save::fs`). On other targets the crate is empty.
+//! the page. Savegames and settings live in the page's IndexedDB (see
+//! `shapez_save::fs`), read before the game starts. On other targets the
+//! crate is empty.
 
 #[cfg(target_arch = "wasm32")]
 mod web {
@@ -27,6 +28,14 @@ mod web {
                 .unwrap_or_default();
             web_sys_log(&format!("shapez.rs panicked: {info}\n{stack}"));
         }));
+        // The saved files are read first: the game reads them as files.
+        wasm_bindgen_futures::spawn_local(async {
+            shapez_save::fs::open_web_storage().await;
+            run();
+        });
+    }
+
+    fn run() {
         let event_loop = match EventLoop::new() {
             Ok(l) => l,
             Err(e) => {

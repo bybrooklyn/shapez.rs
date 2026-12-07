@@ -18,9 +18,16 @@ miniz_oxide = "0.9.1"
 web-time = "1.1"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-# The browser build keeps its files in `localStorage` (`fs.rs`).
-web-sys = { version = "0.3", features = ["Window", "Storage"] }
+# The browser build keeps its files in IndexedDB (`fs.rs`), and reads
+# older saves from `localStorage`.
+web-sys = { version = "0.3", features = [
+    "Window", "Storage", "console", "Event", "DomStringList", "IdbFactory",
+    "IdbOpenDbRequest", "IdbRequest", "IdbDatabase", "IdbTransaction",
+    "IdbTransactionMode", "IdbObjectStore",
+] }
 js-sys = "0.3"
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
 
 [dev-dependencies]
 serde_json = { version = "1.0.140", features = ["float_roundtrip", "preserve_order"] }

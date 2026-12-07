@@ -1,6 +1,6 @@
 //! The few file operations the savegame folder needs. On a desktop they
 //! are the system's; in the browser build there are no files, so the same
-//! paths are kept in the page's `localStorage` (each file deflated), and
+//! paths are kept in the page's IndexedDB (read into memory at start), and
 //! the store works unchanged.
 
 use std::io;
@@ -87,20 +87,45 @@ mod imp {
 
 #[cfg(target_arch = "wasm32")]
 mod imp {
-    //! Files as `localStorage` entries: the key is [`PREFIX`] and the path,
-    //! the value the deflated bytes, one character per byte (`localStorage`
-    //! counts characters, so this is as small as a string can hold them).
-    //! Folders are implied by the paths.
+    //! Files in the page's IndexedDB (database [`DB_NAME`], store
+    //! [`STORE`]: the path as the key, the bytes as the value), as the
+    //! browser version of shapez kept its savegames. All of them are read
+    //! into memory once, before the game starts ([`open_web_storage`]);
+    //! after that reads come from memory and each write or delete is queued
+    //! to the database (IndexedDB runs them in order). A write the browser
+    //! refuses (its storage full) is reported by the next one.
+    //!
+    //! Saves from before kept in `localStorage` (the key [`LS_PREFIX`] and
+    //! the path, the value the deflated bytes one character per byte) are
+    //! moved into the database when it opens. Where IndexedDB can't be had
+    //! (some private windows), files go to `localStorage` as before, or
+    //! last for the visit only if that is refused too. Folders are implied
+    //! by the paths.
 
     use std::cell::RefCell;
     use std::collections::BTreeMap;
     use std::io;
     use std::path::{Path, PathBuf};
 
-    const PREFIX: &str = "shapez.rs:";
+    use wasm_bindgen::JsCast;
+    use wasm_bindgen::prelude::*;
+    use wasm_bindgen_futures::JsFuture;
+    use web_sys::{IdbDatabase, IdbRequest, IdbTransactionMode};
+
+    const LS_PREFIX: &str = "shapez.rs:";
+    const DB_NAME: &str = "shapez.rs";
+    const STORE: &str = "files";
+
+    struct Db {
+        db: IdbDatabase,
+        /// Notes a refused transaction (shared by all of them).
+        on_error: Closure<dyn FnMut(web_sys::Event)>,
+    }
 
     thread_local! {
         static FILES: RefCell<Option<BTreeMap<String, Vec<u8>>>> = const { RefCell::new(None) };
+        static DB: RefCell<Option<Db>> = const { RefCell::new(None) };
+        static REFUSED: RefCell<Option<String>> = const { RefCell::new(None) };
     }
 
     fn storage() -> Option<web_sys::Storage> {
@@ -123,27 +148,143 @@ mod imp {
         miniz_oxide::inflate::decompress_to_vec(&bytes?).ok()
     }
 
+    /// The `localStorage` files (path, bytes).
+    fn local_files() -> Vec<(String, Vec<u8>)> {
+        let Some(s) = storage() else {
+            return Vec::new();
+        };
+        let n = s.length().unwrap_or(0);
+        (0..n)
+            .filter_map(|i| {
+                let k = s.key(i).ok().flatten()?;
+                let path = k.strip_prefix(LS_PREFIX)?.to_owned();
+                let bytes = from_chars(&s.get_item(&k).ok().flatten()?)?;
+                Some((path, bytes))
+            })
+            .collect()
+    }
+
+    /// Waits for an IndexedDB request; its result.
+    async fn done(req: &IdbRequest) -> Result<JsValue, JsValue> {
+        let promise = js_sys::Promise::new(&mut |resolve, reject| {
+            req.set_onsuccess(Some(&resolve));
+            req.set_onerror(Some(&reject));
+        });
+        JsFuture::from(promise).await?;
+        req.result()
+    }
+
+    async fn open_db() -> Result<IdbDatabase, JsValue> {
+        let factory = web_sys::window()
+            .ok_or("no window")?
+            .indexed_db()?
+            .ok_or("no IndexedDB")?;
+        let req = factory.open_with_u32(DB_NAME, 1)?;
+        let upgrading = req.clone();
+        let upgrade = Closure::<dyn FnMut(web_sys::Event)>::new(move |_| {
+            if let Ok(db) = upgrading.result().and_then(|r| r.dyn_into::<IdbDatabase>())
+                && !db.object_store_names().contains(STORE)
+            {
+                let _ = db.create_object_store(STORE);
+            }
+        });
+        req.set_onupgradeneeded(Some(upgrade.as_ref().unchecked_ref()));
+        let db = done(&req).await?.dyn_into::<IdbDatabase>()?;
+        drop(upgrade);
+        Ok(db)
+    }
+
+    /// Every file in the database (path, bytes).
+    async fn db_files(db: &IdbDatabase) -> Result<Vec<(String, Vec<u8>)>, JsValue> {
+        let tx = db.transaction_with_str(STORE)?;
+        let store = tx.object_store(STORE)?;
+        let keys = done(&store.get_all_keys()?).await?;
+        let values = done(&store.get_all()?).await?;
+        let keys = js_sys::Array::from(&keys);
+        let values = js_sys::Array::from(&values);
+        Ok(keys
+            .iter()
+            .zip(values.iter())
+            .filter_map(|(k, v)| {
+                let bytes = v.dyn_into::<js_sys::Uint8Array>().ok()?.to_vec();
+                Some((k.as_string()?, bytes))
+            })
+            .collect())
+    }
+
+    /// Opens the browser's storage and reads every file into memory; call
+    /// (and wait for) it once before anything reads or writes a file.
+    /// `localStorage` files from before are moved into IndexedDB (the
+    /// copies there go once the database has them).
+    pub async fn open_web_storage() {
+        let db = match open_db().await {
+            Ok(db) => db,
+            Err(e) => {
+                web_sys::console::warn_2(
+                    &"shapez.rs: no IndexedDB, saving to localStorage:".into(),
+                    &e,
+                );
+                return;
+            }
+        };
+        let mut files: BTreeMap<String, Vec<u8>> = match db_files(&db).await {
+            Ok(f) => f.into_iter().collect(),
+            Err(e) => {
+                web_sys::console::warn_2(
+                    &"shapez.rs: IndexedDB unreadable, saving to localStorage:".into(),
+                    &e,
+                );
+                return;
+            }
+        };
+        let on_error = Closure::<dyn FnMut(web_sys::Event)>::new(|_| {
+            REFUSED.with(|r| {
+                *r.borrow_mut() =
+                    Some("the browser refused to save (its storage may be full)".into())
+            });
+        });
+        let old = local_files();
+        if !old.is_empty() {
+            let moved = (|| -> Result<web_sys::IdbTransaction, JsValue> {
+                let tx = db.transaction_with_str_and_mode(STORE, IdbTransactionMode::Readwrite)?;
+                let store = tx.object_store(STORE)?;
+                for (path, bytes) in &old {
+                    // A newer copy in the database wins.
+                    if !files.contains_key(path) {
+                        store.put_with_key(&js_sys::Uint8Array::from(&bytes[..]), &path.into())?;
+                    }
+                }
+                Ok(tx)
+            })();
+            let finished = match moved {
+                Ok(tx) => {
+                    let promise = js_sys::Promise::new(&mut |resolve, reject| {
+                        tx.set_oncomplete(Some(&resolve));
+                        tx.set_onerror(Some(&reject));
+                        tx.set_onabort(Some(&reject));
+                    });
+                    JsFuture::from(promise).await.is_ok()
+                }
+                Err(_) => false,
+            };
+            // Not moved, they are read from `localStorage` again next time.
+            if finished && let Some(s) = storage() {
+                for (path, _) in &old {
+                    let _ = s.remove_item(&format!("{LS_PREFIX}{path}"));
+                }
+            }
+            for (path, bytes) in old {
+                files.entry(path).or_insert(bytes);
+            }
+        }
+        FILES.with(|f| *f.borrow_mut() = Some(files));
+        DB.with(|d| *d.borrow_mut() = Some(Db { db, on_error }));
+    }
+
     fn with<R>(f: impl FnOnce(&mut BTreeMap<String, Vec<u8>>) -> R) -> R {
         FILES.with(|files| {
             let mut files = files.borrow_mut();
-            let files = files.get_or_insert_with(|| {
-                let mut found = BTreeMap::new();
-                if let Some(s) = storage() {
-                    let n = s.length().unwrap_or(0);
-                    for i in 0..n {
-                        let Ok(Some(k)) = s.key(i) else { continue };
-                        let Some(path) = k.strip_prefix(PREFIX) else {
-                            continue;
-                        };
-                        if let Some(bytes) =
-                            s.get_item(&k).ok().flatten().and_then(|v| from_chars(&v))
-                        {
-                            found.insert(path.to_owned(), bytes);
-                        }
-                    }
-                }
-                found
-            });
+            let files = files.get_or_insert_with(|| local_files().into_iter().collect());
             f(files)
         })
     }
@@ -152,20 +293,50 @@ mod imp {
         io::Error::new(io::ErrorKind::NotFound, format!("{path}: no such file"))
     }
 
+    fn full() -> io::Error {
+        io::Error::new(
+            io::ErrorKind::StorageFull,
+            "the browser's storage for this page is full",
+        )
+    }
+
+    /// Queues a write (or with `None` a delete) to the database; `false`
+    /// if there is none.
+    fn store_db(path: &str, bytes: Option<&[u8]>) -> Option<io::Result<()>> {
+        DB.with(|d| {
+            let d = d.borrow();
+            let d = d.as_ref()?;
+            let queued = (|| -> Result<(), JsValue> {
+                let tx =
+                    d.db.transaction_with_str_and_mode(STORE, IdbTransactionMode::Readwrite)?;
+                tx.set_onerror(Some(d.on_error.as_ref().unchecked_ref()));
+                tx.set_onabort(Some(d.on_error.as_ref().unchecked_ref()));
+                let store = tx.object_store(STORE)?;
+                match bytes {
+                    Some(b) => store.put_with_key(&js_sys::Uint8Array::from(b), &path.into())?,
+                    None => store.delete(&path.into())?,
+                };
+                Ok(())
+            })();
+            Some(queued.map_err(|_| full()))
+        })
+    }
+
     fn store(path: &str, bytes: Option<&[u8]>) -> io::Result<()> {
+        if let Some(refused) = REFUSED.with(|r| r.borrow_mut().take()) {
+            return Err(io::Error::new(io::ErrorKind::StorageFull, refused));
+        }
+        if let Some(result) = store_db(path, bytes) {
+            return result;
+        }
         let Some(s) = storage() else {
             // No storage (a private window that refuses it): kept for
             // this visit only.
             return Ok(());
         };
-        let k = format!("{PREFIX}{path}");
+        let k = format!("{LS_PREFIX}{path}");
         match bytes {
-            Some(b) => s.set_item(&k, &to_chars(b)).map_err(|_| {
-                io::Error::new(
-                    io::ErrorKind::StorageFull,
-                    "the browser's storage for this page is full",
-                )
-            }),
+            Some(b) => s.set_item(&k, &to_chars(b)).map_err(|_| full()),
             None => s
                 .remove_item(&k)
                 .map_err(|_| io::Error::other("storage refused")),
@@ -245,6 +416,9 @@ mod imp {
         with(|f| f.contains_key(&k) || f.keys().any(|p| p.starts_with(&dir)))
     }
 }
+
+#[cfg(target_arch = "wasm32")]
+pub use imp::open_web_storage;
 
 pub use imp::{
     copy, create_dir_all, exists, read, read_dir, remove_dir_all, remove_file, rename, write_synced,
