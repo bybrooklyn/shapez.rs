@@ -580,7 +580,7 @@ impl World {
     }
 
     /// `addEntityToPaths(entity)`.
-    fn belt_add_entity_to_paths(&mut self, entity: EntityId) {
+    pub(crate) fn belt_add_entity_to_paths(&mut self, entity: EntityId) {
         let from_entity = self.belt_find_supplying_entity(entity);
         let to_entity = self.belt_find_follow_up_entity(entity);
 

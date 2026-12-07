@@ -109,10 +109,16 @@ fn a_damaged_building_is_removed_and_the_rest_kept() {
     }
 }
 
+fn items_on_belts(world: &World) -> usize {
+    world.belts.paths().map(|p| p.items.len()).sum()
+}
+
 #[test]
-fn a_damaged_belt_reconnects_the_belts() {
+fn a_damaged_belt_costs_only_its_own_line() {
     let mut dump = upstream_dump();
     let n = entity_count(&dump);
+    let (sound, _) = repair(&dump).unwrap();
+    let before = items_on_belts(&sound);
     let i = a_belt(&dump);
     dump["entities"][i]["uid"] = "?".into();
     let (mut world, fixes) = repair(&dump).unwrap();
@@ -120,13 +126,52 @@ fn a_damaged_belt_reconnects_the_belts() {
     assert_eq!(fixes.len(), 2, "{fixes:?}");
     assert!(fixes[0].ends_with("could not be read and was removed"));
     assert!(
-        fixes[1].starts_with("the belts were reconnected"),
+        fixes[1].starts_with("a belt line was reconnected"),
         "{fixes:?}"
     );
+    // The other lines keep their items.
+    let lost: usize = fixes[1]
+        .split("; ")
+        .nth(1)
+        .and_then(|t| t.split(' ').next())
+        .map_or(0, |n| n.parse().unwrap());
+    assert_eq!(items_on_belts(&world), before - lost);
+    assert!(items_on_belts(&world) > 0);
+    // Every belt is on a path, and the game runs.
+    for id in world.entities.belt_entities() {
+        assert!(
+            world.belt_path_of(id).is_some(),
+            "belt {} has no path",
+            id.0
+        );
+    }
     world.entities.check_index();
     for _ in 0..300 {
         world.tick();
     }
+}
+
+#[test]
+fn a_lost_belt_path_line_rejoins_its_belts() {
+    // What a damaged line in a text save leaves: a path missing.
+    let mut dump = upstream_dump();
+    dump["beltPaths"].as_array_mut().unwrap().remove(0);
+    let (world, fixes) = repair(&dump).unwrap();
+    assert!(
+        fixes.is_empty(),
+        "the file's own report covers it: {fixes:?}"
+    );
+    for id in world.entities.belt_entities() {
+        assert!(
+            world.belt_path_of(id).is_some(),
+            "belt {} has no path",
+            id.0
+        );
+    }
+    assert!(
+        World::from_dump(&to_value(&dump), 60.0).is_err(),
+        "strict still refuses"
+    );
 }
 
 #[test]

@@ -956,6 +956,17 @@ impl World {
     /// then `GameCore.postLoadHook()`. `tick_rate` is the setting
     /// `refreshRate` (not part of the savegame).
     pub fn from_dump(dump: &Value, tick_rate: f64) -> Result<(World, SaveExtras)> {
+        World::from_dump_with(dump, tick_rate, false)
+    }
+
+    /// [`World::from_dump`]; with `adopt_stray_belts`, belts that no saved
+    /// path holds (because repair dropped a damaged path) are added to the
+    /// paths as a placed belt is, instead of refusing the dump.
+    pub(crate) fn from_dump_with(
+        dump: &Value,
+        tick_rate: f64,
+        adopt_stray_belts: bool,
+    ) -> Result<(World, SaveExtras)> {
         let mut r = Reader { path: Vec::new() };
         let top = r.object(dump)?;
         let mut extras = SaveExtras::default();
@@ -1186,16 +1197,37 @@ impl World {
             // "Old savegames might not have paths yet."
             world.recompute_all_belt_paths();
         } else {
-            if let Some(stray) = world
+            let strays: Vec<EntityId> = world
                 .entities
                 .belt_entities()
                 .into_iter()
-                .find(|b| !in_path.contains(b))
-            {
+                .filter(|b| !in_path.contains(b))
+                .collect();
+            if let (Some(stray), false) = (strays.first(), adopt_stray_belts) {
                 return err("beltPaths", format!("belt {} is in no path", stray.0));
             }
             for (belts, items, spacing) in restored {
                 world.belt_restore_path(belts, items, spacing);
+            }
+            // Placed one at a time, as a player would: each joins the paths
+            // of the belts already on the map.
+            let bounds: Vec<_> = strays
+                .iter()
+                .map(|&b| {
+                    world
+                        .entities
+                        .get(b)
+                        .expect("a belt")
+                        .static_map
+                        .tile_space_bounds()
+                })
+                .collect();
+            for rect in &bounds {
+                world.map.remove_static_entity(*rect, Layer::Regular);
+            }
+            for (&stray, rect) in strays.iter().zip(&bounds) {
+                world.map.place_static_entity(stray, *rect, Layer::Regular);
+                world.belt_add_entity_to_paths(stray);
             }
         }
 

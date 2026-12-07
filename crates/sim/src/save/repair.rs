@@ -122,6 +122,26 @@ fn fix(dump: &mut Value, error: &LoadError) -> Option<String> {
                 format!("a building{at} could not be read and was removed")
             })
         }
+        "beltPaths" if index(&steps, 1).is_some() => {
+            // One damaged path: drop it; its belts join the paths again as
+            // placed belts do, and only its items are lost.
+            let i = index(&steps, 1)?;
+            let paths = top.get_mut("beltPaths")?.as_array_mut()?;
+            if i >= paths.len() {
+                return None;
+            }
+            let path = paths.remove(i);
+            let lost = path
+                .as_object()
+                .and_then(|p| p.get("items"))
+                .and_then(Value::as_array)
+                .map_or(0, <[_]>::len);
+            Some(match lost {
+                0 => "a belt line was reconnected".into(),
+                1 => "a belt line was reconnected; 1 item on it was lost".into(),
+                n => format!("a belt line was reconnected; {n} items on it were lost"),
+            })
+        }
         "beltPaths" => {
             let lost: usize = top
                 .get("beltPaths")
@@ -350,17 +370,24 @@ impl World {
         let mut dump = dump.clone();
         let mut fixes = Vec::new();
         let mut error = first;
+        let mut adopt = false;
         let mut last_size = size(&dump);
         loop {
             if fixes.len() >= MAX_FIXES {
                 return Err(error);
             }
-            let Some(note) = fix(&mut dump, &error) else {
-                return Err(error);
-            };
-            fixes.push(note);
+            if !adopt && error.path == "beltPaths" && error.message.ends_with("is in no path") {
+                // Belts left out of the saved paths (a dropped path, a
+                // damaged file) join them as placed belts do.
+                adopt = true;
+            } else {
+                let Some(note) = fix(&mut dump, &error) else {
+                    return Err(error);
+                };
+                fixes.push(note);
+            }
             let size = size(&dump);
-            match World::from_dump(&dump, tick_rate) {
+            match World::from_dump_with(&dump, tick_rate, adopt) {
                 Ok((world, extras)) => return Ok((world, extras, fixes)),
                 // A fix that put something in place and got the same error
                 // back would loop forever (one that removed something makes
