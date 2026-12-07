@@ -86,6 +86,8 @@ pub(crate) const FROST_PAGE_ALPHA: f32 = 0.38;
 pub(crate) const FROST_PANEL_ALPHA: f32 = 0.5;
 /// and the cards and buttons on them at this one.
 pub(crate) const FROST_CARD_ALPHA: f32 = 0.6;
+/// The softer drop shadow under frosted boxes (upstream uses 0.2).
+pub(crate) const FROST_SHADOW: f32 = 0.1;
 pub(crate) const MODAL_BG: Rgba = Rgba::from_rgba(160, 165, 180, 0.8);
 /// `.ingameDialog` in the dark theme: lightness($darkModeGameBackground,
 /// -5%) at 0.9.

@@ -16,7 +16,10 @@ use shapez_save::store::SaveStore;
 
 use crate::audio::{self, Sound};
 use crate::dialogs::{Dialogs, Form, Purpose, Validator};
-use crate::hud::{BODY_TEXT, GREEN, S, Ui, layout_unit, text_line, wrap};
+use crate::hud::{
+    BODY_TEXT, FROST_BLUR_REM, FROST_CARD_ALPHA, FROST_PANEL_ALPHA, FROST_SHADOW, GREEN, S, Ui,
+    layout_unit, text_line, wrap,
+};
 use crate::input::Key;
 
 /// `#bbc2cf`: the state's background under the video.
@@ -46,6 +49,8 @@ const HOVER_SECONDS: f64 = 0.12;
 const VIDEO_RATE: f64 = 0.9;
 /// `.fullscreenBackgroundVideo.loaded` opacity.
 const VIDEO_OPACITY: f32 = 0.4;
+/// The extra blur over the video, in rem.
+const BACKDROP_BLUR_REM: f32 = 0.6;
 
 /// `THIRDPARTY_URLS` and the other links.
 pub const URL_PATREON: &str = "https://www.patreon.com/tobsprgames";
@@ -991,6 +996,12 @@ impl MainMenu {
         {
             canvas.sprite(S, &v, full, Rgba::WHITE);
         }
+        // The video's frames are blurred already, but a quarter of the size
+        // and as JPEGs, and the vignette is a 192x108 image stretched over
+        // the screen: their texels show as a faint checker. A little more
+        // blur over both makes the backdrop one smooth wash under the
+        // frosted boxes (shapez.rs's own look).
+        canvas.backdrop_blur(full, r(BACKDROP_BLUR_REM));
         let l = self.layout(canvas, &ui);
         let hover = |t: Target| self.hover_amount(t, now);
         let pressed = |t: Target| {
@@ -1019,8 +1030,9 @@ impl MainMenu {
         for (i, (label, svg, size, pos_y, _)) in SOCIAL.iter().enumerate() {
             let t = Target::Social(i);
             let c = scaled(l.social[i], t);
-            circle_shadow(canvas, &ui, c, 1.0);
-            circle(canvas, c, Rgba::from_rgba(255, 255, 255, 0.9));
+            circle_shadow(canvas, &ui, c, FROST_SHADOW / 0.2);
+            canvas.backdrop_blur_rounded(c, r(FROST_BLUR_REM), c.w / 2.0);
+            circle(canvas, c, Rgba::WHITE.with_alpha(FROST_CARD_ALPHA));
             let lw = c.w * size;
             if let Some(logo) = canvas.assets.svg(svg, px(lw), px(lw)) {
                 let lx = c.x + (c.w - lw) / 2.0;
@@ -1074,8 +1086,13 @@ impl MainMenu {
         ] {
             let c = scaled(rect, t);
             let a = 0.85 + 0.15 * hover(t);
-            circle_shadow(canvas, &ui, c, a);
-            circle(canvas, c, Rgba::WHITE.with_alpha(a));
+            circle_shadow(canvas, &ui, c, a * FROST_SHADOW / 0.2);
+            canvas.backdrop_blur_rounded(c, r(FROST_BLUR_REM), c.w / 2.0);
+            circle(
+                canvas,
+                c,
+                Rgba::WHITE.with_alpha(FROST_CARD_ALPHA + 0.3 * hover(t)),
+            );
             let iw = c.w * size;
             if let Some(img) = canvas.assets.ui_image(icon, px(iw), px(iw)) {
                 canvas.sprite(
@@ -1087,7 +1104,9 @@ impl MainMenu {
             }
         }
 
-        // The main box: `box-shadow: 0 0.9rem 1.5rem rgba(0, 0, 0, 0.2)`.
+        // The main box: frosted glass over the video (shapez.rs's own look:
+        // upstream's box is near-opaque white), so the softer
+        // `box-shadow: 0 0.9rem 1.5rem` is lighter than upstream's 0.2.
         let c = l.container;
         let (shadow, margin) = canvas
             .assets
@@ -1101,12 +1120,13 @@ impl MainMenu {
                 shadow.w as f32 / canvas.dpr,
                 shadow.h as f32 / canvas.dpr,
             ),
-            Rgba::from_rgba(0, 0, 0, 0.2),
+            Rgba::from_rgba(0, 0, 0, FROST_SHADOW),
         );
+        canvas.backdrop_blur_rounded(c, r(FROST_BLUR_REM), r(0.6));
         let container = if self.dark {
-            DARK_CONTROLS
+            DARK_CONTROLS.with_alpha(FROST_PANEL_ALPHA)
         } else {
-            Rgba::from_rgba(255, 255, 255, 0.9)
+            Rgba::WHITE.with_alpha(FROST_PANEL_ALPHA)
         };
         canvas.rounded_rect(S, c, r(0.6), container);
         canvas.rounded_rect_corners(
@@ -1188,9 +1208,9 @@ impl MainMenu {
                     continue;
                 }
                 let row_bg = if self.dark {
-                    DARK_ROW
+                    DARK_ROW.with_alpha(FROST_CARD_ALPHA)
                 } else {
-                    Rgba::hex(0xeeeeee)
+                    Rgba::WHITE.with_alpha(FROST_CARD_ALPHA)
                 };
                 canvas.rounded_rect(S, row, r(0.6), row_bg);
                 let inner_x = row.x + r(0.5);
@@ -1322,7 +1342,8 @@ impl MainMenu {
                     shadow.w as f32 / canvas.dpr,
                     shadow.h as f32 / canvas.dpr,
                 ),
-                Rgba::from_rgba(0, 0, 0, 0.4),
+                // Upstream 0.4; halved like the frosted boxes' shadows.
+                Rgba::from_rgba(0, 0, 0, 2.0 * FROST_SHADOW),
             );
             let (pw, ph) = (px(p.w), px(p.h));
             let dpr = canvas.dpr;

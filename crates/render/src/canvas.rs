@@ -65,6 +65,11 @@ impl<'a> Canvas<'a> {
         self.list.backdrop_blur(rect, sigma);
     }
 
+    /// `backdrop-filter: blur(sigma)` over a box with rounded corners.
+    pub fn backdrop_blur_rounded(&mut self, rect: Rect, sigma: f32, radius: f32) {
+        self.list.backdrop_blur_rounded(rect, sigma, radius);
+    }
+
     pub fn named(&mut self, space: Space, key: &str, rect: Rect, tint: Rgba) {
         let region = self.assets.sprite(key);
         self.list.sprite(space, &region, rect, tint);

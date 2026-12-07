@@ -103,6 +103,10 @@ struct BlurUniform {
     pairs: i32,
     /// The overlay pass's color, its alpha the `globalAlpha`.
     color: [f32; 4],
+    /// The box the blur is cut to (physical pixels: x0, y0, x1, y1).
+    clip: [f32; 4],
+    /// The box's corner radius (physical pixels), then padding.
+    corner: [f32; 4],
     /// (offset, weight) twice per vec4: each a pair of neighboring texels
     /// read in one linear sample, mirrored on both sides.
     taps: [[f32; 4]; MAX_BLUR_PAIRS / 2],
@@ -135,6 +139,21 @@ fn blur_taps(sigma: f32, radius: u32) -> (f32, Vec<(f32, f32)>) {
         .collect();
     (1.0 / total, pairs)
 }
+/// The passes that write the blur onto the scene give out the box's
+/// coverage as alpha: the color is mixed in by it, the scene's alpha kept.
+const COVERAGE_BLEND: wgpu::BlendState = wgpu::BlendState {
+    color: wgpu::BlendComponent {
+        src_factor: wgpu::BlendFactor::SrcAlpha,
+        dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+        operation: wgpu::BlendOperation::Add,
+    },
+    alpha: wgpu::BlendComponent {
+        src_factor: wgpu::BlendFactor::Zero,
+        dst_factor: wgpu::BlendFactor::One,
+        operation: wgpu::BlendOperation::Add,
+    },
+};
+
 /// Blurs per frame (two passes each).
 const MAX_BLURS: usize = 16;
 
@@ -169,6 +188,8 @@ fn blur_plan(sigma: f32) -> (u32, f32, Vec<(f32, f32)>, u32) {
 /// target.
 struct Backdrop {
     blur: wgpu::RenderPipeline,
+    /// The blur's last pass onto the scene, cut to the (rounded) box.
+    blur_final: wgpu::RenderPipeline,
     blit: wgpu::RenderPipeline,
     /// Halves a texture (each texel the average of the 2x2 under it).
     down: wgpu::RenderPipeline,
@@ -254,7 +275,7 @@ impl Backdrop {
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
-        let pipeline = |entry: &str| {
+        let pipeline = |entry: &str, blend: Option<wgpu::BlendState>| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(entry),
                 layout: Some(&pipeline_layout),
@@ -273,7 +294,7 @@ impl Backdrop {
                     compilation_options: Default::default(),
                     targets: &[Some(wgpu::ColorTargetState {
                         format,
-                        blend: None,
+                        blend,
                         write_mask: wgpu::ColorWrites::ALL,
                     })],
                 }),
@@ -288,12 +309,13 @@ impl Backdrop {
             mapped_at_creation: false,
         });
         Backdrop {
-            blur: pipeline("fs_blur"),
-            blit: pipeline("fs_blit"),
-            down: pipeline("fs_down"),
-            up2: pipeline("fs_up2"),
-            up4: pipeline("fs_up4"),
-            overlay: pipeline("fs_overlay"),
+            blur: pipeline("fs_blur", None),
+            blur_final: pipeline("fs_blur_final", Some(COVERAGE_BLEND)),
+            blit: pipeline("fs_blit", None),
+            down: pipeline("fs_down", None),
+            up2: pipeline("fs_up2", Some(COVERAGE_BLEND)),
+            up4: pipeline("fs_up4", Some(COVERAGE_BLEND)),
+            overlay: pipeline("fs_overlay", None),
             layout,
             uniforms,
             sampler,
@@ -677,12 +699,21 @@ impl SpriteRenderer {
                 taps[j / 2][2 * (j % 2)] = *offset;
                 taps[j / 2][2 * (j % 2) + 1] = *weight;
             }
+            let clip = [
+                b.rect.x * scale,
+                b.rect.y * scale,
+                (b.rect.x + b.rect.w) * scale,
+                (b.rect.y + b.rect.h) * scale,
+            ];
+            let corner = [b.radius * scale, 0.0, 0.0, 0.0];
             for (pass, step) in [[1, 0], [0, 1]].into_iter().enumerate() {
                 let uniform = BlurUniform {
                     step,
                     center,
                     pairs: pairs.len() as i32,
                     color,
+                    clip,
+                    corner,
                     taps,
                 };
                 gpu.queue.write_buffer(
@@ -756,7 +787,7 @@ impl SpriteRenderer {
             }
             {
                 let mut pass = color_pass(encoder, "blur-v", &targets.scene, None);
-                pass.set_pipeline(&self.backdrop.blur);
+                pass.set_pipeline(&self.backdrop.blur_final);
                 pass.set_bind_group(
                     0,
                     &targets.from_tmp,

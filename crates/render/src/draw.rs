@@ -121,6 +121,10 @@ pub struct BackdropBlur {
     pub rect: Rect,
     /// The standard deviation, in logical pixels.
     pub sigma: f32,
+    /// The corners' radius, in logical pixels: the blur is cut to `rect`
+    /// rounded by this much (antialiased), like `backdrop-filter` on a box
+    /// with `border-radius`.
+    pub radius: f32,
     /// Instead of a blur: canvas `globalCompositeOperation = "overlay"`
     /// filling `rect` with this color, its alpha as `globalAlpha`.
     pub overlay: Option<Rgba>,
@@ -136,10 +140,17 @@ impl DrawList {
     /// `backdrop-filter: blur(sigma)` on `rect` (logical screen pixels):
     /// what was drawn so far is blurred there.
     pub fn backdrop_blur(&mut self, rect: Rect, sigma: f32) {
+        self.backdrop_blur_rounded(rect, sigma, 0.0);
+    }
+
+    /// [`DrawList::backdrop_blur`] cut to `rect` with its corners rounded
+    /// by `radius` (logical pixels).
+    pub fn backdrop_blur_rounded(&mut self, rect: Rect, sigma: f32, radius: f32) {
         self.backdrop_blurs.push(BackdropBlur {
             at: self.instances.len(),
             rect,
             sigma,
+            radius,
             overlay: None,
         });
     }
@@ -152,6 +163,7 @@ impl DrawList {
             at: self.instances.len(),
             rect,
             sigma: 0.0,
+            radius: 0.0,
             overlay: Some(color),
         });
     }
