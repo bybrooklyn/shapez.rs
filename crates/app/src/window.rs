@@ -254,11 +254,7 @@ async fn start(window: Arc<Window>, options: WindowOptions) -> Result<Running, S
         .create_surface(window.clone())
         .map_err(|e| format!("could not draw into the window: {e}"))?;
     let gpu = Gpu::new(instance, Some(&surface)).await.map_err(|e| e.0)?;
-    let info = gpu.adapter.get_info();
-    platform::log(&format!(
-        "shapez: drawing with {} ({:?})",
-        info.name, info.backend
-    ));
+    log_adapters(&gpu).await;
     let caps = surface.get_capabilities(&gpu.adapter);
     // The renderer blends like a canvas: in sRGB values, without the
     // hardware's linear conversion.
@@ -1014,3 +1010,54 @@ mod platform {
 
 #[cfg(target_arch = "wasm32")]
 pub mod web;
+
+/// One adapter as the startup log names it: name, kind, API and driver.
+fn describe_adapter(info: &wgpu::AdapterInfo) -> String {
+    let kind = match info.device_type {
+        wgpu::DeviceType::DiscreteGpu => "graphics card",
+        wgpu::DeviceType::IntegratedGpu => "integrated graphics",
+        wgpu::DeviceType::VirtualGpu => "virtual GPU",
+        wgpu::DeviceType::Cpu => "software, on the CPU",
+        wgpu::DeviceType::Other => "unknown kind",
+    };
+    let driver = [info.driver.as_str(), info.driver_info.as_str()]
+        .iter()
+        .filter(|s| !s.is_empty())
+        .copied()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let driver = if driver.is_empty() {
+        String::new()
+    } else {
+        format!(", driver {driver}")
+    };
+    format!("{} ({kind}, {:?}{driver})", info.name, info.backend)
+}
+
+/// Says which GPU the game draws with, and on the desktop which others it
+/// could have used, so a fall back to integrated graphics or to software
+/// drawing (slow) is plain to see.
+async fn log_adapters(gpu: &Gpu) {
+    let info = gpu.adapter.get_info();
+    platform::log(&format!("shapez: drawing with {}", describe_adapter(&info)));
+    if info.device_type == wgpu::DeviceType::Cpu {
+        platform::log(
+            "shapez: this is software drawing, which is slow; the graphics driver may not be working",
+        );
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let others: Vec<String> = gpu
+            .instance
+            .enumerate_adapters(wgpu::Backends::all())
+            .await
+            .iter()
+            .map(|a| a.get_info())
+            .filter(|o| !(o.name == info.name && o.backend == info.backend))
+            .map(|o| describe_adapter(&o))
+            .collect();
+        if !others.is_empty() {
+            platform::log(&format!("shapez: also available: {}", others.join("; ")));
+        }
+    }
+}
