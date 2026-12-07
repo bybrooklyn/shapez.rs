@@ -14,6 +14,7 @@ pub mod file;
 pub mod gzip;
 pub mod settings;
 pub mod store;
+pub mod text;
 
 pub use file::{FileError, SavegameData, SavegameList, SavegameMetadata};
 pub use settings::{AppSettings, SettingValue};

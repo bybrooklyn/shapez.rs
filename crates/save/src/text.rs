@@ -1,0 +1,298 @@
+//! shapez.rs's own savegame file: `savegame-{id}.shapez`, plain JSON laid
+//! out one thing per line, so a save can be read, diffed and repaired by
+//! hand or by [`recover`].
+//!
+//! ```text
+//! {"format": "shapez.rs savegame", "version": 1010, "lastUpdate": 1733500000000, "mods": [],
+//! "dump": {
+//! "camera": {"center":{"x":0,"y":0},"zoomLevel":1.2},
+//! ...
+//! "entities": [
+//! {"uid":10000,"components":{...}},
+//! {"uid":10001,"components":{...}}
+//! ],
+//! ...
+//! }
+//! }
+//! ```
+//!
+//! The first line holds everything but the game; then each of the dump's
+//! keys has a line, and each element of a dump list (each building, each
+//! belt path) has a line of its own. Numbers are written as JavaScript
+//! writes them, which reads back to the same `f64`, so a save round-trips
+//! exactly.
+
+use shapez_sim::save::json;
+use shapez_sim::save::{Object, SAVEGAME_VERSION, Value};
+
+use crate::file::{FileError, SavegameData};
+
+/// The file extension.
+pub const EXTENSION: &str = "shapez";
+
+/// The `format` field that marks the file as a shapez.rs savegame.
+pub const FORMAT: &str = "shapez.rs savegame";
+
+fn key(out: &mut String, k: &str) {
+    out.push_str(&json::stringify(&Value::String(k.to_owned())));
+    out.push_str(": ");
+}
+
+/// The file's text.
+pub fn to_text(data: &SavegameData) -> String {
+    let mut out = String::new();
+    out.push('{');
+    key(&mut out, "format");
+    out.push_str(&json::stringify(&FORMAT.into()));
+    out.push_str(", ");
+    key(&mut out, "version");
+    out.push_str(&json::number_to_string(f64::from(SAVEGAME_VERSION)));
+    out.push_str(", ");
+    key(&mut out, "lastUpdate");
+    out.push_str(&json::number_to_string(data.last_update));
+    out.push_str(", ");
+    key(&mut out, "mods");
+    out.push_str(&json::stringify(&Value::Array(data.mods.clone())));
+    out.push_str(",\n");
+    key(&mut out, "dump");
+    match &data.dump {
+        Some(Value::Object(dump)) => {
+            out.push_str("{\n");
+            let n = dump.len();
+            for (i, (k, v)) in dump.iter().enumerate() {
+                key(&mut out, k);
+                match v {
+                    Value::Array(items) if !items.is_empty() => {
+                        out.push_str("[\n");
+                        for (j, item) in items.iter().enumerate() {
+                            out.push_str(&json::stringify(item));
+                            out.push_str(if j + 1 < items.len() { ",\n" } else { "\n" });
+                        }
+                        out.push(']');
+                    }
+                    v => out.push_str(&json::stringify(v)),
+                }
+                out.push_str(if i + 1 < n { ",\n" } else { "\n" });
+            }
+            out.push('}');
+        }
+        Some(other) => out.push_str(&json::stringify(other)),
+        None => out.push_str("null"),
+    }
+    out.push_str("\n}\n");
+    out
+}
+
+/// Whether `file` looks like a shapez.rs text savegame (rather than
+/// upstream's gzip).
+pub fn is_text(file: &[u8]) -> bool {
+    file.iter()
+        .find(|b| !b.is_ascii_whitespace())
+        .is_some_and(|&b| b == b'{')
+}
+
+/// Reads the file, strictly: the whole text must parse.
+pub fn from_text(text: &str) -> Result<SavegameData, FileError> {
+    let value =
+        json::parse(text).map_err(|e| FileError::Invalid(format!("not valid JSON: {e}")))?;
+    from_value(&value)
+}
+
+fn from_value(value: &Value) -> Result<SavegameData, FileError> {
+    let Value::Object(o) = value else {
+        return Err(FileError::Invalid("not a savegame (not an object)".into()));
+    };
+    match o.get("format") {
+        Some(Value::String(f)) if f == FORMAT => {}
+        _ => return Err(FileError::Invalid("not a shapez.rs savegame".into())),
+    }
+    let version = match o.get("version") {
+        Some(Value::Number(n)) if n.fract() == 0.0 && *n >= 0.0 => *n as u64,
+        _ => return Err(FileError::Invalid("no version".into())),
+    };
+    if version > u64::from(SAVEGAME_VERSION) {
+        return Err(FileError::Newer(version));
+    }
+    if version < u64::from(SAVEGAME_VERSION) {
+        return Err(FileError::Older(version));
+    }
+    let dump = match o.get("dump") {
+        Some(d @ Value::Object(_)) => Some(d.clone()),
+        Some(Value::Null) | None => None,
+        Some(other) => {
+            return Err(FileError::Invalid(format!(
+                "the game data is a {}, not an object",
+                other.kind()
+            )));
+        }
+    };
+    Ok(SavegameData {
+        dump,
+        last_update: match o.get("lastUpdate") {
+            Some(Value::Number(n)) => *n,
+            _ => 0.0,
+        },
+        mods: match o.get("mods") {
+            Some(Value::Array(m)) => m.clone(),
+            _ => Vec::new(),
+        },
+    })
+}
+
+/// What [`recover`] got back from a damaged file, and what it left out.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Recovered {
+    pub data: SavegameData,
+    /// One line per thing left out, for the player.
+    pub dropped: Vec<String>,
+}
+
+/// Reads as much of a damaged file as it can, line by line: each line is
+/// one value (the header, one of the dump's keys, or one element of a dump
+/// list), so a line that no longer parses (a cut-off save, a bad edit, bits
+/// gone wrong on disk) costs only that line. Returns `None` when not even
+/// the header line can be read.
+pub fn recover(text: &str) -> Option<Recovered> {
+    let mut dropped = Vec::new();
+    let mut lines = text.lines().enumerate().peekable();
+    // The header: `{"format": ..., "mods": [],` -> parse as an object.
+    let (_, header) = lines.next()?;
+    let header = header.trim().trim_end_matches(',');
+    let mut top = match json::parse(&format!("{header}}}")) {
+        Ok(Value::Object(o)) => o,
+        _ => return None,
+    };
+    let mut dump = Object::new();
+    let mut list: Option<(String, Vec<Value>, usize)> = None;
+    for (n, line) in lines {
+        let line = line.trim();
+        let line_no = n + 1;
+        if let Some((name, items, bad)) = &mut list {
+            if line.starts_with(']') {
+                let (name, items, bad) = list.take().expect("in a list");
+                if bad > 0 {
+                    dropped.push(format!(
+                        "{bad} unreadable {} of {name}",
+                        if bad == 1 { "entry" } else { "entries" }
+                    ));
+                }
+                dump.insert(name, Value::Array(items));
+                continue;
+            }
+            let _ = name;
+            match json::parse(line.trim_end_matches(',')) {
+                Ok(v) => items.push(v),
+                Err(_) => *bad += 1,
+            }
+            continue;
+        }
+        if line.is_empty() || line == "}" || line == "\"dump\": {" {
+            continue;
+        }
+        // `"key": value,` or `"key": [` (a list follows, one per line).
+        let Ok(Value::Object(o)) = json::parse(&format!("{{{}}}", line.trim_end_matches(',')))
+        else {
+            if let Some(name) = line
+                .strip_suffix('[')
+                .map(|k| k.trim().trim_end_matches(':').trim().trim_matches('"'))
+            {
+                list = Some((name.to_owned(), Vec::new(), 0));
+            } else {
+                dropped.push(format!("line {line_no} could not be read"));
+            }
+            continue;
+        };
+        for (k, v) in o.iter() {
+            // A savegame with no game in it: `"dump": null`.
+            if k == "dump" && v.is_null() {
+                continue;
+            }
+            dump.insert(k.to_owned(), v.clone());
+        }
+    }
+    if let Some((name, items, bad)) = list {
+        // The file ends inside a list: keep what was read.
+        if bad > 0 {
+            dropped.push(format!("{bad} unreadable entries of {name}"));
+        }
+        dropped.push(format!("the file ends in the middle of {name}"));
+        dump.insert(name, Value::Array(items));
+    }
+    top.insert("dump".to_owned(), Value::Object(dump));
+    let data = from_value(&Value::Object(top)).ok()?;
+    Some(Recovered { data, dropped })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample() -> SavegameData {
+        let entity = |uid: u64| -> Value {
+            Object::new()
+                .with("uid", uid.into())
+                .with("components", Object::new().with("x", 0.1.into()).into())
+                .into()
+        };
+        SavegameData {
+            dump: Some(
+                Object::new()
+                    .with(
+                        "camera",
+                        Object::new().with("zoomLevel", 1.25.into()).into(),
+                    )
+                    .with(
+                        "entities",
+                        Value::Array(vec![entity(10000), entity(10001), entity(10002)]),
+                    )
+                    .with("beltPaths", Value::Array(Vec::new()))
+                    .with("hubGoals", Object::new().with("level", 3u64.into()).into())
+                    .into(),
+            ),
+            last_update: 1733500000123.0,
+            mods: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_save_round_trips_and_has_a_line_per_building() {
+        let data = sample();
+        let text = to_text(&data);
+        assert_eq!(from_text(&text).unwrap(), data);
+        assert!(text.lines().any(|l| l.starts_with("{\"uid\":10001")));
+        assert!(text.lines().count() >= 3 + 4);
+        assert!(is_text(text.as_bytes()));
+    }
+
+    #[test]
+    fn a_damaged_line_costs_only_that_building() {
+        let text = to_text(&sample());
+        let damaged = text.replace("{\"uid\":10001", "{\"uid\":1#0001");
+        assert!(from_text(&damaged).is_err());
+        let r = recover(&damaged).unwrap();
+        let dump = r.data.dump.unwrap();
+        let entities = dump.as_object().unwrap().get("entities").unwrap();
+        assert_eq!(entities.as_array().unwrap().len(), 2);
+        assert_eq!(
+            r.dropped,
+            vec!["1 unreadable entry of entities".to_string()]
+        );
+        // The rest is all there.
+        assert!(dump.as_object().unwrap().get("hubGoals").is_some());
+    }
+
+    #[test]
+    fn a_cut_off_save_keeps_what_was_written() {
+        let text = to_text(&sample());
+        let cut = &text[..text.find("{\"uid\":10002").unwrap() + 5];
+        let r = recover(cut).unwrap();
+        let dump = r.data.dump.unwrap();
+        let entities = dump.as_object().unwrap().get("entities").unwrap();
+        assert_eq!(entities.as_array().unwrap().len(), 2);
+        assert!(
+            r.dropped
+                .iter()
+                .any(|d| d.contains("ends in the middle of entities"))
+        );
+    }
+}
