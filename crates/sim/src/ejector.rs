@@ -197,10 +197,8 @@ impl World {
 
         let ids: Vec<EntityId> = self
             .entities
-            .iter()
-            .filter(|e| e.item_ejector.is_some())
-            .map(|e| e.uid)
-            .collect();
+            .with(crate::entity::Component::ItemEjector)
+            .to_vec();
         for id in ids {
             let num_slots = self
                 .entities

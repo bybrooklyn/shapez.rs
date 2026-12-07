@@ -5,16 +5,17 @@
 //! `ItemEjector`, `Storage`, `UndergroundBelt`, `Miner` and `ItemProcessor`
 //! (defined in `item_processor.rs`). Wired pins come with wires.
 //!
-//! Storage model (ROADMAP decision "specialized storage vs. ECS"): for the
-//! reference implementation every entity is a struct with one optional field
-//! per component. That mirrors upstream's `entity.components.X` lookups 1:1
-//! and keeps the port easy to audit. A packed/SoA layout is a later,
-//! measured optimization (PERFORMANCE.md) that must keep these semantics.
+//! Storage model (ROADMAP decision "specialized storage vs. ECS"): every
+//! entity is a struct with one optional field per component, which mirrors
+//! upstream's `entity.components.X` lookups 1:1. The entity manager keeps
+//! them in one uid-ordered array with a list of uids per component, so each
+//! system walks only its own entities (PERFORMANCE.md).
 //!
 //! Entity ids are upstream's uids: they start at 10000 and increase by one per
 //! registration (`EntityManager.nextUid`), so saves and fixtures line up.
 
-use std::collections::BTreeMap;
+use std::collections::HashMap;
+use std::hash::BuildHasherDefault;
 
 use crate::building::{BuildingCode, building_data};
 use crate::geometry::{Direction, Rotation, TileRect, TileVec, Vec2};
@@ -506,22 +507,130 @@ pub struct Entity {
     pub item_producer: bool,
 }
 
+/// A component kind, for [`EntityManager::with`] (upstream's
+/// `getAllWithComponent` / a system's `allEntities`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Component {
+    Belt,
+    ItemAcceptor,
+    ItemEjector,
+    Storage,
+    UndergroundBelt,
+    Miner,
+    ItemProcessor,
+    Hub,
+    WiredPins,
+    Wire,
+    WireTunnel,
+    ConstantSignal,
+    Lever,
+    LogicGate,
+    BeltReader,
+    Filter,
+    Display,
+    GoalAcceptor,
+    ItemProducer,
+}
+
+impl Component {
+    pub const ALL: [Component; 19] = [
+        Component::Belt,
+        Component::ItemAcceptor,
+        Component::ItemEjector,
+        Component::Storage,
+        Component::UndergroundBelt,
+        Component::Miner,
+        Component::ItemProcessor,
+        Component::Hub,
+        Component::WiredPins,
+        Component::Wire,
+        Component::WireTunnel,
+        Component::ConstantSignal,
+        Component::Lever,
+        Component::LogicGate,
+        Component::BeltReader,
+        Component::Filter,
+        Component::Display,
+        Component::GoalAcceptor,
+        Component::ItemProducer,
+    ];
+}
+
+impl Entity {
+    /// Whether the entity has the component.
+    pub fn has(&self, c: Component) -> bool {
+        match c {
+            Component::Belt => self.belt.is_some(),
+            Component::ItemAcceptor => self.item_acceptor.is_some(),
+            Component::ItemEjector => self.item_ejector.is_some(),
+            Component::Storage => self.storage.is_some(),
+            Component::UndergroundBelt => self.underground_belt.is_some(),
+            Component::Miner => self.miner.is_some(),
+            Component::ItemProcessor => self.item_processor.is_some(),
+            Component::Hub => self.hub,
+            Component::WiredPins => self.wired_pins.is_some(),
+            Component::Wire => self.wire.is_some(),
+            Component::WireTunnel => self.wire_tunnel.is_some(),
+            Component::ConstantSignal => self.constant_signal.is_some(),
+            Component::Lever => self.lever.is_some(),
+            Component::LogicGate => self.logic_gate.is_some(),
+            Component::BeltReader => self.belt_reader.is_some(),
+            Component::Filter => self.filter.is_some(),
+            Component::Display => self.display,
+            Component::GoalAcceptor => self.goal_acceptor.is_some(),
+            Component::ItemProducer => self.item_producer,
+        }
+    }
+}
+
+/// Hashes a uid by multiplying it (uids are small, distinct integers).
+#[derive(Default, Clone, Copy)]
+pub struct UidHasher(u64);
+
+impl std::hash::Hasher for UidHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = (self.0.rotate_left(8) ^ b as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        }
+    }
+    fn write_u64(&mut self, n: u64) {
+        self.0 = (self.0 ^ n).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    }
+}
+
+type UidMap<V> = HashMap<EntityId, V, BuildHasherDefault<UidHasher>>;
+
 /// `EntityManager`: owns all registered entities.
 ///
-/// Upstream keeps entities in a `Map<uid, Entity>` (insertion order) and
-/// per-component `Set`s (insertion order). Because uids are allocated in
-/// increasing order at registration, uid order equals insertion order, so a
-/// `BTreeMap` reproduces upstream iteration order.
+/// Upstream keeps entities in a `Map<uid, Entity>` and each system keeps its
+/// entities sorted by uid (`GameSystemWithFilter.allEntities`). Here the
+/// entities sit in one array in uid order (a removed entity leaves a hole
+/// until the next compaction), found by uid through a hash map, with a
+/// uid-sorted list of ids per component, so a system visits only its own
+/// entities, in upstream's order.
 #[derive(Debug, Clone)]
 pub struct EntityManager {
-    entities: BTreeMap<EntityId, Entity>,
+    /// The entities in uid order; `None` where one was removed.
+    slots: Vec<Option<Entity>>,
+    /// The uid of each slot (also the removed ones'), ascending.
+    slot_uids: Vec<EntityId>,
+    slot_of: UidMap<u32>,
+    /// Per component (in [`Component::ALL`] order), the uids having it,
+    /// ascending.
+    by_component: [Vec<EntityId>; Component::ALL.len()],
     next_uid: u64,
 }
 
 impl Default for EntityManager {
     fn default() -> Self {
         EntityManager {
-            entities: BTreeMap::new(),
+            slots: Vec::new(),
+            slot_uids: Vec::new(),
+            slot_of: UidMap::default(),
+            by_component: Default::default(),
             next_uid: 10000,
         }
     }
@@ -551,72 +660,199 @@ impl EntityManager {
 
     /// `registerEntity(entity, uid)`: stores the entity under `uid`. The caller
     /// dispatches `entityAdded`.
+    ///
+    /// The entity's components must be set before it is registered: a
+    /// component's presence is indexed here (its contents may change later).
     pub fn register(&mut self, mut entity: Entity, uid: EntityId) {
         assert!(
-            !self.entities.contains_key(&uid),
+            !self.slot_of.contains_key(&uid),
             "Entity uid already taken: {}",
             uid.0
         );
         entity.uid = uid;
-        self.entities.insert(uid, entity);
+        for (i, c) in Component::ALL.into_iter().enumerate() {
+            if entity.has(c) {
+                sorted_insert(&mut self.by_component[i], uid);
+            }
+        }
+        if self.slot_uids.last().is_none_or(|&last| last < uid) {
+            self.slot_of.insert(uid, self.slots.len() as u32);
+            self.slots.push(Some(entity));
+            self.slot_uids.push(uid);
+        } else {
+            // A uid below the last one (a savegame listing entities out of
+            // order): insert in place and renumber the slots after it.
+            let at = match self.slot_uids.binary_search(&uid) {
+                Ok(at) => {
+                    // A removed entity's hole with this uid.
+                    self.slots[at] = Some(entity);
+                    self.slot_of.insert(uid, at as u32);
+                    return;
+                }
+                Err(at) => at,
+            };
+            self.slots.insert(at, Some(entity));
+            self.slot_uids.insert(at, uid);
+            for (i, slot) in self.slots.iter().enumerate().skip(at) {
+                if let Some(e) = slot {
+                    self.slot_of.insert(e.uid, i as u32);
+                }
+            }
+        }
     }
 
     /// Removes the entity (the `processDestroyList` step); the caller
     /// dispatches `entityDestroyed` with the returned entity.
     pub fn unregister(&mut self, uid: EntityId) -> Option<Entity> {
-        self.entities.remove(&uid)
+        let slot = self.slot_of.remove(&uid)? as usize;
+        let entity = self.slots[slot].take().expect("a slot in the map is full");
+        for (i, c) in Component::ALL.into_iter().enumerate() {
+            if entity.has(c) {
+                let list = &mut self.by_component[i];
+                if let Ok(at) = list.binary_search(&uid) {
+                    list.remove(at);
+                }
+            }
+        }
+        // Compact once at least half the slots are holes.
+        let holes = self.slots.len() - self.slot_of.len();
+        if holes >= 64 && holes * 2 >= self.slots.len() {
+            self.compact();
+        }
+        Some(entity)
+    }
+
+    /// Drops the holes left by removed entities.
+    fn compact(&mut self) {
+        let slots = std::mem::take(&mut self.slots);
+        self.slot_uids.clear();
+        self.slot_of.clear();
+        for e in slots.into_iter().flatten() {
+            self.slot_of.insert(e.uid, self.slots.len() as u32);
+            self.slot_uids.push(e.uid);
+            self.slots.push(Some(e));
+        }
     }
 
     /// `findByUid(uid, false)`.
+    #[inline]
     pub fn get(&self, uid: EntityId) -> Option<&Entity> {
-        self.entities.get(&uid)
+        let slot = *self.slot_of.get(&uid)?;
+        self.slots[slot as usize].as_ref()
     }
 
+    #[inline]
     pub fn get_mut(&mut self, uid: EntityId) -> Option<&mut Entity> {
-        self.entities.get_mut(&uid)
+        let slot = *self.slot_of.get(&uid)?;
+        self.slots[slot as usize].as_mut()
     }
 
     pub fn len(&self) -> usize {
-        self.entities.len()
+        self.slot_of.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.entities.is_empty()
+        self.slot_of.is_empty()
     }
 
     /// All entities in upstream iteration order.
     pub fn iter(&self) -> impl Iterator<Item = &Entity> {
-        self.entities.values()
+        self.slots.iter().flatten()
     }
 
     /// All entities in upstream iteration order, mutably.
     pub fn iter_mut(&mut self) -> impl Iterator<Item = &mut Entity> {
-        self.entities.values_mut()
+        self.slots.iter_mut().flatten()
+    }
+
+    /// The uids of the entities with component `c`, in upstream order (a
+    /// system's `allEntities`).
+    #[inline]
+    pub fn with(&self, c: Component) -> &[EntityId] {
+        &self.by_component[c as usize]
+    }
+
+    /// The entities with component `c`, mutably, in upstream order.
+    pub fn iter_mut_with(&mut self, c: Component) -> impl Iterator<Item = &mut Entity> {
+        let EntityManager {
+            slots,
+            slot_of,
+            by_component,
+            ..
+        } = self;
+        let slots_of = by_component[c as usize]
+            .iter()
+            .map(|id| slot_of[id] as usize);
+        PickMut {
+            rest: slots.as_mut_slice(),
+            offset: 0,
+            slots: slots_of,
+        }
     }
 
     /// `getEntitiesWithComponent(BeltComponent)` in upstream order.
     pub fn belt_entities(&self) -> Vec<EntityId> {
-        self.entities
-            .values()
-            .filter(|e| e.belt.is_some())
-            .map(|e| e.uid)
-            .collect()
+        self.with(Component::Belt).to_vec()
     }
 
     /// The belt component of a registered entity (panics if missing: callers
     /// only ask for entities known to be belts, as upstream does).
     pub fn belt(&self, uid: EntityId) -> &BeltComponent {
-        self.entities[&uid]
-            .belt
-            .as_ref()
+        self.get(uid)
+            .and_then(|e| e.belt.as_ref())
             .expect("entity is not a belt")
     }
 
     pub fn belt_mut(&mut self, uid: EntityId) -> &mut BeltComponent {
-        self.entities
-            .get_mut(&uid)
+        self.get_mut(uid)
             .and_then(|e| e.belt.as_mut())
             .expect("entity is not a belt")
+    }
+
+    /// Checks the per-component lists against the entities (tests).
+    pub fn check_index(&self) {
+        for (i, c) in Component::ALL.into_iter().enumerate() {
+            let expected: Vec<EntityId> = self.iter().filter(|e| e.has(c)).map(|e| e.uid).collect();
+            assert_eq!(self.by_component[i], expected, "the {c:?} list");
+        }
+        for (i, slot) in self.slots.iter().enumerate() {
+            if let Some(e) = slot {
+                assert_eq!(self.slot_of.get(&e.uid), Some(&(i as u32)));
+                assert_eq!(self.slot_uids[i], e.uid);
+            }
+        }
+        assert!(self.slot_uids.windows(2).all(|w| w[0] < w[1]));
+    }
+}
+
+/// Yields the entities in ascending slots, splitting the slice as it goes.
+struct PickMut<'a, I> {
+    rest: &'a mut [Option<Entity>],
+    /// The slot index of `rest[0]`.
+    offset: usize,
+    slots: I,
+}
+
+impl<'a, I: Iterator<Item = usize>> Iterator for PickMut<'a, I> {
+    type Item = &'a mut Entity;
+
+    fn next(&mut self) -> Option<&'a mut Entity> {
+        let slot = self.slots.next()?;
+        let rest = std::mem::take(&mut self.rest);
+        let (picked, tail) = rest[slot - self.offset..]
+            .split_first_mut()
+            .expect("slots ascend");
+        self.rest = tail;
+        self.offset = slot + 1;
+        Some(picked.as_mut().expect("a listed entity exists"))
+    }
+}
+
+fn sorted_insert(list: &mut Vec<EntityId>, uid: EntityId) {
+    if list.last().is_none_or(|&last| last < uid) {
+        list.push(uid);
+    } else if let Err(at) = list.binary_search(&uid) {
+        list.insert(at, uid);
     }
 }
 

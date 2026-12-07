@@ -464,7 +464,7 @@ impl World {
     /// `HubSystem.update()`: feeds the current goal to each hub's wire output.
     fn hub_update(&mut self) {
         let goal = crate::Item::Shape(self.hub_goals.current_goal.definition);
-        for entity in self.entities.iter_mut() {
+        for entity in self.entities.iter_mut_with(crate::entity::Component::Hub) {
             if entity.hub {
                 entity
                     .wired_pins

@@ -104,10 +104,8 @@ impl World {
         let now = self.time.now();
         let ids: Vec<EntityId> = self
             .entities
-            .iter()
-            .filter(|e| e.underground_belt.is_some())
-            .map(|e| e.uid)
-            .collect();
+            .with(crate::entity::Component::UndergroundBelt)
+            .to_vec();
         for id in ids {
             let mode = self
                 .entities

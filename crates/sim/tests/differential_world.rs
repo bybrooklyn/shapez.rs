@@ -800,6 +800,8 @@ fn run_scenario(scenario: &Value, stats: &mut Stats) -> Result<(), String> {
             return Err(ctx(format!("result {actual_result} != upstream {result}")));
         }
         apply_delta(&mut expected, &op["d"]);
+        // The entity manager's per-component lists match the entities.
+        world.entities.check_index();
         let actual = snapshot(&world, goals, wires);
         compare(&actual, &expected).map_err(ctx)?;
         stats.ops += 1;

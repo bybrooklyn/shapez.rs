@@ -569,10 +569,8 @@ impl World {
         }
         let pin_entities: Vec<EntityId> = self
             .entities
-            .iter()
-            .filter(|e| e.wired_pins.is_some())
-            .map(|e| e.uid)
-            .collect();
+            .with(crate::entity::Component::WiredPins)
+            .to_vec();
         for id in pin_entities {
             let n = self
                 .entities
@@ -808,7 +806,10 @@ impl World {
 
     /// `ConstantSignalSystem.update()`.
     pub(crate) fn constant_signal_update(&mut self) {
-        for entity in self.entities.iter_mut() {
+        for entity in self
+            .entities
+            .iter_mut_with(crate::entity::Component::ConstantSignal)
+        {
             if let (Some(signal), Some(pins)) =
                 (&entity.constant_signal, entity.wired_pins.as_mut())
             {
@@ -819,7 +820,7 @@ impl World {
 
     /// `LeverSystem.update()`.
     pub(crate) fn lever_update(&mut self) {
-        for entity in self.entities.iter_mut() {
+        for entity in self.entities.iter_mut_with(crate::entity::Component::Lever) {
             if let Some(toggled) = entity.lever {
                 entity.wired_pins.as_mut().expect("lever has pins").slots[0].value =
                     Some(Item::Boolean(toggled));
@@ -830,7 +831,10 @@ impl World {
     /// `LogicGateSystem.update()`.
     pub(crate) fn logic_gate_update(&mut self) {
         let wires = &self.wires;
-        for entity in self.entities.iter_mut() {
+        for entity in self
+            .entities
+            .iter_mut_with(crate::entity::Component::LogicGate)
+        {
             let Some(gate) = entity.logic_gate else {
                 continue;
             };
@@ -880,7 +884,10 @@ impl World {
         let now = self.time.now();
         let minimum_time = now - READER_ANALYZE_INTERVAL_SECONDS;
         let minimum_time_for_throughput = now - 1.0;
-        for entity in self.entities.iter_mut() {
+        for entity in self
+            .entities
+            .iter_mut_with(crate::entity::Component::BeltReader)
+        {
             let Some(reader) = entity.belt_reader.as_mut() else {
                 continue;
             };
@@ -923,7 +930,10 @@ impl World {
             * self.improvements.belt_base_speed()
             * crate::belt::ITEM_SPACING_ON_BELTS;
         let required = 1.0 - progress;
-        for entity in self.entities.iter_mut() {
+        for entity in self
+            .entities
+            .iter_mut_with(crate::entity::Component::Filter)
+        {
             let Some(filter) = entity.filter.as_mut() else {
                 continue;
             };

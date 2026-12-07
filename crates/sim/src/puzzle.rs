@@ -324,9 +324,14 @@ impl World {
     pub(crate) fn item_producer_update(&mut self) {
         let ids: Vec<EntityId> = self
             .entities
+            .with(crate::entity::Component::ItemProducer)
             .iter()
-            .filter(|e| e.item_producer && e.wired_pins.is_some())
-            .map(|e| e.uid)
+            .copied()
+            .filter(|&id| {
+                self.entities
+                    .get(id)
+                    .is_some_and(|e| e.wired_pins.is_some())
+            })
             .collect();
         for id in ids {
             let value = {
@@ -349,7 +354,10 @@ impl World {
     /// puts its signal on its ejector (`tryEject(0, signal)`, which with no
     /// signal just clears the free slot's last item).
     pub(crate) fn constant_producer_update(&mut self) {
-        for e in self.entities.iter_mut() {
+        for e in self
+            .entities
+            .iter_mut_with(crate::entity::Component::ItemProducer)
+        {
             if !e.item_producer {
                 continue;
             }
@@ -380,7 +388,10 @@ impl World {
     pub(crate) fn goal_acceptor_update(&mut self) {
         let now = self.time.now();
         let mut all_accepted = true;
-        for e in self.entities.iter_mut() {
+        for e in self
+            .entities
+            .iter_mut_with(crate::entity::Component::GoalAcceptor)
+        {
             let Some(goal) = e.goal_acceptor.as_mut() else {
                 continue;
             };

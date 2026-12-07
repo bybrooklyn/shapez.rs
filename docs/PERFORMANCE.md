@@ -34,15 +34,21 @@ release build, Node 22.
 |---|---|---|
 | upstream (Node) | 0.046 ms a tick | 0.338 ms a tick |
 | shapez.rs, reference layout | 0.189 ms a tick | 4.642 ms a tick |
+| shapez.rs, entity lists per component | 0.009 ms a tick | 0.160 ms a tick |
 
 State hash, 600 timed ticks: side 10 `09602ddbfe9d5ba8`, side 30
 `2c0754a715cdfdfe`.
 
-The reference layout is slower than upstream: every system walks every
+The reference layout was slower than upstream: every system walks every
 entity through a `BTreeMap` (upstream keeps a list per component), so a tick
 costs more the more buildings there are, whatever they are. A profile
 (callgrind, side 10) puts 60% of a tick in B-tree traversal.
 
 ## Optimization history
 
-- *(none yet)*
+1. **Entity lists per component** (side 30: 4.642 to 0.160 ms a tick,
+   29x; same state hashes). The entity manager keeps the entities in one
+   array in uid order, finds them by uid through a hash map, and keeps a
+   uid-sorted list of ids per component (upstream's per-system
+   `allEntities`), so each system visits only its own entities. The
+   differential tests check the lists against the entities after every op.

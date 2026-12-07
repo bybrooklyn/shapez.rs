@@ -32,12 +32,7 @@ impl World {
     /// `MinerSystem.update()`.
     pub(crate) fn miner_update(&mut self) {
         let mining_speed = self.improvements.miner_base_speed();
-        let ids: Vec<EntityId> = self
-            .entities
-            .iter()
-            .filter(|e| e.miner.is_some())
-            .map(|e| e.uid)
-            .collect();
+        let ids: Vec<EntityId> = self.entities.with(crate::entity::Component::Miner).to_vec();
         for id in ids {
             let needs_recompute = self.miner_needs_recompute;
             let (origin, cached) = {
@@ -192,10 +187,8 @@ impl World {
     pub(crate) fn storage_update(&mut self) {
         let ids: Vec<EntityId> = self
             .entities
-            .iter()
-            .filter(|e| e.storage.is_some())
-            .map(|e| e.uid)
-            .collect();
+            .with(crate::entity::Component::Storage)
+            .to_vec();
         for id in ids {
             let entity = self.entities.get_mut(id).expect("listed");
             let storage = entity.storage.as_mut().expect("listed");

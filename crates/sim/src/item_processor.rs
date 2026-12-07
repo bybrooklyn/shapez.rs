@@ -359,10 +359,8 @@ impl World {
         let now = self.time.now();
         let ids: Vec<EntityId> = self
             .entities
-            .iter()
-            .filter(|e| e.item_processor.is_some())
-            .map(|e| e.uid)
-            .collect();
+            .with(crate::entity::Component::ItemProcessor)
+            .to_vec();
         for id in ids {
             let entity = self.entities.get_mut(id).expect("listed above");
             let processor = entity.item_processor.as_mut().expect("listed above");
