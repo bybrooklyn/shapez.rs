@@ -38,6 +38,30 @@ fn main() {
         shapez_render::translations::set_language_id(&id).expect("language");
     }
     let frame: f64 = 1000.0 / 60.0;
+    let gpu = Gpu::headless().expect("gpu");
+    let mut renderer = SpriteRenderer::new(
+        &gpu,
+        wgpu::TextureFormat::Rgba8Unorm,
+        ATLAS_SIZE,
+        ATLAS_MIPS,
+    );
+    // Draws the frame as it stands and writes it to `path`.
+    let mut snap = |shell: &mut Shell, path: &str| {
+        shell.draw();
+        let uploads = shell.assets_mut().atlas.take_uploads();
+        renderer.upload(&gpu, &uploads);
+        let camera = shell.camera();
+        let image = render_offscreen(
+            &gpu,
+            &mut renderer,
+            w as u32,
+            h as u32,
+            [0.0; 4],
+            &camera,
+            shell.list(),
+        );
+        std::fs::write(path, image.to_png()).expect("write png");
+    };
     let mut i = 6;
     while i + 1 < args.len() {
         if args[i] == "press" {
@@ -115,6 +139,22 @@ fn main() {
             i += 2;
             continue;
         }
+        // `snap PATH`: writes the frame as it stands; `run MS`: runs frames
+        // without drawing; `down X Y` / `up X Y`: one half of a click.
+        if args[i] == "snap" {
+            snap(&mut shell, &args[i + 1]);
+            i += 2;
+            continue;
+        }
+        if args[i] == "run" {
+            let mut left: f64 = args[i + 1].parse().expect("ms");
+            while left > 0.0 {
+                shell.frame(frame.min(left));
+                left -= frame;
+            }
+            i += 2;
+            continue;
+        }
         if args[i] == "scroll" {
             let mut left = 600.0;
             while left > 0.0 {
@@ -128,6 +168,14 @@ fn main() {
         let (x, y) = (args[i + 1].parse().unwrap(), args[i + 2].parse().unwrap());
         match args[i].as_str() {
             "move" => shell.mouse_move([x, y]),
+            "down" => {
+                shell.mouse_move([x, y]);
+                shell.mouse_down([x, y], MouseButton::Left);
+            }
+            "up" => {
+                shell.mouse_move([x, y]);
+                shell.mouse_up([x, y], MouseButton::Left);
+            }
             "click" => {
                 shell.mouse_move([x, y]);
                 shell.mouse_down([x, y], MouseButton::Left);
@@ -142,27 +190,8 @@ fn main() {
         shell.frame(frame.min(left));
         left -= frame;
     }
-    let gpu = Gpu::headless().expect("gpu");
-    let mut renderer = SpriteRenderer::new(
-        &gpu,
-        wgpu::TextureFormat::Rgba8Unorm,
-        ATLAS_SIZE,
-        ATLAS_MIPS,
-    );
-    shell.draw();
-    let uploads = shell.assets_mut().atlas.take_uploads();
-    renderer.upload(&gpu, &uploads);
+    snap(&mut shell, &args[2]);
     let camera = shell.camera();
-    let image = render_offscreen(
-        &gpu,
-        &mut renderer,
-        w as u32,
-        h as u32,
-        [0.0; 4],
-        &camera,
-        shell.list(),
-    );
-    std::fs::write(&args[2], image.to_png()).expect("write png");
     println!("state {}", shell.state_name());
     if let Screen::Menu(menu) = &shell.screen {
         let mut list = DrawList::default();
