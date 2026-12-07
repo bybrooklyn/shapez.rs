@@ -10,6 +10,7 @@
 pub mod acceptor_anim;
 pub mod analytics;
 pub mod belt;
+pub mod bench;
 pub mod blueprint;
 pub mod building;
 pub mod color;

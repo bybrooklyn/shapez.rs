@@ -1,27 +1,47 @@
 # PERFORMANCE
 
-Benchmark methodology and measurements (SPEC §26). Performance work is ongoing
-from early phases; this file records baselines and optimization history as they
-are gathered.
+Benchmark methodology and measurements (SPEC §26).
 
-## Methodology (planned)
+## The headless benchmark
 
-- Reproducible baselines against the pinned upstream (run under Node, same
-  seeds and input sequences as the differential harness).
-- Metrics: sim ticks/s, per-tick time, max sustainable factory size, conveyor /
-  machine / wire throughput, frame time + percentiles, GPU/CPU utilization,
-  memory, startup, save load/write time, executable size, compressed WASM size.
-- Workloads from tiny factories to synthetic stress tests with millions of
-  elements. Single- vs multi-threaded measured separately.
-- Tooling: Criterion for micro/throughput benchmarks; flamegraphs, allocation
-  profiling and GPU timing for bottleneck analysis.
+`shapez --bench [SIDE] [TICKS]` builds a factory of SIDE x SIDE units with
+no window and times TICKS logic ticks (`crates/sim/src/bench.rs`). Each unit
+is a loop of 29 belts through a machine (a rotator, or every third a cutter
+with a trash on its second output) and a tunnel, filled for 600 ticks; the
+items then go round for ever, so every tick moves belts, tunnels, machines
+and ejectors. Side 30 is 900 loops, 29,100 buildings, 13,500 items.
+
+The same build runs on upstream itself, in Node, through the oracle's world
+harness, so the two are timed on identical factories:
+
+```
+shapez --bench-ops 30 > ops.json
+node --experimental-transform-types --no-warnings \
+     --import ./tools/oracle/world_register.mjs \
+     tools/bench/upstream_bench.mjs ops.json 600
+```
+
+Both print the buildings, belt paths and items at the end, which must
+match. `shapez --bench` also prints a hash of the savegame dump
+(`bench::state_hash`): an optimization must leave it unchanged.
+
+Machine for the numbers below: 4-core Intel Xeon at 2.1 GHz (cloud),
+release build, Node 22.
 
 ## Current measurements
 
-None yet — the simulation loop is not built. The shape model is `Copy` and
-allocation-free by construction (no per-shape heap allocation on belts), which
-is the first relevant SPEC §10/§11 constraint; throughput benchmarks will follow
-once items and belts exist.
+| Build | Side 10 (3,233 buildings) | Side 30 (29,100 buildings) |
+|---|---|---|
+| upstream (Node) | 0.046 ms a tick | 0.338 ms a tick |
+| shapez.rs, reference layout | 0.189 ms a tick | 4.642 ms a tick |
+
+State hash, 600 timed ticks: side 10 `09602ddbfe9d5ba8`, side 30
+`2c0754a715cdfdfe`.
+
+The reference layout is slower than upstream: every system walks every
+entity through a `BTreeMap` (upstream keeps a list per component), so a tick
+costs more the more buildings there are, whatever they are. A profile
+(callgrind, side 10) puts 60% of a tick in B-tree traversal.
 
 ## Optimization history
 

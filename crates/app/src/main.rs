@@ -1,5 +1,10 @@
 //! The game window: `shapez [--saves DIR] [--new | --continue]`.
 //!
+//! `shapez --bench [SIDE] [TICKS]` runs the headless benchmark instead (no
+//! window): a factory of SIDE x SIDE belt loops, timed over TICKS logic
+//! ticks. `shapez --bench-ops SIDE` prints the same build as the oracle's
+//! scenario ops, for `tools/bench/upstream_bench.mjs`.
+//!
 //! Opens on the main menu with the savegames in the saves folder (`--new`
 //! starts a new game there instead, `--continue` the most recent one), runs
 //! the game loop at the display's refresh rate and saves when the window
@@ -52,6 +57,8 @@ fn options() -> Result<Options, String> {
             }
             "-h" | "--help" => {
                 println!("usage: shapez [--saves DIR] [--new | --continue]");
+                println!("       shapez --bench [SIDE] [TICKS]   (headless benchmark)");
+                println!("       shapez --bench-ops [SIDE]       (the benchmark's build as JSON)");
                 std::process::exit(0);
             }
             other => return Err(format!("unknown argument {other}")),
@@ -640,7 +647,34 @@ impl ApplicationHandler for App {
     }
 }
 
+/// `--bench` and `--bench-ops`, which run without a window; returns
+/// whether one of them ran.
+fn headless() -> bool {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let num = |i: usize, default: u64| -> u64 {
+        args.get(i).and_then(|a| a.parse().ok()).unwrap_or(default)
+    };
+    match args.first().map(String::as_str) {
+        Some("--bench") => {
+            let report = shapez_sim::bench::run(num(1, 30) as i32, num(2, 600));
+            println!("{report}");
+            true
+        }
+        Some("--bench-ops") => {
+            println!(
+                "{}",
+                shapez_sim::bench::to_json(&shapez_sim::bench::build(num(1, 30) as i32))
+            );
+            true
+        }
+        _ => false,
+    }
+}
+
 fn main() {
+    if headless() {
+        return;
+    }
     let options = match options() {
         Ok(o) => o,
         Err(e) => {
