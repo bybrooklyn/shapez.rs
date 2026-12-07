@@ -157,6 +157,13 @@ libraries.
 | Main menu, game / driver | 74 / 189 MB | 51 / 189 MB |
 | Fresh game, game / driver | 84 / 175 MB | 61 / 175 MB |
 | Bench factory, game / driver | 150 / 175 MB | 88 / 175 MB |
+| Main menu, whole process | 263 MB | 241 MB |
+| Fresh game, whole process | 258 MB | 236 MB |
+| Bench factory, whole process | 325 MB | 263 MB |
+
+The whole-process rows are the measure of the table above (PSS over 20
+seconds after an 8 second settle), the builds before and after these
+changes run back to back; CE takes 436, 481 and 621 MB there.
 
 What changed:
 
