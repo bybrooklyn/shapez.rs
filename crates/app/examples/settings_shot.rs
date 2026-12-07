@@ -119,7 +119,7 @@ fn main() {
     std::fs::write(&args[2], image.to_png()).expect("write png");
     println!("state {}", shell.state_name());
     let mut out = Vec::new();
-    for name in ["back", "category:0", "about", "privacy"]
+    for name in ["back", "category:0", "about"]
         .into_iter()
         .map(String::from)
         .chain((0..14).flat_map(|i| [format!("card:{i}"), format!("value:{i}")]))

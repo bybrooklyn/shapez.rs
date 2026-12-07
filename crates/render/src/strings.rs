@@ -301,8 +301,6 @@ pub mod settings {
     pub fn about() -> String {
         t("about.title")
     }
-    /// Upstream's markup has this one in English (`settings.js`).
-    pub const PRIVACY: &str = "Privacy Policy";
     pub fn restart_required_title() -> String {
         t("dialogs.restartRequired.title")
     }

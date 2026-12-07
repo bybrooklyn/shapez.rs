@@ -36,7 +36,7 @@ fn key(shell: &mut Shell, k: Key) {
 }
 
 /// Text upstream writes in English whatever the language (its markup).
-const UPSTREAM_ENGLISH: [&str; 2] = ["PRIVACY POLICY", "No mods are currently installed."];
+const UPSTREAM_ENGLISH: [&str; 1] = ["No mods are currently installed."];
 
 /// Whether `s` has no English word that should have been translated:
 /// single letters and `F1`-style keys, Roman numbers and the build's

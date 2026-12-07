@@ -1,7 +1,6 @@
 //! `SettingsState` (`states/settings.js`, `settings.scss`,
 //! `profile/setting_types.js`): the settings screen. A sidebar with the
-//! four categories, keybindings, mods, about and the privacy policy over
-//! the version line, and a scrolling list of setting cards: an enum opens
+//! four categories, keybindings, mods and about over the version line, and a scrolling list of setting cards: an enum opens
 //! an option chooser, a bool is a switch, a range is a slider. Every change
 //! is saved to `app_settings.bin` at once.
 
@@ -21,9 +20,6 @@ use crate::hud::{S, Ui, text_line, wrap};
 use crate::input::Key;
 use crate::main_menu::time_ago;
 use crate::textual::Page;
-
-/// `THIRDPARTY_URLS.privacyPolicy`.
-pub const PRIVACY_URL: &str = "https://tobspr.io/privacy.html";
 
 /// The categories (`enumCategories`) and their settings, in the order of
 /// `settingHandles`.
@@ -177,8 +173,6 @@ const DARK: Palette = Palette {
 pub enum SettingsAction {
     /// The back button or Escape: back to where the screen was opened from.
     Back,
-    /// Open a link in the browser.
-    OpenUrl(&'static str),
     /// A setting changed (and was saved): the app applies it.
     Changed(&'static str),
     /// `moveToStateAddGoBack` to a textual state: keybindings, mods, about.
@@ -195,7 +189,6 @@ enum Target {
     Keybindings,
     Mods,
     About,
-    Privacy,
     /// The value of the active category's setting at this index.
     Value(usize),
     ScrollThumb,
@@ -265,7 +258,6 @@ struct Layout {
     /// centred buttons above the list.
     narrow: bool,
     about: Rect,
-    privacy: Rect,
     version_top: f32,
     /// The scrolling `.categoryContainer` (its padding box).
     list: Rect,
@@ -369,7 +361,7 @@ impl SettingsScreen {
             container.h - r(2.0),
         );
         let narrow = ui.w < 1000.0;
-        let (sidebar_buttons, about, privacy, version_top, list) = if narrow {
+        let (sidebar_buttons, about, version_top, list) = if narrow {
             // `grid-template-columns: 1fr 1fr 1fr; grid-gap: 0.5rem`, the
             // buttons `3rem` high keeping their `0.3rem` bottom margin;
             // `.other` spans two columns as its own two-column grid, the
@@ -397,19 +389,14 @@ impl SettingsScreen {
             let rows = buttons.len().div_ceil(3);
             let other_y = inner.y + rows as f32 * pitch;
             let about = Rect::new(inner.x, other_y, col_w, button_h);
-            let privacy = Rect::new(inner.x + col_w + gap, other_y, col_w, button_h);
             let version_top = other_y + button_h + gap + r(1.0);
             let list_y = version_top + 2.0 * r(1.3) + r(1.0);
             let list = Rect::new(inner.x, list_y, inner.w, inner.y + inner.h - list_y);
-            (buttons, about, privacy, version_top, list)
+            (buttons, about, version_top, list)
         } else {
             // The sidebar's `auto` column: its max-content width, which is
-            // the `.other` block's (the about and privacy buttons side by
-            // side with a space between), held to 21rem..32rem.
-            let space = canvas.measure(S, " ", r(1.6), false);
-            let content_w = Self::button_w(canvas, ui, &T::about())
-                + space
-                + Self::button_w(canvas, ui, T::PRIVACY);
+            // the `.other` block's about button, held to 21rem..32rem.
+            let content_w = Self::button_w(canvas, ui, &T::about());
             let sidebar_w = content_w.clamp(r(21.0), r(32.0));
             let button_h = r(2.4);
             let pitch = button_h + r(0.3);
@@ -426,17 +413,16 @@ impl SettingsScreen {
                 sidebar_buttons.push((t, Rect::new(inner.x, y, sidebar_w, button_h)));
                 y += pitch;
             }
-            // `.other`: at the bottom; two buttons, `1rem`, the two-line
-            // version bar.
+            // `.other`: at the bottom; the about button, `1rem`, the
+            // two-line version bar.
             let version_h = 2.0 * r(1.3);
-            let other_h = 2.0 * pitch + r(1.0) + version_h;
+            let other_h = pitch + r(1.0) + version_h;
             let other_y = inner.y + inner.h - other_h;
             let about = Rect::new(inner.x, other_y, sidebar_w, button_h);
-            let privacy = Rect::new(inner.x, other_y + pitch, sidebar_w, button_h);
-            let version_top = other_y + 2.0 * pitch + r(1.0);
+            let version_top = other_y + pitch + r(1.0);
             let list_x = inner.x + sidebar_w + r(1.0);
             let list = Rect::new(list_x, inner.y, inner.x + inner.w - list_x, inner.h);
-            (sidebar_buttons, about, privacy, version_top, list)
+            (sidebar_buttons, about, version_top, list)
         };
         // `::-webkit-scrollbar { width: 0.6rem }`, in whole pixels.
         let bar_w = r(0.6).round();
@@ -450,7 +436,6 @@ impl SettingsScreen {
             sidebar_buttons,
             narrow,
             about,
-            privacy,
             version_top,
             list,
             card_w,
@@ -556,9 +541,6 @@ impl SettingsScreen {
         }
         if inside(&l.about) {
             return Some(Target::About);
-        }
-        if inside(&l.privacy) {
-            return Some(Target::Privacy);
         }
         if inside(&l.list) {
             let (cards, content) = self.cards(canvas, &ui, &l);
@@ -765,7 +747,6 @@ impl SettingsScreen {
             Target::Keybindings => Some(SettingsAction::Open(Page::Keybindings)),
             Target::Mods => Some(SettingsAction::Open(Page::Mods)),
             Target::About => Some(SettingsAction::Open(Page::About)),
-            Target::Privacy => Some(SettingsAction::OpenUrl(PRIVACY_URL)),
             Target::Value(i) => {
                 let id = self.ids()[i];
                 match self.settings_value(id) {
@@ -924,7 +905,6 @@ impl SettingsScreen {
             })
             .collect();
         buttons.push((Target::About, l.about, T::about()));
-        buttons.push((Target::Privacy, l.privacy, T::PRIVACY.to_string()));
         for (t, rect, label) in buttons {
             let active = t == Target::Category(self.category);
             let (bg, fg) = if active {
@@ -1121,7 +1101,7 @@ impl SettingsScreen {
     }
 
     /// The box of a part of the screen, for tests and tools: `back`,
-    /// `category:<i>`, `keybindings`, `mods`, `about`, `privacy`,
+    /// `category:<i>`, `keybindings`, `mods`, `about`,
     /// `value:<i>` (the active category's setting) or `input:<i>` (a
     /// slider).
     pub fn rect_of(&self, canvas: &Canvas, name: &str) -> Option<Rect> {
@@ -1147,7 +1127,6 @@ impl SettingsScreen {
             "keybindings" => side(Target::Keybindings)?,
             "mods" => side(Target::Mods)?,
             "about" => l.about,
-            "privacy" => l.privacy,
             "value" => scrolled(self.cards(canvas, &ui, &l).0.get(index)?.value),
             "input" => scrolled(self.cards(canvas, &ui, &l).0.get(index)?.input),
             "card" => scrolled(self.cards(canvas, &ui, &l).0.get(index)?.rect),
@@ -1246,7 +1225,6 @@ mod tests {
         near(l.sidebar_buttons[2].1, 585.81, 122.33, 258.34, 39.89);
         near(l.sidebar_buttons[5].1, 585.81, 172.84, 258.34, 39.89);
         near(l.about, 55.84, 223.36, 258.34, 39.89);
-        near(l.privacy, 320.83, 223.36, 258.34, 39.89);
         assert!((l.version_top - 283.19).abs() < 0.15, "{}", l.version_top);
         near(l.list, 55.84, 331.08, 788.31, 313.08);
         // At 1000px and up it's the side column again.

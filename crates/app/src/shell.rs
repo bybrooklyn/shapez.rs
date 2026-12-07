@@ -318,9 +318,6 @@ impl Shell {
     fn act_settings(&mut self, action: Option<SettingsAction>) {
         match action {
             Some(SettingsAction::Back) => self.leave(Change::Back),
-            Some(SettingsAction::OpenUrl(url)) => {
-                self.requests.push(ShellRequest::OpenUrl(url.to_string()))
-            }
             Some(SettingsAction::Open(page)) => self.leave(Change::Open(page)),
             Some(SettingsAction::Restart) => {
                 if let Screen::Settings(s) = &self.screen {
@@ -432,9 +429,6 @@ impl Shell {
     fn act_overlay(&mut self, action: OverlayAction) {
         match action {
             OverlayAction::Settings(Some(SettingsAction::Back)) => self.close_overlay(),
-            OverlayAction::Settings(Some(SettingsAction::OpenUrl(url))) => {
-                self.requests.push(ShellRequest::OpenUrl(url.to_string()))
-            }
             OverlayAction::Textual(Some(TextualAction::OpenUrl(url))) => {
                 self.requests.push(ShellRequest::OpenUrl(url))
             }
