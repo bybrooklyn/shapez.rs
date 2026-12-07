@@ -363,7 +363,7 @@ struct ToolbarCell {
 }
 
 /// Something the mouse can press.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum Target {
     Toolbar(usize),
     /// The editor's lock button above a toolbar cell.
@@ -429,6 +429,10 @@ pub struct Hud {
     /// When the game was last saved (for the save button's animation).
     saved_at: Option<f64>,
     pressed: Option<Target>,
+    /// Each button's hover and press transitions.
+    fx: crate::press::Fx<Target>,
+    /// The toolbar cells' `.selected` background transitions, by index.
+    selected_fx: crate::press::Fx<usize>,
     /// `HUDInteractiveTutorial`'s current hint and when it last changed
     /// (real time), which restarts its GIF and its slide-in.
     tutorial: Option<(&'static str, f64)>,
@@ -986,6 +990,8 @@ impl Hud {
             last_badge: 0,
             saved_at: None,
             pressed: None,
+            fx: Default::default(),
+            selected_fx: Default::default(),
             tutorial: None,
             compass_opacity: std::cell::Cell::new(0.0),
             vignette: true,
@@ -1686,6 +1692,36 @@ impl Hud {
         None
     }
 
+    /// The pointer moved: leaving the held button cancels its press, as
+    /// `ClickDetector`'s `mouseout` does (coming back doesn't restore it).
+    pub fn mouse_move(
+        &mut self,
+        canvas: &Canvas,
+        pos: [f32; 2],
+        world: &World,
+        extras: &SaveExtras,
+        map_overview: bool,
+        now: f64,
+    ) {
+        if self.pressed.is_some()
+            && self.target_at(canvas, pos, world, extras, map_overview, now) != self.pressed
+        {
+            self.pressed = None;
+        }
+    }
+
+    /// A button's hover and press amounts this frame.
+    fn fx(
+        &self,
+        target: Target,
+        hovered: bool,
+        timing: crate::press::Timing,
+        now: f64,
+    ) -> crate::press::Amounts {
+        let pressed = self.pressed.as_ref() == Some(&target);
+        self.fx.get(&target, hovered, pressed, timing, now)
+    }
+
     /// A mouse press: `true` when the HUD took it (the map doesn't see it).
     pub fn mouse_down(
         &mut self,
@@ -1903,6 +1939,15 @@ impl Hud {
         let current = placing.current;
         let ui = Ui::new(canvas.camera.viewport);
         let hover = |rect: &Rect| mouse.is_some_and(|m| rect.contains(m[0], m[1]));
+        let viewer_fx = |close: bool, rect: &Rect| {
+            use crate::press::Timing;
+            let (target, timing) = if close {
+                (Target::ViewerClose, Timing::SLOW_HOVER)
+            } else {
+                (Target::ViewerCopy, Timing::STYLED)
+            };
+            self.fx(target, hover(rect), timing, now)
+        };
         // `body.uiHidden` (F2) hides every part but the dialogs, the
         // settings menu and the level-complete screen.
         if self.ui_hidden {
@@ -1913,7 +1958,7 @@ impl Hud {
                 self.draw_shop(canvas, &ui, world, extras, &under_viewer, now);
             }
             if let Some(v) = &self.shape_viewer {
-                v.draw(canvas, &ui, self.dark, &hover, self.viewer_since(now));
+                v.draw(canvas, &ui, self.dark, &viewer_fx, self.viewer_since(now));
             }
             if let Some(screen) = &self.unlock {
                 self.draw_unlock(canvas, &ui, screen, &hover, now);
@@ -1961,6 +2006,14 @@ impl Hud {
                 self.compact_building_info,
                 self.dark,
                 under_mouse,
+                &|v, hovered| {
+                    self.fx(
+                        Target::Variant(v),
+                        hovered,
+                        crate::press::Timing::STYLED,
+                        now,
+                    )
+                },
             ),
             None => Vec::new(),
         };
@@ -1971,7 +2024,7 @@ impl Hud {
         if !self.regular {
             return;
         }
-        self.draw_pinned(canvas, &ui, world, extras, &under);
+        self.draw_pinned(canvas, &ui, world, extras, &under, now);
         self.draw_menu(canvas, &ui, world, &under, now);
         Self::draw_keybindings(
             canvas,
@@ -1983,7 +2036,7 @@ impl Hud {
             self.dark,
         );
         self.draw_tutorial(canvas, &ui, now);
-        self.draw_waypoints(canvas, &ui, extras, under_mouse);
+        self.draw_waypoints(canvas, &ui, extras, under_mouse, now);
         if let Some(cost) = placing.blueprint_cost {
             crate::blueprint_placer::draw_cost(canvas, &ui, cost);
         }
@@ -1993,7 +2046,7 @@ impl Hud {
             self.draw_shop(canvas, &ui, world, extras, &under_viewer, now);
         }
         if let Some(v) = &self.shape_viewer {
-            v.draw(canvas, &ui, self.dark, &hover, self.viewer_since(now));
+            v.draw(canvas, &ui, self.dark, &viewer_fx, self.viewer_since(now));
         }
         if let Some(screen) = &self.unlock {
             self.draw_unlock(canvas, &ui, screen, &hover, now);
@@ -2190,46 +2243,83 @@ impl Hud {
             Some("2_2_place_trash") => Some(MetaBuilding::Trash),
             _ => None,
         };
+        use crate::press::{Timing, mix, scale_drawn};
         for cell in cells {
             let (e, rect) = (cell.building, cell.rect);
+            let start = canvas.list.len();
             if cell.unlocked {
                 let selected = Some(e) == current;
                 let is_pointed = !selected && Some(e) == pointed;
+                // `.icon`: `transition: all 0.12s ease-in-out` on
+                // background-color and transform; `.pressed` is scale(0.9).
+                let a = self.fx(
+                    Target::Toolbar(cell.index),
+                    hover(&rect),
+                    Timing::EASED,
+                    now,
+                );
+                let sel = self
+                    .selected_fx
+                    .get(&cell.index, selected, false, Timing::EASED, now)
+                    .hover;
                 if is_pointed {
                     self.draw_tutorial_highlight(canvas, ui, rect, now);
-                } else if selected {
-                    canvas.rounded_rect(
-                        S,
-                        pixel_snapped(rect, canvas.dpr),
-                        ui.r(0.54),
-                        SELECTED_BG,
-                    );
-                } else if hover(&rect) {
-                    let bg = if self.dark {
+                } else {
+                    let hover_bg = if self.dark {
                         Rgba::from_rgba(255, 255, 255, 0.07)
                     } else {
                         HOVER_BG
                     };
-                    canvas.rounded_rect(S, pixel_snapped(rect, canvas.dpr), ui.r(0.54), bg);
+                    let bg = mix(
+                        mix(hover_bg.with_alpha(0.0), hover_bg, a.hover),
+                        SELECTED_BG,
+                        sel,
+                    );
+                    if bg.0[3] > 0.001 {
+                        canvas.rounded_rect(S, pixel_snapped(rect, canvas.dpr), ui.r(0.54), bg);
+                    }
                 }
                 let size = rect.w * 0.7;
                 let (cx, cy) = rect.center();
                 canvas.named_centered(S, &format!("icons/{}", e.id()), cx, cy, size, 1.0);
-                // The editor's `.puzzle-lock` (half opaque under the mouse).
+                scale_drawn(canvas, start, rect, a.scale(0.9));
+                // The editor's `.puzzle-lock`: half opaque under the mouse
+                // over 0.12s; its `translateX(-50%) !important` keeps it
+                // from shrinking when pressed.
                 if let Some(lock) = cell.lock {
-                    let alpha = if hover(&lock) { 0.5 } else { 1.0 };
+                    let la = self.fx(
+                        Target::ToolbarLock(cell.index),
+                        hover(&lock),
+                        Timing::STYLED,
+                        now,
+                    );
                     let (lx, ly) = lock.center();
-                    canvas.named_centered(S, "icons/locked", lx, ly, lock.w * 0.9, alpha);
+                    canvas.named_centered(
+                        S,
+                        "icons/locked",
+                        lx,
+                        ly,
+                        lock.w * 0.9,
+                        la.hover_mix(1.0, 0.5),
+                    );
                 }
             } else if cell.clickable {
                 // A building locked in the editor: its own icon, faded,
-                // with a plain hover (`rgba(22, 30, 68, 0.1)`).
-                if hover(&rect) {
+                // with a plain hover (`rgba(22, 30, 68, 0.1)`) and the
+                // default `.pressed` scale(0.98), neither transitioned.
+                let a = self.fx(
+                    Target::Toolbar(cell.index),
+                    hover(&rect),
+                    Timing::INSTANT,
+                    now,
+                );
+                if a.hover > 0.5 {
                     canvas.rounded_rect(S, rect, 0.0, Rgba::from_rgba(22, 30, 68, 0.1));
                 }
                 let size = rect.w * 0.7;
                 let (cx, cy) = rect.center();
                 canvas.named_centered(S, &format!("icons/{}", e.id()), cx, cy, size, 0.15);
+                scale_drawn(canvas, start, rect, a.scale(0.98));
             } else {
                 let size = rect.w * 0.7;
                 let (cx, cy) = rect.center();
@@ -2308,6 +2398,7 @@ impl Hud {
         ui: &Ui,
         extras: &SaveExtras,
         mouse: Option<[f32; 2]>,
+        now: f64,
     ) {
         // rerenderWaypointsCompass: the compass fades in once the camera is
         // more than 10 tiles (at zoom 1) from the hub.
@@ -2326,8 +2417,17 @@ impl Hud {
         let mut start = canvas.list.len();
         for row in Self::waypoint_rows(ui, canvas, extras) {
             let rect = row.rect;
+            let row_start = canvas.list.len();
             let hovered = mouse.is_some_and(|m| rect.contains(m[0], m[1]));
-            let alpha = if hovered { 0.8 } else { 0.7 };
+            // `opacity: 0.7`, 0.8 under the mouse, and the default
+            // `.pressed` scale(0.98), with `transition: all` (instant).
+            let a = self.fx(
+                Target::Waypoint(row.index),
+                hovered,
+                crate::press::Timing::INSTANT,
+                now,
+            );
+            let alpha = a.hover_mix(0.7, 0.8);
             let color = PINNED_TEXT.with_alpha(alpha);
             let mid = rect.y + rect.h / 2.0;
             let text_top = mid - line_h / 2.0;
@@ -2421,9 +2521,21 @@ impl Hud {
                     }
                     // The edit button: edit_key.png at 70% of 1rem,
                     // `scale(1.5)` under the mouse.
+                    // `transition: transform 0.04s ease-in-out`; held,
+                    // `.pressed`'s scale(0.98) beats the hover's.
                     let plain = Self::waypoint_edit_rect(ui, rect, 1.0);
                     let grow = mouse.is_some_and(|m| plain.contains(m[0], m[1]));
-                    let b = Self::waypoint_edit_rect(ui, rect, if grow { 1.5 } else { 1.0 });
+                    let e = self.fx(
+                        Target::WaypointEdit(row.index),
+                        grow,
+                        crate::press::Timing {
+                            hover: 0.04,
+                            press: 0.04,
+                        },
+                        now,
+                    );
+                    let k = e.hover_mix(1.0, 1.5);
+                    let b = Self::waypoint_edit_rect(ui, rect, k + (0.98 - k) * e.press);
                     let s = b.w * 0.7;
                     let px = s.round().max(1.0) as u32;
                     if let Some(region) = canvas.assets.ui_image("icons/edit_key.png", px, px) {
@@ -2437,6 +2549,7 @@ impl Hud {
                     }
                 }
             }
+            crate::press::scale_drawn(canvas, row_start, rect, a.scale(0.98));
         }
         if self.dark {
             canvas.list.invert_from(start);
@@ -2579,7 +2692,16 @@ impl Hud {
                 continue;
             }
             let has_badge = i == 0 && badge > 0;
-            let mut opacity = if hover(rect) { 0.9 } else { 0.7 };
+            // `opacity: 0.7`, 0.9 under the mouse, over 0.12s with the
+            // transform; `.pressed` is `scale(0.9) !important`, which beats
+            // the badge's and the save button's animations while held.
+            let a = self.fx(
+                Target::Menu(i),
+                hover(rect),
+                crate::press::Timing::EASED,
+                now,
+            );
+            let mut opacity = a.hover_mix(0.7, 0.9);
             let mut icon = icons[i];
             let mut scale = 1.0;
             let mut angle = 0.0;
@@ -2607,6 +2729,8 @@ impl Hud {
                     opacity *= keyframes(&[(0.0, 1.0), (0.7, 0.2), (0.85, 1.0), (1.0, 1.0)], t);
                 }
             }
+            scale += (0.9 - scale) * a.press;
+            angle *= 1.0 - a.press;
             let start = canvas.list.len();
             let (cx, cy) = rect.center();
             let size = rect.w * 0.7 * scale;
@@ -2645,7 +2769,9 @@ impl Hud {
         world: &World,
         extras: &SaveExtras,
         hover: &dyn Fn(&Rect) -> bool,
+        now: f64,
     ) {
+        use crate::press::{Timing, scale_drawn};
         for (i, row) in Self::pinned_rows(world, extras).iter().enumerate() {
             let rect = Self::pinned_row_rect(ui, i);
             let (value, formatted) = if row.throughput_only {
@@ -2725,21 +2851,32 @@ impl Hud {
                 let b = Self::unpin_button_rect(ui, rect);
                 let (cx, cy) = b.center();
                 let start = canvas.list.len();
-                let opacity = if hover(&b) { 0.8 } else { 0.7 };
+                // `opacity 0.12s ease-in-out`, 0.7 to 0.8; the default
+                // `.pressed` scale(0.98) at once.
+                let a = self.fx(
+                    Target::Unpin(row.key.clone()),
+                    hover(&b),
+                    Timing::STYLED,
+                    now,
+                );
+                let opacity = a.hover_mix(0.7, 0.8);
                 canvas.named_centered(S, "ui/unpin_shape", cx, cy, b.w * 0.8, opacity * alpha);
                 if self.dark {
                     canvas.list.invert_from(start);
                 }
+                scale_drawn(canvas, start, b, a.scale(0.98));
             }
             if row.shape.is_some() {
                 let b = Self::pinned_info_rect(ui, rect);
                 let (cx, cy) = b.center();
                 let start = canvas.list.len();
-                let opacity = if hover(&b) { 0.8 } else { 0.7 };
+                let a = self.fx(Target::PinnedInfo(i), hover(&b), Timing::STYLED, now);
+                let opacity = a.hover_mix(0.7, 0.8);
                 canvas.named_centered(S, "ui/info_button", cx, cy, b.w * 0.95, opacity * alpha);
                 if self.dark {
                     canvas.list.invert_from(start);
                 }
+                scale_drawn(canvas, start, b, a.scale(0.98));
             }
         }
     }
@@ -2833,9 +2970,26 @@ impl Hud {
             BODY_TEXT,
             Align::Left,
         );
-        let close_alpha = if hover(&layout.close) { 0.4 } else { 0.7 };
+        use crate::press::{Timing, scale_drawn};
+        // `.closeButton`: 0.7, 0.4 under the mouse over 0.2s; pressed
+        // scale(0.98) at once.
+        let ca = self.fx(
+            Target::ShopClose,
+            hover(&layout.close),
+            Timing::SLOW_HOVER,
+            now,
+        );
+        let close_start = canvas.list.len();
         let (cx, cy) = layout.close.center();
-        canvas.named_centered(S, "ui/close", cx, cy, layout.close.w * 0.8, close_alpha);
+        canvas.named_centered(
+            S,
+            "ui/close",
+            cx,
+            cy,
+            layout.close.w * 0.8,
+            ca.hover_mix(0.7, 0.4),
+        );
+        scale_drawn(canvas, close_start, layout.close, ca.scale(0.98));
         if dark {
             canvas.list.invert_from(title_start);
         }
@@ -2932,16 +3086,20 @@ impl Hud {
                 }
                 // Pin button.
                 let pinned = Self::is_shape_pinned(world, extras, req.shape_key);
+                // `opacity 0.12s`, 0.6 to 0.7; `.pressed` scale(0.98) at
+                // once, over the pop animation (`!important`).
+                let pa = self.fx(
+                    Target::ShopPin(row.id, k),
+                    hover(&req.pin),
+                    Timing::STYLED,
+                    now,
+                );
                 let (icon, size, mut alpha) = if req.shape_key == goal_key {
                     ("ui/current_goal_marker", 0.95, 0.6)
                 } else if pinned {
-                    (
-                        "ui/unpin_shape",
-                        0.75,
-                        if hover(&req.pin) { 0.7 } else { 0.6 },
-                    )
+                    ("ui/unpin_shape", 0.75, pa.hover_mix(0.6, 0.7))
                 } else {
-                    ("ui/pin", 0.95, if hover(&req.pin) { 0.7 } else { 0.6 })
+                    ("ui/pin", 0.95, pa.hover_mix(0.6, 0.7))
                 };
                 // `.pinned` and `.unpinned` play a 0.3 s pop when set: for a
                 // shape pinned when the rows rendered, and on each click.
@@ -2963,6 +3121,9 @@ impl Hud {
                         alpha = keyframes(&[(0.0, 1.0), (0.3, 1.0), (1.0, alpha)], t);
                     }
                 }
+                if req.shape_key != goal_key {
+                    scale += (0.98 - scale) * pa.press;
+                }
                 let (px, py) = req.pin.center();
                 let pin_start = canvas.list.len();
                 canvas.named_centered(S, icon, px, py, req.pin.w * size * scale, alpha);
@@ -2971,12 +3132,19 @@ impl Hud {
                 }
                 // `button.showInfo`: 95%, 0.5 (0.6 hovered), inverted dark.
                 let (ix, iy) = req.info.center();
-                let info_alpha = if hover(&req.info) { 0.6 } else { 0.5 };
+                let ia = self.fx(
+                    Target::ShopInfo(row.id, k),
+                    hover(&req.info),
+                    Timing::STYLED,
+                    now,
+                );
+                let info_alpha = ia.hover_mix(0.5, 0.6);
                 let info_start = canvas.list.len();
                 canvas.named_centered(S, "ui/info_button", ix, iy, req.info.w * 0.95, info_alpha);
                 if dark {
                     canvas.list.invert_from(info_start);
                 }
+                scale_drawn(canvas, info_start, req.info, ia.scale(0.98));
 
                 // Amount with its progress bar.
                 let have = goals.stored_shapes.get(req.shape_key) as f64;
@@ -3019,6 +3187,14 @@ impl Hud {
 
             // Buy button.
             let buyable = goals.can_unlock_upgrade(row.id);
+            // `opacity 0.2s`: 1, 0.9 under the mouse; `.pressed`
+            // scale(0.98) at once, over the pulse (`!important`).
+            let ba = self.fx(
+                Target::ShopBuy(row.id),
+                buyable && hover(&row.buy),
+                Timing::SLOW_HOVER,
+                now,
+            );
             let mut rect = row.buy;
             let (bg, mut opacity) = if buyable {
                 // Pulses to a 10% lighter green and 102% size at 50% of 1s.
@@ -3026,6 +3202,7 @@ impl Hud {
                 let phase = ((now - rendered_at) % 1.0) as f32;
                 let k = keyframes(&[(0.0, 0.0), (0.5, 1.0), (1.0, 0.0)], phase);
                 let s = 1.0 + 0.02 * k;
+                let s = s + (0.98 - s) * ba.press;
                 let (cx, cy) = rect.center();
                 rect = Rect::new(
                     cx - rect.w * s / 2.0,
@@ -3047,8 +3224,8 @@ impl Hud {
             } else {
                 (Rgba::hex(0xaaaaaa), 0.3)
             };
-            if buyable && hover(&row.buy) {
-                opacity *= 0.9;
+            if buyable {
+                opacity *= ba.hover_mix(1.0, 0.9);
             }
             Self::styled_button(
                 canvas,
@@ -3165,13 +3342,16 @@ impl Hud {
         );
         canvas.list.translate_from(contents_start, swing * vw, 0.0);
         let ready = Self::unlock_button_ready(screen, now);
-        let opacity = if !ready {
-            0.8
-        } else if hover(&layout.button) {
-            0.9
-        } else {
-            1.0
-        };
+        // A `.styledButton`: 0.9 under the mouse over 0.12s, the default
+        // `.pressed` scale(0.98) at once.
+        let a = self.fx(
+            Target::NextLevel,
+            ready && hover(&layout.button),
+            crate::press::Timing::STYLED,
+            now,
+        );
+        let opacity = if !ready { 0.8 } else { a.hover_mix(1.0, 0.9) };
+        let button_start = canvas.list.len();
         Self::styled_button(
             canvas,
             ui,
@@ -3191,6 +3371,7 @@ impl Hud {
                 Rgba::from_rgba(0, 10, 20, 0.8 * 0.8),
             );
         }
+        crate::press::scale_drawn(canvas, button_start, layout.button, a.scale(0.98));
         canvas.list.fade_from(dialog_start, ease(t / 0.5));
         canvas.list.fade_from(all_start, ease(t / 0.1));
     }

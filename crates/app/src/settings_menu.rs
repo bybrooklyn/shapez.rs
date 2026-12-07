@@ -44,6 +44,8 @@ pub struct SettingsMenu {
     stats: Stats,
     /// The button (index) under a press, if one is held.
     pressed: Option<Option<usize>>,
+    /// The buttons' hover and press transitions.
+    fx: crate::press::Fx<usize>,
 }
 
 impl SettingsMenu {
@@ -96,6 +98,19 @@ impl SettingsMenu {
         true
     }
 
+    /// Leaving the held button cancels its press (`mouseout`).
+    pub fn mouse_move(&mut self, canvas: &Canvas, pos: [f32; 2]) {
+        if !self.visible {
+            return;
+        }
+        let ui = Ui::new(canvas.camera.viewport);
+        if let Some(Some(p)) = self.pressed
+            && Self::button_at(&ui, pos) != Some(p)
+        {
+            self.pressed = None;
+        }
+    }
+
     /// A release over the button that was pressed clicks it.
     pub fn mouse_up(&mut self, canvas: &Canvas, pos: [f32; 2]) -> Option<MenuButton> {
         let pressed = self.pressed.take()??;
@@ -117,9 +132,19 @@ impl SettingsMenu {
         canvas.fill(S, full, modal.with_alpha(k * opacity));
         let rects = Self::button_rects(&ui);
         let icon = r(4.1);
-        for (rect, (_, path)) in rects.iter().zip(BUTTONS) {
+        for (i, (rect, (_, path))) in rects.iter().zip(BUTTONS).enumerate() {
             let hover = mouse.is_some_and(|m| rect.contains(m[0], m[1]));
-            let alpha = if hover { 0.6 } else { 0.8 } * opacity;
+            // `opacity: 0.8`, 0.6 under the mouse over 0.12s; `.pressed`
+            // scales to 0.98 at once.
+            let a = self.fx.get(
+                &i,
+                hover,
+                self.pressed == Some(Some(i)),
+                crate::press::Timing::STYLED,
+                now,
+            );
+            let alpha = a.hover_mix(0.8, 0.6) * opacity;
+            let start = canvas.list.len();
             // `background: url() center top / contain no-repeat`.
             let px = icon.round() as u32;
             if let Some(region) = canvas.assets.ui_image_inverted(path, px, px) {
@@ -130,6 +155,7 @@ impl SettingsMenu {
                     Rgba::WHITE.with_alpha(alpha),
                 );
             }
+            crate::press::scale_drawn(canvas, start, *rect, a.scale(0.98));
         }
         // `.statsElement`: three equal columns 3rem from the edges, a label
         // (`PlainText`, uppercase, half opacity) over a value (`Heading`).

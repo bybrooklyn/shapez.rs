@@ -1021,7 +1021,9 @@ impl MainMenu {
             } else {
                 crate::press::Timing::STYLED
             };
-            self.press_fx.get(&t, false, pressed(t), timing, now).scale(0.98)
+            self.press_fx
+                .get(&t, false, pressed(t), timing, now)
+                .scale(0.98)
         };
         let scaled = |rect: Rect, t: Target| scale_rect(rect, press(t));
 

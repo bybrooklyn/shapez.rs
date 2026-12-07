@@ -342,9 +342,12 @@ pub(crate) fn draw(
     compact: bool,
     dark: bool,
     mouse: Option<[f32; 2]>,
+    variant_fx: &dyn Fn(Variant, bool) -> crate::press::Amounts,
 ) -> VariantRects {
     draw_info(canvas, ui, world, meta, variant, compact, mouse);
-    draw_variants(canvas, ui, world, meta, variant, compact, dark, mouse)
+    draw_variants(
+        canvas, ui, world, meta, variant, compact, dark, mouse, variant_fx,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -475,6 +478,7 @@ fn draw_info(
 }
 
 #[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)]
 fn draw_variants(
     canvas: &mut Canvas,
     ui: &Ui,
@@ -484,6 +488,7 @@ fn draw_variants(
     compact: bool,
     dark: bool,
     mouse: Option<[f32; 2]>,
+    variant_fx: &dyn Fn(Variant, bool) -> crate::press::Amounts,
 ) -> VariantRects {
     let available = meta.available_variants(&world.hub_goals);
     if available.len() <= 1 {
@@ -552,11 +557,13 @@ fn draw_variants(
         let rect = Rect::new(x, top, w, row_h);
         let active = v == variant;
         let hovered = mouse.is_some_and(|m| rect.contains(m[0], m[1]));
-        let (bg, opacity) = if active || hovered {
-            (ACTIVE, 1.0)
-        } else {
-            (Rgba::from_rgba(51, 52, 59, 0.5), 0.5)
-        };
+        // `transition: background-color 0.12s ease-in-out`: the opacity
+        // (0.5, 1 under the mouse or active) switches at once, the blue
+        // fades in; the default `.pressed` scale(0.98) at once.
+        let a = variant_fx(v, active || hovered);
+        let opacity = if active || hovered { 1.0 } else { 0.5 };
+        let bg = crate::press::mix(Rgba::from_rgba(51, 52, 59, 0.5), ACTIVE, a.hover);
+        let start = canvas.list.len();
         canvas.rounded_rect(S, rect, ui.r(0.6), bg.with_alpha(opacity));
         let (iw, ih) = (d.x as f32 * icon, d.y as f32 * icon);
         if let Some(region) = canvas.assets.atlas.get(&preview_sprite(meta, v)) {
@@ -567,6 +574,7 @@ fn draw_variants(
                 Rgba::WHITE.with_alpha(opacity),
             );
         }
+        crate::press::scale_drawn(canvas, start, rect, a.scale(0.98));
         rects.push((rect, v));
         x += w + gap;
     }

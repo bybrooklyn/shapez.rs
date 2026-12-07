@@ -111,7 +111,8 @@ impl ShapeViewer {
         canvas: &mut Canvas,
         ui: &Ui,
         dark: bool,
-        hover: &dyn Fn(&Rect) -> bool,
+        // The close (`true`) or copy button's hover and press amounts.
+        button: &dyn Fn(bool, &Rect) -> crate::press::Amounts,
         since_shown: f64,
     ) {
         let r = |v: f32| ui.r(v);
@@ -160,8 +161,19 @@ impl ShapeViewer {
             Align::Left,
         );
         let (cx, cy) = layout.close.center();
-        let alpha = if hover(&layout.close) { 0.4 } else { 0.7 };
-        canvas.named_centered(S, "ui/close", cx, cy, layout.close.w * 0.8, alpha);
+        // `.closeButton`: 0.7, 0.4 under the mouse over 0.2s; pressed
+        // scale(0.98) at once.
+        let ca = button(true, &layout.close);
+        let close_start = canvas.list.len();
+        canvas.named_centered(
+            S,
+            "ui/close",
+            cx,
+            cy,
+            layout.close.w * 0.8,
+            ca.hover_mix(0.7, 0.4),
+        );
+        crate::press::scale_drawn(canvas, close_start, layout.close, ca.scale(0.98));
         if dark {
             canvas.list.invert_from(title_start);
         }
@@ -223,7 +235,10 @@ impl ShapeViewer {
         }
 
         let copy = layout.copy;
-        let opacity = if hover(&copy) { 0.9 } else { 1.0 };
+        // A `.styledButton`: 0.9 under the mouse over 0.12s.
+        let a = button(false, &copy);
+        let opacity = a.hover_mix(1.0, 0.9);
+        let copy_start = canvas.list.len();
         canvas.rounded_rect(S, copy, r(0.48), BUTTON_BG.with_alpha(opacity));
         text_line(
             canvas,
@@ -236,6 +251,7 @@ impl ShapeViewer {
             Rgba::WHITE.with_alpha(opacity),
             Align::Center,
         );
+        crate::press::scale_drawn(canvas, copy_start, copy, a.scale(0.98));
         canvas.list.fade_from(inner_start, inner_fade * element);
     }
 }

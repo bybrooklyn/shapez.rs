@@ -104,7 +104,7 @@ impl Fade {
 
     fn get(&self, now: f64) -> f32 {
         let t = (((now - self.at) / 0.2) as f32).clamp(0.0, 1.0);
-        let e = t * t * (3.0 - 2.0 * t);
+        let e = crate::dialogs::ease_in_out(t);
         self.from + (self.to - self.from) * e
     }
 
@@ -136,6 +136,9 @@ pub struct Statistics {
     pressed: Option<Option<Target>>,
     /// Source buttons, then display buttons.
     fades: [Fade; 7],
+    /// The close button's (0) and the filter buttons' (1 to 7) hover and
+    /// press transitions.
+    fx: crate::press::Fx<usize>,
     /// The dark theme: statistics.scss's and dialogs.scss's
     /// `DarkThemeOverride` colors.
     pub dark: bool,
@@ -155,6 +158,7 @@ impl Default for Statistics {
             scroll: 0.0,
             pressed: None,
             fades: [Fade::new(0.0); 7],
+            fx: Default::default(),
             dark: false,
         };
         s.fades = std::array::from_fn(|i| Fade::new(s.button_opacity(i)));
@@ -448,13 +452,20 @@ impl Statistics {
         true
     }
 
-    /// Mouse movement: drags a grabbed scrollbar thumb.
+    /// Mouse movement: drags a grabbed scrollbar thumb; leaving a held
+    /// button cancels its press (`ClickDetector`'s `mouseout`).
     pub fn mouse_move(&mut self, canvas: &Canvas, pos: [f32; 2]) {
-        let Some(Some(Target::Thumb(grab))) = self.pressed else {
-            return;
-        };
         let ui = Ui::new(canvas.camera.viewport);
         let layout = self.layout(&ui, canvas);
+        let Some(Some(Target::Thumb(grab))) = self.pressed else {
+            if let Some(Some(held)) = self.pressed
+                && !matches!(held, Target::Track(_) | Target::Blocker)
+                && self.target_at(&ui, &layout, pos) != held
+            {
+                self.pressed = None;
+            }
+            return;
+        };
         let Some(thumb) = self.thumb(&ui, layout.scrollbar) else {
             return;
         };
@@ -587,9 +598,28 @@ impl Statistics {
             fade(BODY_TEXT),
             Align::Left,
         );
-        let close_alpha = if hover(&layout.close) { 0.4 } else { 0.7 };
+        use crate::press::{Timing, scale_drawn};
+        let held = |t: Target| self.pressed == Some(Some(t));
+        // `.closeButton`: 0.7, 0.4 under the mouse over 0.2s; pressed
+        // scale(0.98) at once.
+        let ca = self.fx.get(
+            &0,
+            hover(&layout.close),
+            held(Target::Close),
+            Timing::SLOW_HOVER,
+            now,
+        );
+        let close_start = canvas.list.len();
         let (cx, cy) = layout.close.center();
-        canvas.named_centered(S, "ui/close", cx, cy, layout.close.w * 0.8, close_alpha * o);
+        canvas.named_centered(
+            S,
+            "ui/close",
+            cx,
+            cy,
+            layout.close.w * 0.8,
+            ca.hover_mix(0.7, 0.4) * o,
+        );
+        scale_drawn(canvas, close_start, layout.close, ca.scale(0.98));
         if dark {
             canvas.list.invert_from(title_start);
         }
@@ -607,6 +637,17 @@ impl Statistics {
         // light theme's white dialog).
         let radius = r(0.6);
         for (i, rect) in layout.buttons.iter().enumerate() {
+            // `.styledButton:hover` loses to the dialog's own opacities, so
+            // only the press shows: scale(0.98) at once.
+            let target = if i < 3 {
+                Target::Source(i)
+            } else {
+                DISPLAY_BUTTONS[i - 3]
+            };
+            let ba = self
+                .fx
+                .get(&(i + 1), false, held(target), Timing::STYLED, now);
+            let button_start = canvas.list.len();
             let alpha = self.fades[i].get(now) * o;
             let corners = match i {
                 0 | 3 | 5 => [true, false, false, true],
@@ -648,6 +689,7 @@ impl Statistics {
                     );
                 }
             }
+            scale_drawn(canvas, button_start, *rect, ba.scale(0.98));
         }
         // `.sourceExplanation`: `SuperSmallText`, #aaa.
         text_line(

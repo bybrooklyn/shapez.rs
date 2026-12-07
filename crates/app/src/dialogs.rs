@@ -1335,8 +1335,13 @@ impl Dialogs {
         let fx = |index: usize, rect: &Rect, timing: crate::press::Timing| {
             let hovered = mouse.is_some_and(|m| rect.contains(m[0], m[1]));
             let pressed = matches!(self.pressed, Some(Some(p)) if p == index);
-            self.fx
-                .get(&(dialog.shown_at.to_bits(), index), hovered, pressed, timing, now)
+            self.fx.get(
+                &(dialog.shown_at.to_bits(), index),
+                hovered,
+                pressed,
+                timing,
+                now,
+            )
         };
         let n_buttons = dialog.buttons.len();
         let close_index = n_buttons + layout.options.len();
@@ -1424,7 +1429,10 @@ impl Dialogs {
             let a = fx(n_buttons + i, rect, crate::press::Timing::STYLED);
             let active = dialog.active == Some(i);
             let (idle, hovered) = if dark {
-                (Rgba::from_rgba(72, 76, 88, 1.0), Rgba::from_rgba(83, 88, 102, 1.0))
+                (
+                    Rgba::from_rgba(72, 76, 88, 1.0),
+                    Rgba::from_rgba(83, 88, 102, 1.0),
+                )
             } else {
                 (Rgba::hex(0xeeeeee), Rgba::hex(0xe7e7e7))
             };
@@ -1476,7 +1484,11 @@ impl Dialogs {
             let locked = Self::locked(dialog, i, now);
             // A timed button takes no pointer events while locked.
             let a = if locked {
-                fx(i, &Rect::new(0.0, 0.0, 0.0, 0.0), crate::press::Timing::STYLED)
+                fx(
+                    i,
+                    &Rect::new(0.0, 0.0, 0.0, 0.0),
+                    crate::press::Timing::STYLED,
+                )
             } else {
                 fx(i, rect, crate::press::Timing::STYLED)
             };

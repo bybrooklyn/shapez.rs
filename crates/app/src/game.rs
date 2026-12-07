@@ -1268,6 +1268,19 @@ impl Game {
             let canvas = Canvas::new(&mut self.scratch, &mut self.assets, self.camera, self.dpr);
             self.statistics.mouse_move(&canvas, pos);
         }
+        {
+            let overview = self.map_overview();
+            let canvas = Canvas::new(&mut self.scratch, &mut self.assets, self.camera, self.dpr);
+            self.settings_menu.mouse_move(&canvas, pos);
+            self.hud.mouse_move(
+                &canvas,
+                pos,
+                &self.world,
+                &self.extras,
+                overview,
+                self.realtime,
+            );
+        }
         if self.blocking_overlay() {
             return;
         }

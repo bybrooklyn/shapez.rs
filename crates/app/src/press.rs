@@ -111,8 +111,9 @@ impl Transition {
         let running = self.progress(now) < 1.0;
         if running && to == self.reverse_start {
             let eased = ease_in_out(self.progress(now));
-            let factor =
-                (eased * self.shortening + (1.0 - self.shortening)).abs().clamp(0.0, 1.0);
+            let factor = (eased * self.shortening + (1.0 - self.shortening))
+                .abs()
+                .clamp(0.0, 1.0);
             *self = Transition {
                 from: current,
                 to,
@@ -196,8 +197,10 @@ impl<K: Hash + Eq + Clone> Fx<K> {
             s.press = Transition::at_rest(s.press.to);
         }
         s.seen = now;
-        s.hover.set(if hovered { 1.0 } else { 0.0 }, now, timing.hover);
-        s.press.set(if pressed { 1.0 } else { 0.0 }, now, timing.press);
+        s.hover
+            .set(if hovered { 1.0 } else { 0.0 }, now, timing.hover);
+        s.press
+            .set(if pressed { 1.0 } else { 0.0 }, now, timing.press);
         Amounts {
             hover: s.hover.value(now),
             press: s.press.value(now),
@@ -267,12 +270,18 @@ pub fn scale_drawn(canvas: &mut Canvas, start: usize, rect: Rect, k: f32) {
     }
 }
 
-/// A color going from `a` to `b` as a `background-color` transition does
-/// (channels and alpha mixed straight, as the CSS transition interpolates).
+/// A color going from `a` to `b` as a `background-color` transition does:
+/// in premultiplied alpha (CSS Color 4), so fading in from a transparent
+/// color doesn't drag its hue along.
 pub fn mix(a: Rgba, b: Rgba, k: f32) -> Rgba {
-    let mut out = a;
-    for i in 0..4 {
-        out.0[i] = a.0[i] + (b.0[i] - a.0[i]) * k;
+    let alpha = a.0[3] + (b.0[3] - a.0[3]) * k;
+    let mut out = Rgba([0.0, 0.0, 0.0, alpha]);
+    if alpha > 0.0 {
+        for i in 0..3 {
+            let pa = a.0[i] * a.0[3];
+            let pb = b.0[i] * b.0[3];
+            out.0[i] = (pa + (pb - pa) * k) / alpha;
+        }
     }
     out
 }
@@ -280,6 +289,15 @@ pub fn mix(a: Rgba, b: Rgba, k: f32) -> Rgba {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn colors_fade_in_premultiplied() {
+        let clear = Rgba([1.0, 0.0, 0.0, 0.0]);
+        let blue = Rgba([0.0, 0.0, 1.0, 0.4]);
+        let m = mix(clear, blue, 0.5);
+        assert!((m.0[3] - 0.2).abs() < 1e-6);
+        assert!(m.0[0].abs() < 1e-6 && (m.0[2] - 1.0).abs() < 1e-6, "{m:?}");
+    }
 
     #[test]
     fn a_hover_eases_in_over_its_duration() {
