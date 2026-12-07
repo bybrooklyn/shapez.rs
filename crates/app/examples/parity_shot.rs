@@ -124,6 +124,17 @@ fn save(scene: &str, dir: PathBuf) {
         other => panic!("unknown scene {other}"),
     }
     game.save().expect("save");
+    // Upstream reads only its own `.bin` files: write the game as one too.
+    if let Some(sg) = &game.savegame
+        && let Some(id) = &sg.internal_id
+    {
+        let bytes = sg.store.export(id).expect("export");
+        std::fs::write(sg.store.legacy_path_of(id), bytes).expect("bin");
+        let list = shapez_save::file::SavegameList {
+            savegames: sg.store.savegames().to_vec(),
+        };
+        std::fs::write(dir.join("savegames.bin"), list.to_bytes()).expect("list");
+    }
     if let Some(settings) = env_settings() {
         std::fs::write(dir.join("app_settings.bin"), settings.to_bytes()).expect("settings");
     }
@@ -151,6 +162,10 @@ fn shot(dir: PathBuf, out: PathBuf, w: u32, h: u32) {
         Ok(v) if v.starts_with("viewer:") => {
             let shape = shapez_sim::shape::Shape::parse(&v[7..]).expect("a shape key");
             game.hud.shape_viewer = Some(shapez_app::shape_viewer::ShapeViewer::new(shape));
+        }
+        Ok("pause") => {
+            let now = game.realtime - 10.0;
+            game.settings_menu.show(&game.world, now);
         }
         Ok("statistics") => {
             let now = game.realtime;

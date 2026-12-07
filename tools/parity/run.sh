@@ -36,6 +36,7 @@ for scene in "${scenes[@]}"; do
     case "${PARITY_OPEN:-}" in
         shop) setup="root.hud.parts.shop.show();$setup" ;;
         statistics) setup="root.hud.parts.statistics.show();$setup" ;;
+        pause) setup="root.hud.parts.settingsMenu.show();$setup" ;;
         viewer:*) setup="root.hud.signals.viewShapeDetailsRequested.dispatch(root.shapeDefinitionMgr.getShapeFromShortKey('${PARITY_OPEN#viewer:}'));$setup" ;;
         unlock:*) setup="root.hud.parts.unlockNotification.showForLevel(${PARITY_OPEN#unlock:},root.gameMode.getLevelDefinitions()[${PARITY_OPEN#unlock:}-1].reward);$setup" ;;
         intro:*) setup="root.hubGoals.level=${PARITY_OPEN#intro:};root.hud.parts.unlockNotification.requestClose();$setup" ;;
