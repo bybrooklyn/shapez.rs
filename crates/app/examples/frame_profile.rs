@@ -141,6 +141,43 @@ fn main() {
     }
     println!("draw list at zoom {:.2}: {list_len} sprites", game.camera.zoom);
 
+    // A save (the autosave runs one inside a frame every two minutes), then
+    // one with a 160 x 120 field of belts placed.
+    let t = Instant::now();
+    game.save().expect("save");
+    println!("save: {:.1} ms", t.elapsed().as_secs_f64() * 1000.0);
+    if std::env::var_os("PROFILE_BIG").is_some() {
+        use shapez_sim::building::{MetaBuilding, Variant};
+        use shapez_sim::{Rotation, TileVec};
+        let mut placed = 0;
+        for x in 10..170 {
+            for y in -60..60 {
+                if game
+                    .world
+                    .place_building_like_player(
+                        MetaBuilding::Belt,
+                        TileVec::new(x, y),
+                        Rotation::R90,
+                        Variant::Default,
+                    )
+                    .is_some()
+                {
+                    placed += 1;
+                }
+            }
+        }
+        for _ in 0..5 {
+            game.frame(FRAME);
+            game.draw();
+        }
+        let t = Instant::now();
+        game.save().expect("save");
+        println!("save with {placed} belts: {:.1} ms", t.elapsed().as_secs_f64() * 1000.0);
+        let t = Instant::now();
+        game.frame(FRAME);
+        println!("a frame with them: {:.2} ms", t.elapsed().as_secs_f64() * 1000.0);
+    }
+
     let verbose = std::env::var_os("PROFILE_VERBOSE").is_some();
     if verbose {
         println!("phase     zoom   frame   draw    gpu  uploads  KB   reset");
