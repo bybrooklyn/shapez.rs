@@ -561,6 +561,20 @@ impl Assets {
         r
     }
 
+    /// Whether [`Assets::pooled`] holds `key`; marks it as used this frame
+    /// when it does, so it is kept.
+    pub fn pooled_touch(&mut self, key: &str) -> bool {
+        self.sync_pool();
+        let frame = self.pool_frame;
+        match self.pool.get_mut(key) {
+            Some((_, used)) => {
+                *used = frame;
+                true
+            }
+            None => false,
+        }
+    }
+
     /// A dynamic image under `key` that changes over time (a statistics
     /// graph): `make` runs when `version` differs from the one last drawn
     /// there, or the atlas dropped it, and its pixels replace the old ones.

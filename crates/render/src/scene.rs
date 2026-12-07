@@ -527,13 +527,23 @@ impl Scene {
             let (x0, y0, x1, y1) = visible_chunk_range(camera, CHUNK_AGGREGATE_SIZE);
             for ax in x0..=x1 {
                 for ay in y0..=y1 {
-                    for dx in 0..CHUNK_AGGREGATE_SIZE {
-                        for dy in 0..CHUNK_AGGREGATE_SIZE {
-                            world.map.chunk_or_create(
-                                ax * CHUNK_AGGREGATE_SIZE + dx,
-                                ay * CHUNK_AGGREGATE_SIZE + dy,
-                            );
-                        }
+                    create_aggregate_chunks(world, ax, ay);
+                }
+            }
+            // The ring just outside the view too, a few aggregates a frame,
+            // so a row or column coming into view doesn't create (and then
+            // draw) a dozen aggregates' chunks in one frame. A chunk's
+            // contents depend only on the seed and its position, so making
+            // it early changes nothing.
+            let mut budget = AGGREGATES_AHEAD_PER_FRAME;
+            for ax in x0 - 1..=x1 + 1 {
+                for ay in y0 - 1..=y1 + 1 {
+                    if budget == 0 {
+                        break;
+                    }
+                    if !aggregate_chunks_exist(world, ax, ay) {
+                        create_aggregate_chunks(world, ax, ay);
+                        budget -= 1;
                     }
                 }
             }
@@ -1856,16 +1866,49 @@ impl Frame<'_, '_, '_> {
         let settings = self.settings;
         let dims = CHUNK_WORLD * CHUNK_AGGREGATE_SIZE as f32;
         let zoom = self.canvas.camera.zoom;
-        self.canvas.assets.next_pool_frame();
-        for (ax, ay) in self.chunks(CHUNK_AGGREGATE_SIZE) {
-            let wires = world.current_layer == Layer::Wires;
-            let key = format!(
+        let wires = world.current_layer == Layer::Wires;
+        let key_of = |ax: i32, ay: i32| {
+            format!(
                 "agg/{ax}/{ay}/{:x}/{}{}{}",
                 aggregate_hash(world, ax, ay),
                 settings.chunk_borders as u8,
                 (settings.theme == Theme::DARK) as u8,
                 wires as u8
-            );
+            )
+        };
+        self.canvas.assets.next_pool_frame();
+        // The ring of aggregates just outside the view, made a few a frame
+        // ahead of need: otherwise a whole row or column comes into view at
+        // once while panning or zooming out, and making and uploading a
+        // dozen (about 0.5 ms and 220 KB each) stalls that frame. Only once
+        // the overview is fully in: before that, drawing creates chunks,
+        // which would change what these show.
+        if alpha >= 0.99 {
+            let (x0, y0, x1, y1) = visible_chunk_range(&self.canvas.camera, CHUNK_AGGREGATE_SIZE);
+            let mut budget = AGGREGATES_AHEAD_PER_FRAME;
+            for ax in x0 - 1..=x1 + 1 {
+                for ay in y0 - 1..=y1 + 1 {
+                    if (x0..=x1).contains(&ax) && (y0..=y1).contains(&ay) {
+                        continue;
+                    }
+                    // Until `prepare` has made its chunks it would show
+                    // something else once it is in view.
+                    if !aggregate_chunks_exist(world, ax, ay) {
+                        continue;
+                    }
+                    let key = key_of(ax, ay);
+                    if self.canvas.assets.pooled_touch(&key) || budget == 0 {
+                        continue;
+                    }
+                    budget -= 1;
+                    self.canvas
+                        .assets
+                        .pooled(&key, || aggregate_overlay(world, ax, ay, &settings, wires));
+                }
+            }
+        }
+        for (ax, ay) in self.chunks(CHUNK_AGGREGATE_SIZE) {
+            let key = key_of(ax, ay);
             let region = self
                 .canvas
                 .assets
@@ -1911,6 +1954,38 @@ impl Frame<'_, '_, '_> {
             }
         }
     }
+}
+
+/// How many aggregates outside the view [`Frame::draw_overlay`] makes in
+/// a frame, ahead of need.
+const AGGREGATES_AHEAD_PER_FRAME: usize = 2;
+
+/// Creates the chunks of aggregate `(ax, ay)` (upstream's
+/// `MapChunkAggregate` asks for each with `getChunk(x, y, true)`).
+fn create_aggregate_chunks(world: &mut World, ax: i32, ay: i32) {
+    for dx in 0..CHUNK_AGGREGATE_SIZE {
+        for dy in 0..CHUNK_AGGREGATE_SIZE {
+            world.map.chunk_or_create(
+                ax * CHUNK_AGGREGATE_SIZE + dx,
+                ay * CHUNK_AGGREGATE_SIZE + dy,
+            );
+        }
+    }
+}
+
+/// Whether every chunk of aggregate `(ax, ay)` exists.
+fn aggregate_chunks_exist(world: &World, ax: i32, ay: i32) -> bool {
+    (0..CHUNK_AGGREGATE_SIZE).all(|dx| {
+        (0..CHUNK_AGGREGATE_SIZE).all(|dy| {
+            world
+                .map
+                .chunk(
+                    ax * CHUNK_AGGREGATE_SIZE + dx,
+                    ay * CHUNK_AGGREGATE_SIZE + dy,
+                )
+                .is_some()
+        })
+    })
 }
 
 /// A key for what an aggregate's overview shows: which chunks exist and
