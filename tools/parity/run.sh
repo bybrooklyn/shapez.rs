@@ -10,7 +10,7 @@
 # $PARITY_SETTINGS (id=value,...) gives both games the same app settings;
 # $PARITY_OPEN (shop, statistics, signal, viewer:KEY, intro:LEVEL, unlock:LEVEL) opens that dialog in both;
 # $PARITY_LAYER=wires shows the wires layer in both; $PARITY_ZOOM
-# sets both cameras' zoom level; $PARITY_PLACE (id or id:variant) picks a
+# sets both cameras' zoom level; $PARITY_CAMERA=x,y both cameras' center; $PARITY_PLACE (id or id:variant) picks a
 # building for placement in both; $PARITY_REWARDS (reward keys) grants
 # rewards in both.
 # README.md says how to build upstream for this.
@@ -54,6 +54,9 @@ for scene in "${scenes[@]}"; do
         [[ "$PARITY_PLACE" == *:* ]] && variant=${PARITY_PLACE#*:}
         place="const p=root.hud.parts.buildingPlacer;p.startSelection(root.hud.parts.buildingsToolbar.buildingHandles['$id'].metaBuilding);p.setVariant('$variant');p.rerenderVariants();"
         setup="$setup$place"
+    fi
+    if [ -n "${PARITY_CAMERA:-}" ]; then
+        setup="root.camera.center.x=${PARITY_CAMERA%%,*};root.camera.center.y=${PARITY_CAMERA#*,};root.camera.desiredCenter=null;$setup"
     fi
     [ -n "${PARITY_ZOOM:-}" ] && setup="root.camera.zoomLevel=$PARITY_ZOOM;root.camera.desiredZoom=null;$setup"
     SETUP="$setup" node "$here/upstream_shot.mjs" "$cfg" "$out/$scene/upstream.png" > "$out/$scene/upstream.json"

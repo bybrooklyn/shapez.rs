@@ -2302,7 +2302,10 @@ impl Hud {
                     let size = ui.r(1.2);
                     let (cx, cy) = (rect.x + size / 2.0, mid);
                     if compass > 0.01 {
+                        // `cameraPos.angle() + radians(45) + PI / 2`, where
+                        // Vector.angle() is itself `atan2(y, x) + PI / 2`.
                         let angle = center[1].atan2(center[0])
+                            + std::f32::consts::FRAC_PI_2
                             + std::f32::consts::FRAC_PI_4
                             + std::f32::consts::FRAC_PI_2;
                         let s = size * 30.0 / 48.0;
