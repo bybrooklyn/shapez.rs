@@ -16,7 +16,7 @@ use shapez_save::store::SaveStore;
 
 use crate::audio::{self, Sound};
 use crate::dialogs::{Dialogs, Form, Purpose, Validator};
-use crate::hud::{BODY_TEXT, GREEN, S, Ui, text_line, wrap};
+use crate::hud::{BODY_TEXT, GREEN, S, Ui, layout_unit, text_line, wrap};
 use crate::input::Key;
 
 /// `#bbc2cf`: the state's background under the video.
@@ -415,8 +415,12 @@ impl MainMenu {
                 (Target::Mods, t::mods(), MODS),
             ]
         };
-        let ob_h = r(0.6) + r(1.8);
-        let outer_h = outer_ids.len() as f32 * ob_h + (outer_ids.len() as f32 - 1.0) * r(0.5);
+        // Blink lays these out in 1/64 px (`LayoutUnit`): the padding, the
+        // line and the gaps each floored, which moves the list below by a
+        // fraction that decides the pixel row its text lands on.
+        let ob_h = layout_unit(r(0.6)) + layout_unit(r(1.8));
+        let outer_h =
+            outer_ids.len() as f32 * ob_h + (outer_ids.len() as f32 - 1.0) * layout_unit(r(0.5));
         let (main_font, main_line) = self.main_font(ui);
         let main_natural = r(3.0) + main_line;
         let row_h = outer_h.max(main_natural);
@@ -452,7 +456,7 @@ impl MainMenu {
         let buttons_area = Rect::new(x0, top, r(29.0), buttons_h);
         let main = Rect::new(x0 + r(1.0), top + r(1.0), main_w, row_h);
         let ox = main.x + main_w + r(1.0);
-        let ob_gap = r(0.5);
+        let ob_gap = layout_unit(r(0.5));
         let ob_each = (row_h - (outer_ids.len() as f32 - 1.0) * ob_gap) / outer_ids.len() as f32;
         let outer = outer_ids
             .iter()
@@ -1190,7 +1194,9 @@ impl MainMenu {
                 };
                 canvas.rounded_rect(S, row, r(0.6), row_bg);
                 let inner_x = row.x + r(0.5);
-                let top = row.y + r(0.5);
+                // Blink keeps each offset in 1/64 px (`LayoutUnit`), which
+                // decides the pixel row the text lands on.
+                let top = layout_unit(row.y) + layout_unit(r(0.5));
                 // The name, cut at 14rem.
                 let name = self.display_name(i);
                 let name_clip = Rect::new(inner_x, top, r(14.0), r(1.7));
@@ -1213,7 +1219,7 @@ impl MainMenu {
                 } else {
                     t::level_unknown().to_string()
                 };
-                let line2 = top + r(1.7) + r(0.1);
+                let line2 = top + layout_unit(r(1.7)) + layout_unit(r(0.1));
                 text_line(
                     canvas,
                     &level,
