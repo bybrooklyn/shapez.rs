@@ -208,6 +208,13 @@ continue. What upstream has that this build lacks is listed in `PARITY.md`.
     and Download still gives upstream's `.bin`, which CE imports.
     `shapez --repair FILE` repairs a file from the command line. Tests:
     `save_repair` (sim), `text` units and `files` (store).
+  - **Controllers (2026-12-07):** Xbox and PlayStation pads and the Steam
+    Deck (through Steam Input), read with `gilrs`. Upstream has none, so
+    `app/gamepad.rs` turns a pad into the keys and mouse the game already
+    takes: every screen works, and the bindings follow the player's keys.
+    The system cursor follows the pad's pointer; where it can't be moved
+    (Wayland) the game draws one. Tests: `gamepad` units and the play test
+    `a_controller_lays_belts_zooms_and_moves_the_map`.
 
 ### Done — Phase 2 (renderer, HUD, window: playable) (2026-12-06)
 
@@ -315,5 +322,4 @@ continue. What upstream has that this build lacks is listed in `PARITY.md`.
 - Packed/interned shape id for belt hot path (deferred to a perf pass; current
   `Shape` is already `Copy` + allocation-free, which satisfies the belt
   requirement for now).
-- Save container/compression format details (`core/read_write_proxy.js`,
-  `savegame_serializer.js`) — begin save round-trip tests early (SPEC §19).
+- Save container/c

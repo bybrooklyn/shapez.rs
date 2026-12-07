@@ -130,6 +130,9 @@ pub struct Shell {
     camera: Camera,
     pub dpr: f32,
     pub mouse: Option<[f32; 2]>,
+    /// Where a controller put the pointer, when the system's cursor
+    /// couldn't be moved there (Wayland): drawn by the game instead.
+    pub pad_pointer: Option<[f32; 2]>,
     /// The fingers on the screen, oldest first (`event.touches`).
     touches: Vec<(u64, [f32; 2])>,
     /// `clickDetectorGlobals.lastTouchTime`, in seconds.
@@ -200,6 +203,7 @@ impl Shell {
             camera: Camera::new(viewport),
             dpr,
             mouse: None,
+            pad_pointer: None,
             touches: Vec::new(),
             last_touch: None,
             focused: true,
@@ -1209,6 +1213,15 @@ impl Shell {
             if list.white.is_some() {
                 list.fill(S, Rect::new(0.0, 0.0, w, h), PAGE_BG.with_alpha(fade));
             }
+        }
+        if let Some([x, y]) = self.pad_pointer
+            && list.white.is_some()
+        {
+            // A diamond, dark with a light middle, readable on any screen.
+            let at = |r: f32| Rect::new(x - r, y - r, r * 2.0, r * 2.0);
+            let quarter = std::f32::consts::FRAC_PI_4;
+            list.fill_rotated(S, at(7.0), quarter, Rgba::hex(0x24252b));
+            list.fill_rotated(S, at(4.5), quarter, Rgba::hex(0xffffff));
         }
     }
 

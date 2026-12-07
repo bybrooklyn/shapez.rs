@@ -56,6 +56,8 @@ git clone --recurse-submodules <repo-url>
 git submodule update --init
 
 # Play (opens the newest savegame, or starts a new game; --new for a fresh one)
+# On Linux, controllers need libudev's headers to build (Debian/Ubuntu:
+# sudo apt install libudev-dev; Fedora: systemd-devel).
 cargo run --release -p shapez-app
 # The pictures are built into target/release/shapez, so that one file runs
 # from anywhere; the submodule is only needed to build it.
@@ -73,13 +75,13 @@ cargo test
 node --import ./tools/oracle/register.mjs tools/oracle/gen_shape_fixture.mjs
 ```
 
+A controller works too (Xbox, PlayStation, or a Steam Deck's own controls):
+the left stick moves the map, the right stick the pointer, A clicks (hold to
+lay belts), B deletes or stops placing, the triggers zoom, X rotates, Y picks
+the building under the pointer, the bumpers go through the buildings and
+their variants, and Start pauses. The full list is at the top of
+`crates/app/src/gamepad.rs`.
+
 The differential suite checks the Rust code against fixtures recorded from the
 real upstream JavaScript: 43,011 shape cases, 20,000 RNG draws, 110,080
-generated tiles, and 155 whole-world scenarios (22,474 ops) covering belts,
-machines, the hub and progression, compared exactly after every op.
-
-## License
-
-GPL-3.0-or-later. See [`LICENSE`](LICENSE) and [`docs/LICENSES.md`](docs/LICENSES.md).
-This is an independent downstream source port; upstream copyright and
-attribution are preserved via the retained submodule and its history.
+generated tiles, and 155 whole-

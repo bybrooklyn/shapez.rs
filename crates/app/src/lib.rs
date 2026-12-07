@@ -13,6 +13,7 @@ pub mod controls;
 pub mod debug_info;
 pub mod dialogs;
 pub mod game;
+pub mod gamepad;
 pub mod hud;
 pub mod input;
 pub mod layer_preview;

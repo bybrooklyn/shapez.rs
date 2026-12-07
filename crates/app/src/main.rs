@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 
 use shapez_app::audio::Audio;
 use shapez_app::game::{Game, Savegame};
+use shapez_app::gamepad::{Button, Input, PadMapper, PadState};
 use shapez_app::input::{Key, MouseButton};
 use shapez_app::shell::{Shell, ShellRequest, TouchPhase, open_url};
 use shapez_render::assets::{ATLAS_MIPS, ATLAS_SIZE, Assets};
@@ -23,7 +24,7 @@ use shapez_render::gpu::{Gpu, SpriteRenderer, render_offscreen_tiled};
 use shapez_render::resources::Resources;
 use shapez_save::store::SaveStore;
 use winit::application::ApplicationHandler;
-use winit::dpi::LogicalSize;
+use winit::dpi::{LogicalPosition, LogicalSize};
 use winit::event::{ElementState, MouseScrollDelta, Touch, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key as WKey, KeyCode, NamedKey, PhysicalKey};
@@ -101,6 +102,94 @@ struct Running {
     /// `requestImportSavegame`: the loading dialog is drawn first
     /// (`waitNextFrame`), then the file picker opens.
     pick_savegame_after_frame: bool,
+    pad: Pad,
+}
+
+/// The controllers (`gamepad.rs`): the one last used drives the game.
+struct Pad {
+    gilrs: Option<gilrs::Gilrs>,
+    active: Option<gilrs::GamepadId>,
+    mapper: PadMapper,
+}
+
+impl Pad {
+    fn new() -> Pad {
+        let gilrs = match gilrs::Gilrs::new() {
+            Ok(g) => Some(g),
+            Err(e) => {
+                eprintln!("shapez: controllers can't be read: {e}");
+                None
+            }
+        };
+        Pad {
+            gilrs,
+            active: None,
+            mapper: PadMapper::new(),
+        }
+    }
+
+    /// The inputs from the controllers since the last frame.
+    fn poll(&mut self, dt_ms: f64, viewport: [f32; 2], mouse: Option<[f32; 2]>) -> Vec<Input> {
+        let Some(gilrs) = &mut self.gilrs else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        while let Some(gilrs::Event { id, event, .. }) = gilrs.next_event() {
+            match event {
+                gilrs::EventType::Disconnected if self.active == Some(id) => {
+                    self.active = None;
+                    out.extend(self.mapper.release_all());
+                }
+                gilrs::EventType::ButtonPressed(..) | gilrs::EventType::AxisChanged(..)
+                    if self.active != Some(id) =>
+                {
+                    // Another pad takes over; let go of what the last held.
+                    if self.active.is_some() {
+                        out.extend(self.mapper.release_all());
+                    }
+                    self.active = Some(id);
+                }
+                _ => {}
+            }
+        }
+        let Some(id) = self.active else {
+            return out;
+        };
+        let pad = gilrs.gamepad(id);
+        let mut state = PadState::default();
+        for (button, theirs) in [
+            (Button::South, gilrs::Button::South),
+            (Button::East, gilrs::Button::East),
+            (Button::West, gilrs::Button::West),
+            (Button::North, gilrs::Button::North),
+            (Button::LeftBumper, gilrs::Button::LeftTrigger),
+            (Button::RightBumper, gilrs::Button::RightTrigger),
+            (Button::Select, gilrs::Button::Select),
+            (Button::Start, gilrs::Button::Start),
+            (Button::LeftStick, gilrs::Button::LeftThumb),
+            (Button::RightStick, gilrs::Button::RightThumb),
+            (Button::DPadUp, gilrs::Button::DPadUp),
+            (Button::DPadDown, gilrs::Button::DPadDown),
+            (Button::DPadLeft, gilrs::Button::DPadLeft),
+            (Button::DPadRight, gilrs::Button::DPadRight),
+        ] {
+            state.set(button, pad.is_pressed(theirs));
+        }
+        // gilrs's sticks point y up; the game's screen y points down.
+        state.left_stick = [
+            pad.value(gilrs::Axis::LeftStickX),
+            -pad.value(gilrs::Axis::LeftStickY),
+        ];
+        state.right_stick = [
+            pad.value(gilrs::Axis::RightStickX),
+            -pad.value(gilrs::Axis::RightStickY),
+        ];
+        let trigger = |b| pad.button_data(b).map_or(0.0, |d| d.value());
+        state.left_trigger = trigger(gilrs::Button::LeftTrigger2);
+        state.right_trigger = trigger(gilrs::Button::RightTrigger2);
+        out.extend(self.mapper.update(&state, dt_ms, viewport, mouse));
+        out
+    }
 }
 
 struct App {
@@ -203,6 +292,7 @@ impl App {
             frames: 0,
             wheel_delta: 0.0,
             pick_savegame_after_frame: false,
+            pad: Pad::new(),
         })
     }
 }
@@ -349,6 +439,28 @@ impl Running {
         self.audio.flush();
     }
 
+    /// Sends the controller's inputs on. The system's cursor follows the
+    /// pad's pointer where it can be moved; elsewhere the game draws one.
+    fn poll_pad(&mut self, dt: f64) {
+        let size = self.window.inner_size();
+        let dpr = self.window.scale_factor() as f32;
+        let viewport = logical(size.width, size.height, dpr);
+        let inputs = self.pad.poll(dt, viewport, self.shell.mouse);
+        if !self.shell.focused {
+            return;
+        }
+        for input in inputs {
+            if let Input::MouseMove([x, y]) = input {
+                let warped = self
+                    .window
+                    .set_cursor_position(LogicalPosition::new(x, y))
+                    .is_ok();
+                self.shell.pad_pointer = (!warped).then_some([x, y]);
+            }
+            input.send(&mut self.shell);
+        }
+    }
+
     fn redraw(&mut self) {
         let now = Instant::now();
         let dt = frame_dt(self.last_frame, now);
@@ -357,6 +469,7 @@ impl Running {
             self.shell.wheel(self.wheel_delta);
             self.wheel_delta = 0.0;
         }
+        self.poll_pad(dt);
         self.shell.frame(dt);
         self.shell.draw();
         self.audio.set_volumes(
@@ -549,6 +662,8 @@ impl ApplicationHandler for App {
             }
             WindowEvent::CursorMoved { position, .. } => {
                 let dpr = r.window.scale_factor();
+                // The mouse moved: its own cursor shows again.
+                r.shell.pad_pointer = None;
                 r.shell
                     .mouse_move([(position.x / dpr) as f32, (position.y / dpr) as f32]);
             }

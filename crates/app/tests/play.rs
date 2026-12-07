@@ -1505,3 +1505,84 @@ fn a_new_puzzle_opens_with_its_zone_in_the_middle_of_the_window() {
     assert_eq!(game.camera.center, [0.0, 0.0]);
     assert!(game.extras.waypoints.is_empty(), "no hub, no hub waypoint");
 }
+
+#[test]
+fn a_controller_lays_belts_zooms_and_moves_the_map() {
+    use shapez_app::gamepad::{Button, PadMapper, PadState};
+
+    let dir = temp_dir("pad");
+    let mut game = new_game(&dir);
+    frames(&mut game, 2);
+    let mut pad = PadMapper::new();
+    let send = |game: &mut Game, pad: &mut PadMapper, state: &PadState| {
+        for input in pad.update(state, FRAME, VIEW, game.mouse) {
+            input.send(game);
+        }
+        frames(game, 1);
+    };
+
+    // The right bumper goes through the toolbar: the miner first (after
+    // the belt, as upstream's Tab does), then round to the belt.
+    let rb = PadState::default().with(Button::RightBumper);
+    send(&mut game, &mut pad, &rb);
+    send(&mut game, &mut pad, &PadState::default());
+    assert_eq!(game.placer.current(), Some(MetaBuilding::Miner));
+    for _ in 0..12 {
+        if game.placer.current() == Some(MetaBuilding::Belt) {
+            break;
+        }
+        send(&mut game, &mut pad, &rb);
+        send(&mut game, &mut pad, &PadState::default());
+    }
+    assert_eq!(game.placer.current(), Some(MetaBuilding::Belt));
+
+    // Hold A at a tile and push the right stick right: a line of belts.
+    let start = tile_pos(&game, 3, 2);
+    game.mouse_move(start);
+    let a = PadState::default().with(Button::South);
+    send(&mut game, &mut pad, &a);
+    let right = PadState {
+        right_stick: [0.7, 0.0],
+        ..a
+    };
+    let goal = tile_pos(&game, 8, 2)[0];
+    while game.mouse.unwrap()[0] < goal {
+        send(&mut game, &mut pad, &right);
+    }
+    send(&mut game, &mut pad, &PadState::default());
+    for x in 3..=8 {
+        assert_eq!(
+            building_at(&game.world, x, 2),
+            Some((MetaBuilding::Belt, Rotation::R90)),
+            "belt at {x},2"
+        );
+    }
+
+    // B stops placing; the triggers zoom; the left stick moves the map.
+    let b = PadState::default().with(Button::East);
+    send(&mut game, &mut pad, &b);
+    send(&mut game, &mut pad, &PadState::default());
+    assert_eq!(game.placer.current(), None);
+    let zoom = game.camera.zoom;
+    let rt = PadState {
+        right_trigger: 1.0,
+        ..PadState::default()
+    };
+    for _ in 0..20 {
+        send(&mut game, &mut pad, &rt);
+    }
+    send(&mut game, &mut pad, &PadState::default());
+    frames(&mut game, 30);
+    assert!(game.camera.zoom > zoom, "{} -> {}", zoom, game.camera.zoom);
+    let center = game.camera.center;
+    let left = PadState {
+        left_stick: [-1.0, 0.0],
+        ..PadState::default()
+    };
+    for _ in 0..30 {
+        send(&mut game, &mut pad, &left);
+    }
+    send(&mut game, &mut pad, &PadState::default());
+    assert!(game.camera.center[0] < center[0] - 10.0);
+    let _ = std::fs::remove_dir_all(&dir);
+}
