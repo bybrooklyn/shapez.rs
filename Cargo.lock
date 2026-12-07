@@ -2629,6 +2629,7 @@ dependencies = [
 name = "shapez-web"
 version = "0.0.1"
 dependencies = [
+ "js-sys",
  "shapez-app",
  "wasm-bindgen",
  "winit",

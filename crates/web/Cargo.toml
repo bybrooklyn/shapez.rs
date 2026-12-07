@@ -14,5 +14,6 @@ crate-type = ["cdylib", "rlib"]
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 shapez-app = { path = "../app" }
+js-sys = "0.3"
 winit = "0.30"
 wasm-bindgen = "0.2"

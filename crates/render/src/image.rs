@@ -544,8 +544,10 @@ impl Image {
 #[allow(clippy::too_many_arguments)]
 fn rounded_rect_coverage(px: f32, py: f32, x: f32, y: f32, w: f32, h: f32, radius: f32) -> f32 {
     let r = radius.min(w / 2.0).min(h / 2.0).max(0.0);
-    let cx = px.clamp(x + r, x + w - r);
-    let cy = py.clamp(y + r, y + h - r);
+    // With `r` at half the width, `x + w - r` can round a hair below
+    // `x + r`, which `clamp` refuses.
+    let cx = px.clamp(x + r, (x + w - r).max(x + r));
+    let cy = py.clamp(y + r, (y + h - r).max(y + r));
     let (dx, dy) = (px - cx, py - cy);
     // Signed distance: negative inside.
     let d = if r > 0.0

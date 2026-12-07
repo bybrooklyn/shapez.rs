@@ -222,7 +222,13 @@ impl Shell {
         let settings = AppSettings::load(&dir);
         crate::input::keymap::set_overrides(&settings.keybinding_overrides);
         set_ui_scale(settings.ui_scale() as f32);
-        let requests = vec![ShellRequest::Fullscreen(settings.bool("fullscreen"))];
+        // A page may only go fullscreen on a click, so the web build waits
+        // for the setting to be switched.
+        let requests = if cfg!(target_arch = "wasm32") {
+            Vec::new()
+        } else {
+            vec![ShellRequest::Fullscreen(settings.bool("fullscreen"))]
+        };
         Shell {
             screen: Screen::Empty,
             dir,

@@ -333,7 +333,7 @@ pub struct Audio {
     rate: u32,
     /// Sounds asked for while the effects were still loading (the press
     /// that opened the device is one), with when.
-    waiting: Vec<(Sound, std::time::Instant)>,
+    waiting: Vec<(Sound, web_time::Instant)>,
     music: Option<(Music, rodio::Sink)>,
     /// A music file still loading.
     loading: Option<(Music, Receiver<Option<MusicSource>>)>,
@@ -421,7 +421,7 @@ impl Audio {
         let Some(stream) = &self.stream else {
             return;
         };
-        let now = std::time::Instant::now();
+        let now = web_time::Instant::now();
         let Some(effects) = self.effects.get() else {
             self.waiting.extend(sounds.into_iter().map(|s| (s, now)));
             return;

@@ -17,7 +17,15 @@ mod web {
     #[wasm_bindgen(start)]
     pub fn start() {
         std::panic::set_hook(Box::new(|info| {
-            web_sys_log(&format!("shapez.rs panicked: {info}"));
+            // The page's stack holds the Rust functions' names, for a report.
+            if let Ok(error) = js_sys::Reflect::get(&js_sys::global(), &"Error".into()) {
+                let _ = js_sys::Reflect::set(&error, &"stackTraceLimit".into(), &40.into());
+            }
+            let stack = js_sys::Reflect::get(&js_sys::Error::new(""), &"stack".into())
+                .ok()
+                .and_then(|v| v.as_string())
+                .unwrap_or_default();
+            web_sys_log(&format!("shapez.rs panicked: {info}\n{stack}"));
         }));
         let event_loop = match EventLoop::new() {
             Ok(l) => l,

@@ -240,6 +240,15 @@ impl App {
 
 /// The GPU, the renderer and the game for `window`.
 async fn start(window: Arc<Window>, options: WindowOptions) -> Result<Running, String> {
+    // In a browser that has `navigator.gpu` but no adapter behind it (WebGPU
+    // switched off or blocklisted for the GPU), a plain instance takes
+    // WebGPU and then finds nothing; this one falls back to WebGL 2.
+    #[cfg(target_arch = "wasm32")]
+    let instance = wgpu::util::new_instance_with_webgpu_detection(
+        wgpu::InstanceDescriptor::new_without_display_handle(),
+    )
+    .await;
+    #[cfg(not(target_arch = "wasm32"))]
     let instance = wgpu::Instance::default();
     let surface = instance
         .create_surface(window.clone())

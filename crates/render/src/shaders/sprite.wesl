@@ -7,8 +7,11 @@ import package::transform::{Globals, to_clip};
 @group(0) @binding(0) var<uniform> globals: Globals;
 @group(0) @binding(1) var atlas: texture_2d<f32>;
 @group(0) @binding(2) var atlas_sampler: sampler;
-// For pixel art drawn with image smoothing off (the map overview).
+// For pixel art drawn with image smoothing off (the map overview). The
+// atlas is bound twice, once for each sampler: WebGL 2 (GLSL) pairs a
+// texture with a single sampler.
 @group(0) @binding(3) var nearest_sampler: sampler;
+@group(0) @binding(4) var atlas_crisp: texture_2d<f32>;
 
 struct Instance {
     // Quad center and half extents, before rotation.
@@ -56,7 +59,7 @@ fn vs_main(@builtin(vertex_index) vertex: u32, instance: Instance) -> VertexOut 
 fn fs_main(in: VertexOut) -> @location(0) vec4f {
     // Both samples run so the derivatives stay in uniform control flow.
     let filtered = textureSample(atlas, atlas_sampler, in.uv);
-    let crisp = textureSample(atlas, nearest_sampler, in.uv);
+    let crisp = textureSample(atlas_crisp, nearest_sampler, in.uv);
     let color = select(filtered, crisp, (in.flags & 2u) != 0u) * in.color;
     // invert(1) on premultiplied color: rgb' = a - rgb.
     return select(color, vec4f(color.a - color.rgb, color.a), (in.flags & 4u) != 0u);
