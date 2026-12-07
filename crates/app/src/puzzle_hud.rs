@@ -13,6 +13,7 @@ use shapez_sim::World;
 use shapez_sim::puzzle::PuzzleMeta;
 
 use crate::hud::{BODY_TEXT, GREEN, Hud, S, Ui, layout_rich_text, text_line};
+use crate::press::Amounts;
 
 /// `$colorBlueBright`, `.styledButton`'s background.
 const BLUE: Rgba = Rgba::from_rgba(74, 151, 223, 1.0);
@@ -64,7 +65,7 @@ pub enum AfterCompletion {
 }
 
 /// A clickable part.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Target {
     Back,
     ZoneWidth(i32),
@@ -105,6 +106,8 @@ pub struct PuzzleHud {
     pub completion: Option<Completion>,
     pub dark: bool,
     pressed: Option<Target>,
+    /// The buttons' eased hovers and presses.
+    fx: crate::press::Fx<Target>,
 }
 
 /// Where the parts are this frame.
@@ -438,6 +441,16 @@ impl PuzzleHud {
             || l.panel.is_some_and(|p| p.contains(pos[0], pos[1]))
     }
 
+    /// CE's click detectors cancel a press when the pointer leaves the
+    /// element: no click, even if it comes back before the release.
+    pub fn mouse_move(&mut self, canvas: &Canvas, world: &World, pos: [f32; 2]) {
+        if let Some(p) = self.pressed
+            && self.target_at(canvas, world, pos) != Some(p)
+        {
+            self.pressed = None;
+        }
+    }
+
     pub fn mouse_down(&mut self, canvas: &Canvas, world: &World, pos: [f32; 2]) -> bool {
         let target = self.target_at(canvas, world, pos);
         self.pressed = target;
@@ -530,19 +543,35 @@ impl PuzzleHud {
         let l = self.layout(canvas, world);
         let hover =
             |t: Target| mouse.is_some_and(|m| l.rect(t).is_some_and(|r| r.contains(m[0], m[1])));
+        // The back, review and next buttons ease `opacity` and `transform`
+        // over 0.12s; the styled buttons ease only their `opacity` and
+        // press at once.
+        let fx = |t: Target| {
+            use crate::press::Timing;
+            let timing = match t {
+                Target::Back | Target::Review | Target::Next => Timing::EASED,
+                _ => Timing::STYLED,
+            };
+            self.fx
+                .get(&t, hover(t), self.pressed == Some(t), timing, now)
+        };
         if !ui_hidden {
-            self.draw_parts(canvas, &ui, world, &l, &hover);
+            self.draw_parts(canvas, &ui, world, &l, &fx);
         }
         if let Some(c) = &self.completion {
-            self.draw_completion(canvas, &ui, c, &hover, now);
+            self.draw_completion(canvas, &ui, c, &fx, now);
         }
     }
 
-    fn pressed_scale(&self, canvas: &mut Canvas, start: usize, target: Target, rect: Rect) {
-        // `.pressed { transform: scale(0.95) }`.
-        if self.pressed == Some(target) {
-            let (cx, cy) = rect.center();
-            canvas.list.scale_from(start, cx, cy, 0.95);
+    /// `.pressed { transform: scale(0.95) }`, eased.
+    fn pressed_scale(canvas: &mut Canvas, start: usize, a: Amounts, rect: Rect) {
+        crate::press::scale_drawn(canvas, start, rect, a.scale(0.95));
+    }
+
+    /// `.styledButton.pressed`: 98%, at once.
+    fn styled_press(canvas: &mut Canvas, start: usize, a: Amounts, rect: Rect) {
+        if a.press > 0.0 {
+            crate::press::scale_drawn(canvas, start, rect, 0.98);
         }
     }
 
@@ -552,11 +581,11 @@ impl PuzzleHud {
         ui: &Ui,
         world: &World,
         l: &Layout,
-        hover: &dyn Fn(Target) -> bool,
+        fx: &dyn Fn(Target) -> Amounts,
     ) {
         let r = |v: f32| ui.r(v);
         let dark = self.dark;
-        let opacity = |t: Target| if hover(t) { 0.9 } else { 1.0 };
+        let opacity = |t: Target| fx(t).hover_mix(1.0, 0.9);
         // Back button: `state_back_button.png` at 1.5rem, inverted in the
         // dark theme.
         if let Some(b) = l.rect(Target::Back) {
@@ -577,7 +606,7 @@ impl PuzzleHud {
             if dark {
                 canvas.list.invert_from(start);
             }
-            self.pressed_scale(canvas, start, Target::Back, b);
+            Self::pressed_scale(canvas, start, fx(Target::Back), b);
         }
         // The DLC logo: 12rem x 4rem at (4rem, 0.7rem), `contain`.
         {
@@ -641,7 +670,7 @@ impl PuzzleHud {
             if dark {
                 canvas.list.invert_from(start);
             }
-            self.pressed_scale(canvas, start, target, b);
+            Self::pressed_scale(canvas, start, fx(target), b);
         }
         if world.mode.is_editor() {
             // `#ingame_HUD_PuzzleEditorTitle`: `Heading`, uppercase, centered
@@ -708,7 +737,7 @@ impl PuzzleHud {
                 heading.with_alpha(0.5),
                 Align::Center,
             );
-            self.draw_metadata(canvas, ui, meta, hover);
+            self.draw_metadata(canvas, ui, meta, fx);
         }
         if let Some(panel) = l.panel {
             canvas.rounded_rect(S, panel, r(0.6), HUD_BG);
@@ -769,6 +798,7 @@ impl PuzzleHud {
                     _ => continue,
                 };
                 let o = opacity(*target);
+                let start = canvas.list.len();
                 canvas.rounded_rect(S, *rect, r(0.48), BLUE.with_alpha(o));
                 let line = if size > small { r(1.7) } else { r(1.3) };
                 text_line(
@@ -782,6 +812,7 @@ impl PuzzleHud {
                     Rgba::WHITE.with_alpha(o),
                     Align::Center,
                 );
+                Self::styled_press(canvas, start, fx(*target), *rect);
             }
         }
     }
@@ -791,7 +822,7 @@ impl PuzzleHud {
         canvas: &mut Canvas,
         ui: &Ui,
         meta: &PuzzleMeta,
-        hover: &dyn Fn(Target) -> bool,
+        fx: &dyn Fn(Target) -> Amounts,
     ) {
         let r = |v: f32| ui.r(v);
         let Some(m) = Self::metadata_layout(canvas, ui, Some(meta)) else {
@@ -869,7 +900,9 @@ impl PuzzleHud {
                 ACCENT_DARK,
             ),
         ] {
-            let o = if hover(target) { 0.9 } else { 1.0 };
+            let a = fx(target);
+            let o = a.hover_mix(1.0, 0.9);
+            let start = canvas.list.len();
             canvas.rounded_rect(S, rect, r(0.48), bg.with_alpha(o));
             let line = if size < r(1.0) { r(0.9) } else { r(1.3) };
             text_line(
@@ -883,6 +916,7 @@ impl PuzzleHud {
                 Rgba::WHITE.with_alpha(o),
                 Align::Center,
             );
+            Self::styled_press(canvas, start, a, rect);
         }
     }
 
@@ -949,7 +983,7 @@ impl PuzzleHud {
         canvas: &mut Canvas,
         ui: &Ui,
         c: &Completion,
-        hover: &dyn Fn(Target) -> bool,
+        fx: &dyn Fn(Target) -> Amounts,
         now: f64,
     ) {
         let r = |v: f32| ui.r(v);
@@ -992,12 +1026,11 @@ impl PuzzleHud {
         // The heart: a 6rem circle, 0.4 opacity until liked (0.5 hovered),
         // red once liked with a pop.
         let like_start = canvas.list.len();
+        let like = fx(Target::Like);
         let alpha = if c.liked {
             1.0
-        } else if hover(Target::Like) {
-            0.5
         } else {
-            0.4
+            like.hover_mix(0.4, 0.5)
         };
         if c.liked {
             canvas.rounded_rect(S, d.like, r(3.0), RED);
@@ -1023,14 +1056,20 @@ impl PuzzleHud {
                 &[(0.0, 0.0), (0.5, 1.2), (1.0, 1.0)],
                 ((now - c.liked_at) / 0.3) as f32,
             );
-            let (cx, cy) = d.like.center();
-            canvas.list.scale_from(like_start, cx, cy, k);
+            // `.pressed`: `animation: none`, so a press ends the pop.
+            if like.press == 0.0 {
+                let (cx, cy) = d.like.center();
+                canvas.list.scale_from(like_start, cx, cy, k);
+            }
         }
+        Self::styled_press(canvas, like_start, like, d.like);
         let labels = self.completion_buttons();
         for (i, (rect, label)) in d.buttons.iter().zip(&labels).enumerate() {
             let target = [Target::Continue, Target::Menu, Target::CompleteNext][i];
             let bg = if i == 2 { GREEN } else { Rgba::hex(0x555555) };
-            let o = if hover(target) { 0.9 } else { 1.0 };
+            let a = fx(target);
+            let o = a.hover_mix(1.0, 0.9);
+            let start = canvas.list.len();
             canvas.rounded_rect(S, *rect, r(0.48), bg.with_alpha(o));
             text_line(
                 canvas,
@@ -1043,6 +1082,7 @@ impl PuzzleHud {
                 Rgba::WHITE.with_alpha(o),
                 Align::Center,
             );
+            Self::styled_press(canvas, start, a, *rect);
         }
         let swing = crate::hud::keyframes(
             &[(0.0, -100.0), (0.5, 5.0), (0.75, -2.0), (1.0, 0.0)],

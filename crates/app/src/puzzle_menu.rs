@@ -473,7 +473,7 @@ enum Content {
     Puzzles,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Target {
     /// The header's `h1` (back button and title).
     Back,
@@ -489,6 +489,21 @@ enum Target {
     Puzzle(usize),
     Delete(usize),
     ScrollThumb,
+}
+
+/// Whether a target has a click detector (`trackClicks`): it plays the
+/// click on touchdown, presses to 98% and cancels when the pointer leaves.
+fn tracked(t: Target) -> bool {
+    matches!(
+        t,
+        Target::Back
+            | Target::Load
+            | Target::Create
+            | Target::Root(_)
+            | Target::Sub(_)
+            | Target::Puzzle(_)
+            | Target::Delete(_)
+    )
 }
 
 /// The search form's parts.
@@ -544,6 +559,8 @@ pub struct PuzzleMenuScreen {
     open_select: Option<usize>,
     hovered: Option<Target>,
     pressed: Option<Option<Target>>,
+    /// The buttons' eased hovers.
+    fx: crate::press::Fx<Target>,
     pub mouse: Option<[f32; 2]>,
     held: HashSet<Key>,
     clipboard: Option<crate::clipboard::Clipboard>,
@@ -580,6 +597,7 @@ impl PuzzleMenuScreen {
             open_select: None,
             hovered: None,
             pressed: None,
+            fx: Default::default(),
             mouse: None,
             held: HashSet::new(),
             clipboard: None,
@@ -1170,11 +1188,23 @@ impl PuzzleMenuScreen {
         } else {
             self.hovered = self.target_at(canvas, pos);
         }
+        // CE's click detectors cancel a press when the pointer leaves the
+        // element: no click, even if it comes back before the release.
+        // The search form's native submit button doesn't.
+        if let Some(Some(p)) = self.pressed
+            && tracked(p)
+            && self.hovered != Some(p)
+        {
+            self.pressed = None;
+        }
     }
 
     pub fn mouse_left(&mut self) {
         self.mouse = None;
         self.hovered = None;
+        if matches!(self.pressed, Some(Some(p)) if tracked(p)) {
+            self.pressed = None;
+        }
     }
 
     pub fn mouse_down(
@@ -1396,13 +1426,20 @@ impl PuzzleMenuScreen {
             .mouse
             .filter(|_| !self.dialogs.is_open() && self.scroll_drag.is_none());
         let hover = |t: Target| mouse.is_some() && self.hovered == Some(t);
+        let held = |t: Target| !self.dialogs.is_open() && self.pressed == Some(Some(t));
+        // `.styledButton`: `opacity` eased over 0.12s.
+        let fx = |t: Target| {
+            self.fx
+                .get(&t, hover(t), held(t), crate::press::Timing::STYLED, now)
+        };
         canvas.fill(
             S,
             Rect::new(0.0, 0.0, ui.w, ui.h),
             if dark { PAGE_DARK } else { PAGE_LIGHT },
         );
 
-        // The header.
+        // The header. Its click detector is on the whole `h1`.
+        let header_start = canvas.list.len();
         let icon = l.back.w * 0.7;
         if let Some(img) = canvas
             .assets
@@ -1431,35 +1468,42 @@ impl PuzzleMenuScreen {
             if dark { TITLE_DARK } else { TITLE_LIGHT },
             Align::Left,
         );
-        let header_button =
-            |canvas: &mut Canvas, rect: Rect, label: &str, bg: Rgba, hovered: bool| {
-                let a = if hovered { 0.9 } else { 1.0 };
-                canvas.rounded_rect(S, rect, r(0.48), bg.with_alpha(a));
-                text_line(
-                    canvas,
-                    &label.to_uppercase(),
-                    rect.x + rect.w / 2.0,
-                    rect.y + r(0.3),
-                    r(1.8),
-                    r(1.4),
-                    false,
-                    Rgba::WHITE.with_alpha(a),
-                    Align::Center,
-                );
-            };
+        if held(Target::Back) {
+            crate::press::scale_drawn(canvas, header_start, l.h1, 0.98);
+        }
+        let header_button = |canvas: &mut Canvas, rect: Rect, label: &str, bg: Rgba, t: Target| {
+            let fx = fx(t);
+            let a = fx.hover_mix(1.0, 0.9);
+            let start = canvas.list.len();
+            canvas.rounded_rect(S, rect, r(0.48), bg.with_alpha(a));
+            text_line(
+                canvas,
+                &label.to_uppercase(),
+                rect.x + rect.w / 2.0,
+                rect.y + r(0.3),
+                r(1.8),
+                r(1.4),
+                false,
+                Rgba::WHITE.with_alpha(a),
+                Align::Center,
+            );
+            if held(t) {
+                crate::press::scale_drawn(canvas, start, rect, 0.98);
+            }
+        };
         header_button(
             canvas,
             l.load,
             &t("puzzleMenu.loadPuzzle"),
             BLUE,
-            hover(Target::Load),
+            Target::Load,
         );
         header_button(
             canvas,
             l.create,
             &format!("+ {}", t("puzzleMenu.createPuzzle")),
             GREEN,
-            hover(Target::Create),
+            Target::Create,
         );
 
         // `.content`.
@@ -1473,7 +1517,7 @@ impl PuzzleMenuScreen {
                         first: bool,
                         last: bool,
                         active: bool,
-                        hovered: bool,
+                        target: Target,
                         root: bool| {
             let (bg, fg) = if active {
                 (BLUE, Rgba::WHITE)
@@ -1482,10 +1526,16 @@ impl PuzzleMenuScreen {
             } else {
                 (ACCENT_BRIGHT, ACCENT_DARK)
             };
-            // `opacity: 0.9` on hover, over the box's background.
-            let a = if hovered && !active { 0.9 } else { 1.0 };
+            // `opacity: 0.9` on hover, eased over 0.12s, over the box's
+            // background (`opacity: 1 !important` while active).
+            let a = if active {
+                1.0
+            } else {
+                fx(target).hover_mix(1.0, 0.9)
+            };
             let bg = mix(bg, content_bg, a);
             let fg = mix(fg, content_bg, a);
+            let start = canvas.list.len();
             canvas.rounded_rect_corners(S, rect, r(0.6), [first, last, last, first], bg);
             let (line, size) = if root {
                 (r(2.1), r(1.6))
@@ -1504,6 +1554,9 @@ impl PuzzleMenuScreen {
                 fg,
                 Align::Center,
             );
+            if held(target) {
+                crate::press::scale_drawn(canvas, start, rect, 0.98);
+            }
         };
         for (i, rect) in l.roots.iter().enumerate() {
             category(
@@ -1513,7 +1566,7 @@ impl PuzzleMenuScreen {
                 i == 0,
                 i == NAVIGATION.len() - 1,
                 self.active_root == Some(i),
-                hover(Target::Root(i)),
+                Target::Root(i),
                 true,
             );
         }
@@ -1526,12 +1579,13 @@ impl PuzzleMenuScreen {
                 i == 0,
                 i == self.sub_buttons.len() - 1,
                 self.active_category == c,
-                hover(Target::Sub(i)),
+                Target::Sub(i),
                 false,
             );
         }
         if let Some(f) = &l.form {
-            self.draw_search_form(canvas, &ui, f, hover(Target::Submit), now);
+            let submit = fx(Target::Submit).hover_mix(1.0, 0.9);
+            self.draw_search_form(canvas, &ui, f, submit, now);
         }
 
         // `.puzzles`.
@@ -1556,7 +1610,8 @@ impl PuzzleMenuScreen {
                     }
                     let index = self.puzzles.iter().position(|q| q.id == p.id).unwrap_or(0);
                     let hovered = hover(Target::Puzzle(index)) || hover(Target::Delete(index));
-                    self.draw_card(canvas, &ui, card, p, hovered, text, fade);
+                    let pressed = (held(Target::Puzzle(index)), held(Target::Delete(index)));
+                    self.draw_card(canvas, &ui, card, p, hovered, pressed, text, fade);
                 }
             }
         }
@@ -1625,7 +1680,7 @@ impl PuzzleMenuScreen {
         canvas: &mut Canvas,
         ui: &Ui,
         f: &FormLayout,
-        submit_hover: bool,
+        submit_opacity: f32,
         now: f64,
     ) {
         let r = |v: f32| ui.r(v);
@@ -1761,7 +1816,7 @@ impl PuzzleMenuScreen {
             Align::Left,
         );
         // The submit button: `padding: 0.7rem 1rem 0.5rem`.
-        let a = if submit_hover { 0.9 } else { 1.0 };
+        let a = submit_opacity;
         canvas.rounded_rect(S, f.submit, r(0.48), BLUE.with_alpha(a));
         text_line(
             canvas,
@@ -1784,9 +1839,13 @@ impl PuzzleMenuScreen {
         card: Rect,
         p: &PuzzleMeta,
         hovered: bool,
+        (pressed, delete_pressed): (bool, bool),
         text: Rgba,
         fade: f32,
     ) {
+        // `.pressed`: `animation: none`, so a press ends the fade-in.
+        let fade = if pressed { 1.0 } else { fade };
+        let card_start = canvas.list.len();
         let r = |v: f32| ui.r(v);
         let dark = self.dark;
         let dpr = canvas.dpr;
@@ -1949,7 +2008,13 @@ impl PuzzleMenuScreen {
                     Rect::new(cx - size / 2.0, cy - size / 2.0, size, size),
                     Rgba::WHITE.with_alpha(0.7 * fade),
                 );
+                if delete_pressed {
+                    crate::press::scale_drawn(canvas, canvas.list.len() - 1, d, 0.98);
+                }
             }
+        }
+        if pressed {
+            crate::press::scale_drawn(canvas, card_start, card, 0.98);
         }
     }
 }

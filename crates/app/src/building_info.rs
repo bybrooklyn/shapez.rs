@@ -478,7 +478,6 @@ fn draw_info(
 }
 
 #[allow(clippy::too_many_arguments)]
-#[allow(clippy::too_many_arguments)]
 fn draw_variants(
     canvas: &mut Canvas,
     ui: &Ui,

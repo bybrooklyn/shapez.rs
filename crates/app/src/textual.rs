@@ -46,7 +46,7 @@ pub enum TextualAction {
 }
 
 /// Something on the screen that takes the pointer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Target {
     Back,
     /// `.resetBindings`.
@@ -189,6 +189,8 @@ pub struct TextualScreen {
     scroll: f32,
     hovered: Option<Target>,
     pressed: Option<Option<Target>>,
+    /// The reset-all button's eased hover.
+    fx: crate::press::Fx<Target>,
     /// The scrollbar thumb being dragged: the pointer's y and the scroll
     /// when it was pressed.
     scroll_drag: Option<(f32, f32)>,
@@ -212,6 +214,7 @@ impl TextualScreen {
             scroll: 0.0,
             hovered: None,
             pressed: None,
+            fx: Default::default(),
             scroll_drag: None,
             editing: None,
             mouse: None,
@@ -594,11 +597,21 @@ impl TextualScreen {
         } else {
             self.target_at(canvas, pos)
         };
+        // CE's click detectors cancel a press when the pointer leaves the
+        // element: no click, even if it comes back before the release.
+        if let Some(Some(p)) = self.pressed
+            && self.hovered != Some(p)
+        {
+            self.pressed = None;
+        }
     }
 
     pub fn mouse_left(&mut self, _now: f64) {
         self.mouse = None;
         self.hovered = None;
+        if matches!(self.pressed, Some(Some(t)) if t != Target::ScrollThumb) {
+            self.pressed = None;
+        }
     }
 
     pub fn mouse_down(
@@ -806,6 +819,8 @@ impl TextualScreen {
         let mouse = self.mouse.filter(|_| !self.dialogs.is_open());
 
         // The header: the back button (`70%` of its box) and the title.
+        // Its click detector is on the whole `h1`, which presses to 98%.
+        let header_start = canvas.list.len();
         let icon = l.back.w * 0.7;
         if let Some(img) = canvas
             .assets
@@ -834,6 +849,11 @@ impl TextualScreen {
             p.title,
             Align::Left,
         );
+        if !self.dialogs.is_open() && self.pressed == Some(Some(Target::Back)) {
+            let title_w = canvas.measure(S, &self.title().to_uppercase(), r(2.5), false);
+            let h1 = Rect::new(l.back.x, l.back.y, l.title_x + title_w - l.back.x, l.back.h);
+            crate::press::scale_drawn(canvas, header_start, h1, 0.98);
+        }
 
         // `.content` (transparent on the about page).
         if self.page != Page::About {
@@ -843,7 +863,7 @@ impl TextualScreen {
         canvas.list.clip = Some(l.content);
         let dy = -self.scroll;
         match self.page {
-            Page::Keybindings => self.draw_keybindings(canvas, &ui, &l, p, dark, mouse, dy),
+            Page::Keybindings => self.draw_keybindings(canvas, &ui, &l, p, dark, mouse, dy, now),
             Page::Mods => {
                 // `.noModsMessage`, centered in the grid.
                 text_line(
@@ -892,6 +912,7 @@ impl TextualScreen {
         dark: bool,
         mouse: Option<[f32; 2]>,
         dy: f32,
+        now: f64,
     ) {
         let r = |v: f32| ui.r(v);
         let dpr = canvas.dpr;
@@ -914,16 +935,25 @@ impl TextualScreen {
             );
         }
         let button = shift(button);
-        let pressed = matches!(self.pressed, Some(Some(Target::ResetAll)))
-            && mouse.is_some_and(|m| button.contains(m[0], m[1]));
+        let held = |t: Target| !self.dialogs.is_open() && self.pressed == Some(Some(t));
+        let pressed = held(Target::ResetAll);
         let b = if pressed {
             scale_rect(button, 0.98)
         } else {
             button
         };
         let hovered = self.hovered == Some(Target::ResetAll) && mouse.is_some();
-        // `.styledButton:hover`: `opacity: 0.9`.
-        let a = if hovered { 0.9 } else { 1.0 };
+        // `.styledButton:hover`: `opacity: 0.9`, eased over 0.12s.
+        let a = self
+            .fx
+            .get(
+                &Target::ResetAll,
+                hovered,
+                pressed,
+                crate::press::Timing::STYLED,
+                now,
+            )
+            .hover_mix(1.0, 0.9);
         canvas.rounded_rect(S, b, r(0.48) * b.w / button.w, BLUE.with_alpha(a));
         text_line(
             canvas,
@@ -989,11 +1019,23 @@ impl TextualScreen {
                         Align::Center,
                     );
                     let changed = keymap::override_of(m.id).is_some();
-                    for (rect, icon, enabled) in [
-                        (edit, "icons/edit_key.png", !m.builtin),
-                        (reset, "icons/reset_key.png", !m.builtin && changed),
+                    for (rect, icon, enabled, target) in [
+                        (edit, "icons/edit_key.png", !m.builtin, Target::Edit(i)),
+                        (
+                            reset,
+                            "icons/reset_key.png",
+                            !m.builtin && changed,
+                            Target::ResetOne(i),
+                        ),
                     ] {
+                        // `.styledButton.pressed`: 98%, at once (its
+                        // `opacity: 0.9` already matches the hover's).
                         let rect = shift(rect);
+                        let rect = if enabled && held(target) {
+                            scale_rect(rect, 0.98)
+                        } else {
+                            rect
+                        };
                         // `background: center / 40%` of the button's box.
                         let w = rect.w * 0.4;
                         // Both icons are square.

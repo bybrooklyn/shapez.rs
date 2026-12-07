@@ -1272,6 +1272,9 @@ impl Game {
             let overview = self.map_overview();
             let canvas = Canvas::new(&mut self.scratch, &mut self.assets, self.camera, self.dpr);
             self.settings_menu.mouse_move(&canvas, pos);
+            if let Some(p) = &mut self.puzzle {
+                p.mouse_move(&canvas, &self.world, pos);
+            }
             self.hud.mouse_move(
                 &canvas,
                 pos,

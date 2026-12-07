@@ -345,6 +345,13 @@ impl SettingsScreen {
         canvas.measure(S, &label.to_uppercase(), ui.r(1.4), false) + ui.r(2.0)
     }
 
+    /// The header's `h1`: the back button and the title.
+    fn header(canvas: &Canvas, l: &Layout) -> Rect {
+        let size = (l.back.h / 3.0) * 2.5;
+        let title_w = canvas.measure(S, &T::title().to_uppercase(), size, false);
+        Rect::new(l.back.x, l.back.y, l.title_x + title_w - l.back.x, l.back.h)
+    }
+
     fn layout(&self, canvas: &Canvas, ui: &Ui) -> Layout {
         let r = |v: f32| ui.r(v);
         // `body`: `padding: 3.2rem`; the header bar is `3rem` high.
@@ -531,7 +538,8 @@ impl SettingsScreen {
         let ui = Ui::new(canvas.camera.viewport);
         let l = self.layout(canvas, &ui);
         let inside = |r: &Rect| r.contains(pos[0], pos[1]);
-        if inside(&l.back) {
+        // The whole `h1` (button and title) goes back.
+        if inside(&l.back) || inside(&Self::header(canvas, &l)) {
             return Some(Target::Back);
         }
         for (t, r) in &l.sidebar_buttons {
@@ -585,11 +593,21 @@ impl SettingsScreen {
         } else {
             self.target_at(canvas, pos)
         };
+        // CE's click detectors cancel a press when the pointer leaves the
+        // element: no click, even if it comes back before the release.
+        if let Some(Some(p)) = self.pressed
+            && target != Some(p)
+        {
+            self.pressed = None;
+        }
         self.set_hover(target, now);
     }
 
     pub fn mouse_left(&mut self, now: f64) {
         self.mouse = None;
+        if matches!(self.pressed, Some(Some(t)) if t != Target::ScrollThumb) {
+            self.pressed = None;
+        }
         self.set_hover(None, now);
     }
 
@@ -853,12 +871,13 @@ impl SettingsScreen {
         };
         canvas.fill(S, Rect::new(0.0, 0.0, ui.w, ui.h), p.page);
         let mouse = self.mouse.filter(|_| !self.dialogs.is_open());
-        let pressed = |t: Target, rect: Rect| {
-            matches!(self.pressed, Some(Some(p)) if p == t)
-                && mouse.is_some_and(|m| rect.contains(m[0], m[1]))
+        let pressed = |t: Target, _rect: Rect| {
+            !self.dialogs.is_open() && matches!(self.pressed, Some(Some(p)) if p == t)
         };
 
         // The header: the back button (`70%` of its box) and the title.
+        // Its click detector is on the whole `h1`, which presses to 98%.
+        let header_start = canvas.list.len();
         let icon = l.back.w * 0.7;
         if let Some(img) = canvas
             .assets
@@ -887,6 +906,10 @@ impl SettingsScreen {
             p.title,
             Align::Left,
         );
+        if pressed(Target::Back, l.back) {
+            let h1 = Self::header(canvas, &l);
+            crate::press::scale_drawn(canvas, header_start, h1, 0.98);
+        }
 
         // `.container .content`.
         canvas.rounded_rect(S, l.container, r(0.6), p.container);
