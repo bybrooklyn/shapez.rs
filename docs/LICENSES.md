@@ -13,13 +13,20 @@ Edition and retains upstream's license and attribution.
   `fb1717a6878466b7864dbf64934cf9200a6a06da` (submodule
   `upstream/shapez-community-edition/`). Original: shapez.io by tobspr Games.
   Copyright and contributor attribution are preserved via the retained submodule
-  (its `LICENSE` and full git history).
+  (its `LICENSE` and full git history). The submodule is only needed to
+  record test fixtures; building and playing use the copies below.
 
 ## Assets
 
-- **Sprites, icons and UI pictures** — upstream's `res/` (GPL-3.0, part of
-  shapez CE). The game loads them at run time from the submodule (or
-  `$SHAPEZ_UPSTREAM`); none are copied into this repository.
+- **Sprites, UI pictures, sound effects and translations** — copied from
+  upstream at the pinned commit into `crates/render/assets/` (`res/`,
+  `res_raw/sprites`, `res_raw/sounds/sfx`, `translations/`, same paths as in
+  CE) and built into the binary. They are part of shapez CE and under its
+  GPL-3.0; CE gives them no separate terms. Only the files the game loads
+  are copied (the PNG, GIF and SVG pictures, the WAV effects and the YAML
+  strings), about 21 MB.
+- **Music** — not copied (140 MB). The game plays CE's music if the files
+  are in a `music` folder next to it or in the submodule.
 - **Barlow Regular** (`crates/render/assets/fonts/Barlow-Regular.ttf`) —
   upstream's `GameFont.woff2`, converted to TTF. SIL Open Font License 1.1,
   © The Barlow Project Authors.
@@ -29,7 +36,6 @@ Edition and retains upstream's license and attribution.
   license asks for modified fonts. Bitstream Vera license (© 2003 Bitstream,
   Inc.; DejaVu changes public domain; Arev glyphs © 2006 Tavmjong Bah); the
   full license text is kept in the font's name table.
-- Music, sounds and translations: not used yet.
 
 ## Rust dependencies
 

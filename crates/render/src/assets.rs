@@ -186,14 +186,14 @@ pub const UI_ICONS: &[&str] = &[
     "blueprint_marker_inverted",
 ];
 
-/// Where upstream's checkout is: `$SHAPEZ_UPSTREAM`, else the submodule
-/// next to this crate. Only tools and tests that read files the game
-/// doesn't build in need it; the game reads [`Resources`].
-pub fn upstream_dir() -> PathBuf {
+/// Where CE's resource files are on disk: `$SHAPEZ_UPSTREAM`, else the
+/// copy in this crate's `assets/` (laid out as in CE's repository). The
+/// game itself reads the built-in copy through [`Resources`].
+pub fn resource_dir() -> PathBuf {
     if let Some(dir) = std::env::var_os("SHAPEZ_UPSTREAM") {
         return PathBuf::from(dir);
     }
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../upstream/shapez-community-edition")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("assets")
 }
 
 /// The loaded graphics.

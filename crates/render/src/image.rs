@@ -597,7 +597,7 @@ mod tests {
 
     #[test]
     fn upstreams_tutorial_gif_decodes() {
-        let path = crate::assets::upstream_dir()
+        let path = crate::assets::resource_dir()
             .join("res/ui/interactive_tutorial.noinline/1_1_extractor.gif");
         let frames = Image::load_gif(&path).expect("gif");
         assert!(frames.len() > 10);

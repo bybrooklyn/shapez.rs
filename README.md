@@ -27,10 +27,6 @@ backups. CE's `.bin` saves open, import and export.
 ## Building
 
 ```sh
-git clone --recurse-submodules <repo-url>
-# or, in an existing clone:
-git submodule update --init
-
 # play (opens the newest save, or a new game; --new starts a fresh one)
 cargo run --release -p shapez-app
 
@@ -43,8 +39,13 @@ cargo run --release -p shapez-app -- --repair path/to/savegame.shapez
 
 On Linux, controller support needs libudev's headers to build
 (`libudev-dev` on Debian and Ubuntu, `systemd-devel` on Fedora). The game's
-pictures and sounds are built into `target/release/shapez`, so that one file
-runs from anywhere. The `upstream` submodule is only needed to build it.
+pictures, sounds and translations live in `crates/render/assets` (copied
+from CE) and are built into `target/release/shapez`, so that one file runs
+from anywhere.
+
+CE's music is 140 MB, so it isn't in the repository. Put `menu.wav`,
+`theme-full.mp3` and `puzzle-full.mp3` from CE's `res_raw/sounds/music` in a
+`music` folder next to the program to hear it.
 
 ## Browser
 
@@ -81,10 +82,11 @@ cargo test
 Most of the suite compares the Rust code with fixtures recorded from CE's
 JavaScript, in `tests/fixtures`: shapes, the random number generator, world
 generation, belts, machines, the hub, blueprints, wires, unlocks, saves,
-settings and translations. To record the shape fixture again (needs Node and
-the submodule):
+settings and translations. The tests don't need CE's code. Recording a
+fixture again does, along with Node:
 
 ```sh
+git submodule update --init
 node --import ./tools/oracle/register.mjs tools/oracle/gen_shape_fixture.mjs
 ```
 
@@ -96,7 +98,7 @@ crates/save/    save files and the save folder
 crates/render/  the wgpu renderer and shaders
 crates/app/     the game itself (binary `shapez`)
 crates/web/     the browser build
-upstream/       CE, pinned as a submodule
+upstream/       CE, pinned as a submodule (only for recording fixtures)
 tools/oracle/   runs CE's code in Node to record test fixtures
 tests/fixtures/ the recorded fixtures
 docs/           spec, roadmap, parity list, architecture, performance, licenses

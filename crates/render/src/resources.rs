@@ -1,5 +1,5 @@
-//! Upstream's pictures, built into the binary by `build.rs`, so the game
-//! needs no data files next to it. Setting `SHAPEZ_UPSTREAM` at run time
+//! CE's pictures, sounds and translations (kept in `assets/`), built into
+//! the binary by `build.rs`, so the game needs no data files next to it. Setting `SHAPEZ_UPSTREAM` at run time
 //! reads them from that shapez CE checkout instead (for trying edited art
 //! without rebuilding).
 

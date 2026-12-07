@@ -1,5 +1,6 @@
-//! Compiles the WESL shaders to WGSL, and builds upstream's pictures into
-//! the binary so the game runs from any folder with no data files.
+//! Compiles the WESL shaders to WGSL, and builds CE's pictures, sounds and
+//! translations (copied into `assets/`) into the binary, so the game runs
+//! from any folder with no data files.
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -7,8 +8,8 @@ use std::path::{Path, PathBuf};
 /// Entry-point shaders; modules they import are found by WESL itself.
 const SHADERS: &[&str] = &["sprite", "backdrop"];
 
-/// Folders of upstream's resources the game reads, relative to the
-/// submodule, and the file types kept from them.
+/// Folders of CE's resources the game reads, relative to `assets/` (the
+/// same paths as in CE's repository), and the file types kept from them.
 const EMBEDDED: &[(&str, &[&str])] = &[
     ("res_raw/sprites", &["png"]),
     ("res/ui", &["png", "gif", "svg"]),
@@ -18,7 +19,7 @@ const EMBEDDED: &[(&str, &[&str])] = &[
     ("translations", &["yaml"]),
 ];
 
-/// Single files from upstream's `res` the main menu draws.
+/// Single files from CE's `res` the main menu draws.
 const EMBEDDED_FILES: &[&str] = &["res/logo.png", "res/logo-tobspr-games.svg"];
 
 fn main() {
@@ -35,20 +36,16 @@ fn main() {
 
 fn embed_resources() {
     println!("cargo:rerun-if-env-changed=SHAPEZ_UPSTREAM");
+    // `$SHAPEZ_UPSTREAM` builds from a CE checkout instead.
     let upstream = match std::env::var_os("SHAPEZ_UPSTREAM") {
         Some(dir) => PathBuf::from(dir),
-        None => Path::new(&std::env::var("CARGO_MANIFEST_DIR").unwrap())
-            .join("../../upstream/shapez-community-edition"),
+        None => Path::new(&std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("assets"),
     };
     let mut files = Vec::new();
     for (dir, exts) in EMBEDDED {
         let root = upstream.join(dir);
         if !root.is_dir() {
-            panic!(
-                "upstream's resources are missing at {}: run `git submodule update --init` \
-                 (or set SHAPEZ_UPSTREAM to a shapez CE checkout)",
-                root.display()
-            );
+            panic!("CE's resources are missing at {}", root.display());
         }
         println!("cargo:rerun-if-changed={}", root.display());
         walk(&root, &mut |path| {
@@ -65,7 +62,7 @@ fn embed_resources() {
         println!("cargo:rerun-if-changed={}", path.display());
         let path = path
             .canonicalize()
-            .unwrap_or_else(|_| panic!("upstream's {rel} is missing"));
+            .unwrap_or_else(|_| panic!("CE's {rel} is missing"));
         files.push((rel.to_string(), path));
     }
     files.sort();

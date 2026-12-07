@@ -155,7 +155,9 @@ pub fn take() -> Vec<Sound> {
 }
 
 /// Where the music files may be: `$SHAPEZ_UPSTREAM`'s, a `music` folder
-/// next to the program, then the submodule the program was built from.
+/// next to the program, then the CE submodule if it was checked out. The
+/// music (140 MB) isn't kept in the repository or built in; without it
+/// the game plays silently apart from its sound effects.
 fn music_path(music: Music) -> Option<PathBuf> {
     let mut dirs = Vec::new();
     if let Some(dir) = std::env::var_os("SHAPEZ_UPSTREAM") {
