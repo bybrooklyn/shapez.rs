@@ -21,8 +21,11 @@ use crate::puzzle_menu::{LoginAction, LoginScreen, PuzzleMenuAction, PuzzleMenuS
 use crate::settings_screen::{SettingsAction, SettingsScreen};
 use crate::textual::{Page, TextualAction, TextualScreen};
 
-/// `$mainBgColor`, what shows while a state fades.
+/// `$mainBgColor`, what shows while a state fades (`html`'s background).
 const PAGE_BG: Rgba = Rgba::hex(0xdee1ea);
+/// `$darkModeGameBackground`: `html`'s background in the dark theme
+/// (`html[data-theme="dark"]`), so a fade there goes dark, not light.
+const DARK_PAGE_BG: Rgba = Rgba::hex(0x535866);
 /// Each half of a state change, in seconds.
 const FADE_SECONDS: f64 = 0.2;
 
@@ -1159,6 +1162,7 @@ impl Shell {
     /// Builds this frame's draw list (see [`Shell::list`]).
     pub fn draw(&mut self) {
         let fade = self.fade_amount();
+        let page_bg = self.page_background();
         self.list.clear();
         let list = match &mut self.screen {
             Screen::Game(g) => {
@@ -1211,7 +1215,7 @@ impl Shell {
         if fade > 0.0 {
             let [w, h] = self.camera.viewport;
             if list.white.is_some() {
-                list.fill(S, Rect::new(0.0, 0.0, w, h), PAGE_BG.with_alpha(fade));
+                list.fill(S, Rect::new(0.0, 0.0, w, h), page_bg.with_alpha(fade));
             }
         }
         if let Some([x, y]) = self.pad_pointer
@@ -1236,6 +1240,11 @@ impl Shell {
             | Screen::PuzzleMenu(_)
             | Screen::Empty => &self.list,
         }
+    }
+
+    /// The page background a fade shows: `html`'s, which the theme sets.
+    fn page_background(&self) -> Rgba {
+        if self.dark() { DARK_PAGE_BG } else { PAGE_BG }
     }
 
     /// How much of the page background covers the state (0 to 1).
@@ -1777,6 +1786,31 @@ mod tests {
         run(&mut shell, 450.0);
         assert_eq!(shell.state_name(), "menu");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The last thing drawn while a state fades is the page background:
+    /// light in the light theme, `$darkModeGameBackground` in the dark one
+    /// (it faded to near-white in both).
+    #[test]
+    fn a_fade_shows_the_themes_page_background() {
+        for (theme, want) in [("light", PAGE_BG), ("dark", DARK_PAGE_BG)] {
+            let dir = temp_saves(&format!("fade-{theme}"));
+            let mut settings = AppSettings::default();
+            assert!(settings.set("theme", shapez_save::SettingValue::Enum(theme.into())));
+            settings.save(&dir).unwrap();
+            let assets = Assets::load_default().unwrap();
+            let mut shell = Shell::menu(dir.clone(), assets, [1280.0, 720.0], 1.0, 7).unwrap();
+            run(&mut shell, 1000.0);
+            click(&mut shell, "settings");
+            run(&mut shell, 100.0);
+            shell.draw();
+            let last = shell.list().instances.last().expect("drawn");
+            let fade = want.with_alpha(shell.fade_amount()).premultiplied();
+            for (got, want) in last.color.iter().zip(fade) {
+                assert!((got - want).abs() < 1e-4, "{theme}: {:?} vs {fade:?}", last.color);
+            }
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
 
     #[test]
