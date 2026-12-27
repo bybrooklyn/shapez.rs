@@ -20,4 +20,8 @@ mkdir -p "$out"
 wasm-bindgen --target web --no-typescript --out-dir "$out" \
   target/wasm32-unknown-unknown/release/shapez_web.wasm
 cp tools/web/index.html "$out/index.html"
+# The music, streamed by the page's audio element (116 MB, so not built
+# into the module).
+rm -rf target/web/music
+cp -r crates/render/assets/res_raw/sounds/music "$out/music"
 echo "built $out (serve it over HTTP and open index.html)"

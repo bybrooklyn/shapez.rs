@@ -222,10 +222,18 @@ continue. What upstream has that this build lacks is listed in `PARITY.md`.
     `localStorage` in the browser, each file deflated); the clipboard,
     file picker, downloads, link opening and the puzzle API's requests
     have browser versions; the GPU starts asynchronously; sound starts at
-    the first key or click. Checked: `cargo clippy` for wasm32 and a
-    release build. Not yet run in a browser (none in the build machine).
-    Still to do: music in the browser, and saving when the tab closes
-    (autosave covers it until then).
+    the first key or click. Played in Chromium since December 7 (WebGL 2
+    and WebGPU); saves moved to IndexedDB then.
+  - **Browser music and saving on close (2026-12-27):** the music streams
+    from `music/` next to the page through an audio element; the effects,
+    which never played in the browser (their loader needs a thread), are
+    prepared between frames; the game saves when the tab is hidden and
+    when the page goes (winit's `LoopExiting`/`Suspended` on `pagehide`),
+    and database writes still running then are copied to `localStorage`
+    and put back on the next visit. Tried in Chromium (Electron 37,
+    software WebGL 2): before, no music, silent effects and nothing saved
+    on hide, reload or close; after, all three rows of belts built in a
+    test survive hide, reload and close.
 
 ### Done — Phase 2 (renderer, HUD, window: playable) (2026-12-06)
 

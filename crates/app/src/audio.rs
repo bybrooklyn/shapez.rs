@@ -15,8 +15,16 @@
 //! encode keeps. (rodio's own mixer resamples linearly with no filter: the
 //! 96 kHz effects folded back into harsh, clicky noise.) The effects and
 //! the music load on their own threads so nothing stalls a frame.
+//!
+//! The browser build has no threads: its effects are prepared a few at a
+//! time between frames, and its music plays through the page's own audio
+//! element (as CE's Howler does with `html5: true`), streamed from the
+//! `music` folder next to the page, so the 116 MB of mp3 is neither built
+//! in nor decoded in memory. Browsers start sound only after the first
+//! key, click or touch, which is when the window makes its [`Audio`].
 
 use std::cell::RefCell;
+#[cfg(not(target_arch = "wasm32"))]
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, OnceLock};
@@ -159,6 +167,7 @@ pub fn take() -> Vec<Sound> {
 /// (`crates/render/assets/res_raw/sounds/music`, CE's music as its desktop
 /// build ships it). The music (116 MB) isn't built into the program, so a
 /// copy of it moved elsewhere needs the `music` folder next to it.
+#[cfg(not(target_arch = "wasm32"))]
 fn music_path(music: Music) -> Option<PathBuf> {
     let mut dirs = Vec::new();
     if let Some(dir) = std::env::var_os("SHAPEZ_UPSTREAM") {
@@ -180,6 +189,7 @@ fn music_path(music: Music) -> Option<PathBuf> {
 
 /// Reads a file through and drops what it read, so the system has it
 /// cached for the reads that follow.
+#[cfg(not(target_arch = "wasm32"))]
 fn warm_page_cache(path: &std::path::Path) -> std::io::Result<()> {
     use std::io::Read;
     let mut file = std::fs::File::open(path)?;
@@ -366,6 +376,13 @@ pub struct Audio {
     music_volume: f32,
     /// `pageIsVisible`.
     visible: bool,
+    /// Effect files still to prepare between frames (the browser build).
+    unprepared: Vec<(Sound, Vec<u8>)>,
+    /// Effects prepared so far, until all are and they move to `effects`.
+    prepared: Effects,
+    /// The page's audio element playing the music (the browser build).
+    #[cfg(target_arch = "wasm32")]
+    page_music: Option<web_sys::HtmlAudioElement>,
 }
 
 /// `volume=0.2` and `volume=0.15` from `gulp/sounds.js`.
@@ -388,6 +405,7 @@ impl Audio {
         };
         let effects = Arc::new(OnceLock::new());
         let rate = stream.as_ref().map_or(48_000, |s| s.config().sample_rate());
+        let mut unprepared = Vec::new();
         if stream.is_some() {
             let files: Vec<(Sound, Vec<u8>)> = Sound::ALL
                 .iter()
@@ -396,18 +414,24 @@ impl Audio {
                     Some((s, bytes.to_vec()))
                 })
                 .collect();
-            let slot = effects.clone();
-            let spawned = std::thread::Builder::new()
-                .name("shapez-sfx".into())
-                .spawn(move || {
-                    let ready = files
-                        .iter()
-                        .filter_map(|(s, bytes)| Some((*s, prepare(bytes, rate)?)))
-                        .collect();
-                    let _ = slot.set(ready);
-                });
-            if spawned.is_err() {
-                eprintln!("shapez: no sound effects: could not start their loader");
+            if cfg!(target_arch = "wasm32") {
+                // No threads: `flush` prepares them a few at a time.
+                unprepared = files;
+            } else {
+                let slot = effects.clone();
+                let spawned =
+                    std::thread::Builder::new()
+                        .name("shapez-sfx".into())
+                        .spawn(move || {
+                            let ready = files
+                                .iter()
+                                .filter_map(|(s, bytes)| Some((*s, prepare(bytes, rate)?)))
+                                .collect();
+                            let _ = slot.set(ready);
+                        });
+                if spawned.is_err() {
+                    eprintln!("shapez: no sound effects: could not start their loader");
+                }
             }
         }
         Audio {
@@ -421,6 +445,30 @@ impl Audio {
             sound_volume: 1.0,
             music_volume: 1.0,
             visible: true,
+            unprepared,
+            prepared: Vec::new(),
+            #[cfg(target_arch = "wasm32")]
+            page_music: None,
+        }
+    }
+
+    /// Prepares effects left to prepare for up to about 4 ms (the first
+    /// one whatever it takes); once all are, they're ready to play.
+    fn prepare_some(&mut self) {
+        if self.unprepared.is_empty() {
+            return;
+        }
+        let start = web_time::Instant::now();
+        while let Some((sound, bytes)) = self.unprepared.pop() {
+            if let Some(samples) = prepare(&bytes, self.rate) {
+                self.prepared.push((sound, samples));
+            }
+            if start.elapsed() > std::time::Duration::from_millis(4) {
+                break;
+            }
+        }
+        if self.unprepared.is_empty() {
+            let _ = self.effects.set(std::mem::take(&mut self.prepared));
         }
     }
 
@@ -433,6 +481,10 @@ impl Audio {
             if let Some((_, sink)) = &self.music {
                 sink.set_volume(music * MUSIC_GAIN);
             }
+            #[cfg(target_arch = "wasm32")]
+            if let Some(el) = &self.page_music {
+                el.set_volume((music * MUSIC_GAIN) as f64);
+            }
         }
     }
 
@@ -440,6 +492,7 @@ impl Audio {
     /// that finished loading.
     pub fn flush(&mut self) {
         let sounds = take();
+        self.prepare_some();
         self.start_loaded_music();
         let Some(stream) = &self.stream else {
             return;
@@ -504,6 +557,15 @@ impl Audio {
             sink.stop();
         }
         self.loading = None;
+        #[cfg(target_arch = "wasm32")]
+        self.play_page_music(music);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.play_file_music(music);
+    }
+
+    /// Starts loading a piece from its file, to play once it's ready.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn play_file_music(&mut self, music: Option<Music>) {
         let (Some(_), Some(music)) = (&self.stream, music) else {
             return;
         };
@@ -539,6 +601,14 @@ impl Audio {
     /// can't be seen.
     pub fn set_visible(&mut self, visible: bool) {
         self.visible = visible;
+        #[cfg(target_arch = "wasm32")]
+        if let Some(el) = &self.page_music {
+            if visible {
+                start_page_music(el);
+            } else {
+                let _ = el.pause();
+            }
+        }
         if let Some((_, sink)) = &self.music {
             if visible {
                 sink.play();
@@ -547,11 +617,80 @@ impl Audio {
             }
         }
     }
+
+    /// The browser build's `playThemeMusic`: a new audio element for the
+    /// piece (the old one stopped and let go), looping at the music volume.
+    #[cfg(target_arch = "wasm32")]
+    fn play_page_music(&mut self, music: Option<Music>) {
+        if let Some(old) = self.page_music.take() {
+            let _ = old.pause();
+            old.remove_attribute("src").ok();
+            old.load();
+        }
+        let Some(music) = music else { return };
+        let Ok(el) = web_sys::HtmlAudioElement::new_with_src(&page_music_url(music)) else {
+            return;
+        };
+        el.set_loop(true);
+        el.set_preload("auto");
+        el.set_volume((self.music_volume * MUSIC_GAIN) as f64);
+        if self.visible {
+            start_page_music(&el);
+        }
+        self.page_music = Some(el);
+    }
+}
+
+/// Where the browser build finds a piece: `music/NAME.mp3` next to the
+/// page (`tools/web/build.sh` copies the folder there).
+#[cfg(any(target_arch = "wasm32", test))]
+fn page_music_url(music: Music) -> String {
+    format!("music/{}.mp3", music.file())
+}
+
+/// Starts (or resumes) an audio element, logging why if the browser won't.
+#[cfg(target_arch = "wasm32")]
+fn start_page_music(el: &web_sys::HtmlAudioElement) {
+    let Ok(promise) = el.play() else { return };
+    let src = el.src();
+    wasm_bindgen_futures::spawn_local(async move {
+        if let Err(e) = wasm_bindgen_futures::JsFuture::from(promise).await {
+            // Replaced or paused before it started is no failure.
+            let name = js_sys::Reflect::get(&e, &"name".into())
+                .ok()
+                .and_then(|n| n.as_string())
+                .unwrap_or_default();
+            if name != "AbortError" {
+                web_sys::console::warn_3(&"shapez.rs: could not play".into(), &src.into(), &e);
+            }
+        }
+    });
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `tools/web/build.sh` copies the repository's music folder next to
+    /// the page as `music`; the browser build asks for these names in it.
+    #[test]
+    fn the_browser_build_asks_for_music_the_repository_has() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../render/assets/res_raw/sounds");
+        for music in [Music::Menu, Music::Theme, Music::Puzzle] {
+            let url = page_music_url(music);
+            assert!(dir.join(&url).is_file(), "{url}");
+        }
+        let script = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tools/web/build.sh"
+        ))
+        .unwrap();
+        assert!(
+            script.contains("res_raw/sounds/music"),
+            "build.sh copies the music"
+        );
+    }
 
     #[test]
     fn the_repository_has_every_piece_of_music() {

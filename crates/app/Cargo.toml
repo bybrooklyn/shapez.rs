@@ -54,4 +54,5 @@ web-sys = { version = "0.3", features = [
     "Window", "Document", "Element", "HtmlElement", "HtmlAnchorElement", "HtmlInputElement",
     "FileList", "File", "Blob", "BlobPropertyBag", "Url", "Navigator", "Clipboard", "console",
     "Request", "RequestInit", "Response", "Headers", "AbortSignal",
+    "HtmlAudioElement", "HtmlMediaElement",
 ] }

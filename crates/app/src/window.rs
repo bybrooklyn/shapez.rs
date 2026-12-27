@@ -65,6 +65,9 @@ struct Running {
     visible: bool,
     /// `AnimationFrame.bgLastTime`.
     last_background: Instant,
+    /// When the game was last saved because the page was hidden (the
+    /// browser build): the page going away right after needn't save again.
+    saved_hidden: Option<Instant>,
     /// The next frame waits for this moment (the screen didn't hold the
     /// last one back): see [`Running::next_frame_at`].
     frame_due: Option<Instant>,
@@ -334,6 +337,7 @@ async fn start(window: Arc<Window>, options: WindowOptions) -> Result<Running, S
         last_frame: Instant::now(),
         visible: true,
         last_background: Instant::now(),
+        saved_hidden: None,
         frame_due: None,
         frames: 0,
         wheel_delta: 0.0,
@@ -504,6 +508,13 @@ fn frame_dt(since: Instant, now: Instant) -> f64 {
 const BACKGROUND_TICK: Duration = Duration::from_micros(1_000_000 / 30);
 
 impl Running {
+    /// Saves the game, logging (not stopping on) a failure.
+    fn save_quietly(&mut self) {
+        if let Err(e) = self.shell.save() {
+            platform::log(&format!("saving failed: {e}"));
+        }
+    }
+
     /// `Application.onBackgroundFrame` → `InGameState.onBackgroundTick`:
     /// while hidden the game keeps running, undrawn.
     fn background_tick(&mut self) {
@@ -680,7 +691,44 @@ impl Running {
     }
 }
 
+impl App {
+    /// The browser page is going away: the game is saved unless it just
+    /// was, and what the browser's database hasn't finished writing is
+    /// copied where it writes at once, for the next visit to put back.
+    #[cfg(target_arch = "wasm32")]
+    fn page_leaving(&mut self) {
+        if let Some(r) = &mut self.running {
+            let just_saved = r
+                .saved_hidden
+                .is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(2));
+            if !just_saved {
+                r.save_quietly();
+            }
+        }
+        let copied = shapez_save::fs::rescue_unfinished();
+        if copied > 0 {
+            platform::log(&format!(
+                "page closing: {copied} file(s) still being written kept for the next visit"
+            ));
+        }
+    }
+}
+
 impl ApplicationHandler for App {
+    /// The page is put away whole (the back-forward cache; winit sends
+    /// this on a `pagehide` that keeps the page): see [`App::page_leaving`].
+    #[cfg(target_arch = "wasm32")]
+    fn suspended(&mut self, _event_loop: &ActiveEventLoop) {
+        self.page_leaving();
+    }
+
+    /// The page is unloading (closed, reloaded or navigated from; winit
+    /// sends this on any other `pagehide`): see [`App::page_leaving`].
+    #[cfg(target_arch = "wasm32")]
+    fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
+        self.page_leaving();
+    }
+
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.running.is_some() || self.starting {
             return;
@@ -781,6 +829,15 @@ impl ApplicationHandler for App {
                     audio.set_visible(!occluded);
                 }
                 if occluded {
+                    // In the browser a hidden tab may be closed, reloaded or
+                    // thrown away without another word (`visibilitychange`
+                    // is the last event a page is sure to get), so the game
+                    // is saved now. CE doesn't (its `onAppPause` save is
+                    // commented out); a desktop window gets `CloseRequested`.
+                    if cfg!(target_arch = "wasm32") {
+                        r.save_quietly();
+                        r.saved_hidden = Some(Instant::now());
+                    }
                     r.last_background = Instant::now();
                     event_loop
                         .set_control_flow(ControlFlow::WaitUntil(Instant::now() + BACKGROUND_TICK));

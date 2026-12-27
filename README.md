@@ -61,11 +61,18 @@ don't have it. It builds into `target/web`; serve that folder over HTTP and
 open it. It uses WebGPU where the browser has it and WebGL 2 otherwise.
 Saves and settings go in the page's IndexedDB, and saves from older builds
 that used `localStorage` are moved over on first start. Sound starts after
-the first key press or click, since browsers block it before that. Music
-from the game folder doesn't work in the browser yet.
+the first key press or click, since browsers block it before that. The
+music is copied next to the page (`target/web/music`, 116 MB) and streamed
+by the browser's own audio player, so it isn't built into the module.
+
+The game saves itself when the tab is hidden, closed or reloaded. A browser
+may cut off a save that is still being written as the page closes, so
+whatever hasn't finished is also copied into `localStorage` at that moment
+and put back on the next visit.
 
 It has been played in Chromium on both WebGPU and WebGL 2: starting a game,
-building, saving, reloading and continuing.
+building, saving, reloading and continuing; music, sound effects and saving
+on hide, reload and close were tried there too (December 27).
 
 `.github/workflows/pages.yml` publishes this build on GitHub Pages. It only
 runs when started by hand from the Actions tab, after Pages' source is set
