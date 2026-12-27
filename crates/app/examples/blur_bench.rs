@@ -27,6 +27,9 @@ fn main() {
         ATLAS_SIZE,
         ATLAS_MIPS,
     );
+    // The same frame is drawn again and again here: time the blur itself,
+    // not the copy kept of a repeated one.
+    renderer.keep_backdrops = false;
     let mut game = Game::new_game(1234, assets, [w as f32, h as f32], 1.0);
     for _ in 0..120 {
         game.frame(1000.0 / 60.0);

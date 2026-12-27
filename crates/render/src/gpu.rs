@@ -156,6 +156,15 @@ pub struct SpriteRenderer {
     capacity: usize,
     backdrop: Backdrop,
     pub format: wgpu::TextureFormat,
+    /// The atlas areas written since the kept backdrop was last checked
+    /// (normalized like a sprite's uv), so the sprites drawn from them
+    /// count as changed.
+    uploaded: std::cell::RefCell<Vec<[f32; 4]>>,
+    /// Draws a repeated whole-frame blur from a kept copy (see
+    /// [`KeptBackdrop`]); on by default, off for timing the blur itself.
+    pub keep_backdrops: bool,
+    /// How the whole-frame blurs were drawn: afresh, patched, reused.
+    pub backdrop_counts: [u64; 3],
 }
 
 /// One blur pass's settings (`backdrop.wesl`'s `Blur`).
@@ -273,12 +282,34 @@ struct Backdrop {
     uniforms: wgpu::Buffer,
     sampler: wgpu::Sampler,
     targets: Option<BackdropTargets>,
+    /// The last frame's input to a whole-frame blur (see [`KeptBackdrop`]).
+    kept: KeptBackdrop,
+}
+
+/// A paused game under a menu (the pause menu freezes the canvas, as
+/// upstream's `shouldPauseRendering` does) gives the same scene and the
+/// same blur frame after frame. The second time in a row, the blurred
+/// frame is kept in `BackdropTargets::kept`, and while the scene stays the
+/// same only the menu is drawn over a copy of it: the same pixels, without
+/// drawing the scene and blurring it every frame. A running game under a
+/// menu (the shop) never matches and costs only the comparison.
+#[derive(Default)]
+struct KeptBackdrop {
+    /// What made the frame under the blur: the sprites' bytes, then the
+    /// globals, the blur's settings, the size, the clear and the atlas's
+    /// upload count.
+    input: Vec<u8>,
+    /// Whether `BackdropTargets::kept` holds the blur of `input`.
+    valid: bool,
 }
 
 struct BackdropTargets {
     size: [u32; 2],
     scene: wgpu::TextureView,
     tmp: wgpu::TextureView,
+    /// The last whole-frame blur, kept (see [`KeptBackdrop`]).
+    kept: wgpu::TextureView,
+    from_kept: wgpu::BindGroup,
     /// Reads `scene`.
     from_scene: wgpu::BindGroup,
     /// Reads `tmp`.
@@ -394,6 +425,7 @@ impl Backdrop {
             uniforms,
             sampler,
             targets: None,
+            kept: KeptBackdrop::default(),
         }
     }
 
@@ -405,6 +437,7 @@ impl Backdrop {
         size: [u32; 2],
     ) -> &BackdropTargets {
         if self.targets.as_ref().is_none_or(|t| t.size != size) {
+            self.kept.valid = false;
             let texture = |label, size: [u32; 2]| {
                 device
                     .create_texture(&wgpu::TextureDescriptor {
@@ -430,6 +463,7 @@ impl Backdrop {
             let low_size = half(mid_size);
             let scene = texture("scene", size);
             let tmp = texture("blur", size);
+            let kept = texture("blur-kept", size);
             let mid = texture("blur-half", mid_size);
             let mid_b = texture("blur-half", mid_size);
             let low_a = texture("blur-quarter", low_size);
@@ -460,6 +494,7 @@ impl Backdrop {
             };
             let from_scene = bind(&scene);
             let from_tmp = bind(&tmp);
+            let from_kept = bind(&kept);
             let from_mid = bind(&mid);
             let from_mid_b = bind(&mid_b);
             let from_low_a = bind(&low_a);
@@ -468,6 +503,8 @@ impl Backdrop {
                 size,
                 scene,
                 tmp,
+                kept,
+                from_kept,
                 from_scene,
                 from_tmp,
                 mid,
@@ -484,6 +521,101 @@ impl Backdrop {
         }
         self.targets.as_ref().unwrap()
     }
+}
+
+/// More atlas writes than this between frames and a kept backdrop is
+/// blurred afresh rather than checked sprite by sprite.
+const MAX_KEPT_UPLOADS: usize = 64;
+
+/// What a frame does with the kept whole-frame blur.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Keep {
+    /// Not kept: blurred onto the target.
+    No,
+    /// Blurred into the kept copy, then drawn from it.
+    Fill,
+    /// Drawn from the kept copy as it is.
+    Hit,
+    /// The kept copy blurred again in the first box (physical pixels:
+    /// x0, y0, x1, y1), from the scene redrawn in the second.
+    Patch([u32; 4], [u32; 4]),
+}
+
+/// The physical-pixel box a sprite covers (rotation included, a pixel
+/// more each way), from where it stands on the screen.
+fn sprite_box(inst: &Instance, camera: &Camera, scale: f32) -> [f32; 4] {
+    let (center, half) = if inst.flags & 1 == 0 {
+        let z = camera.zoom;
+        (
+            [
+                (inst.center[0] - camera.center[0]) * z + camera.viewport[0] / 2.0,
+                (inst.center[1] - camera.center[1]) * z + camera.viewport[1] / 2.0,
+            ],
+            [inst.half_size[0] * z, inst.half_size[1] * z],
+        )
+    } else {
+        (inst.center, inst.half_size)
+    };
+    let [c, s] = [inst.rotation[0].abs(), inst.rotation[1].abs()];
+    let ex = (c * half[0] + s * half[1]) * scale + 1.0;
+    let ey = (s * half[0] + c * half[1]) * scale + 1.0;
+    let [x, y] = [center[0] * scale, center[1] * scale];
+    [x - ex, y - ey, x + ex, y + ey]
+}
+
+/// The box around every sprite of `now` that differs from the same one in
+/// `before` (the bytes of last frame's list) or is drawn from an atlas
+/// area in `uploaded` (written since), where it was and where it is;
+/// `None` when nothing changed.
+fn changed_box(
+    before: &[u8],
+    now: &[Instance],
+    uploaded: &[[f32; 4]],
+    camera: &Camera,
+    scale: f32,
+) -> Option<[f32; 4]> {
+    let size = size_of::<Instance>();
+    let mut out: Option<[f32; 4]> = None;
+    for (k, inst) in now.iter().enumerate() {
+        let old = &before[k * size..(k + 1) * size];
+        let [u0, v0, u1, v1] = inst.uv;
+        let (ul, ur, vt, vb) = (u0.min(u1), u0.max(u1), v0.min(v1), v0.max(v1));
+        let redrawn = uploaded
+            .iter()
+            .any(|a| a[0] < ur && ul < a[2] && a[1] < vb && vt < a[3]);
+        if old == bytemuck::bytes_of(inst) && !redrawn {
+            continue;
+        }
+        let old: Instance = bytemuck::pod_read_unaligned(old);
+        for b in [
+            sprite_box(&old, camera, scale),
+            sprite_box(inst, camera, scale),
+        ] {
+            out = Some(match out {
+                None => b,
+                Some(o) => [
+                    o[0].min(b[0]),
+                    o[1].min(b[1]),
+                    o[2].max(b[2]),
+                    o[3].max(b[3]),
+                ],
+            });
+        }
+    }
+    out
+}
+
+/// `r` grown by `by` pixels each way, in whole pixels, cut to the frame.
+fn grow<T: Into<f64> + Copy>(r: [T; 4], by: u32, size: [u32; 2]) -> [u32; 4] {
+    let by = by as f64;
+    let w = size[0] as f64;
+    let h = size[1] as f64;
+    [
+        (r[0].into() - by).floor().clamp(0.0, w) as u32,
+        (r[1].into() - by).floor().clamp(0.0, h) as u32,
+        (r[2].into() + by).ceil().clamp(0.0, w) as u32,
+        (r[3].into() + by).ceil().clamp(0.0, h) as u32,
+    ]
 }
 
 /// A pass over `view` that keeps (`None`) or clears to its contents.
@@ -693,6 +825,9 @@ impl SpriteRenderer {
             capacity,
             backdrop: Backdrop::new(device, format),
             format,
+            uploaded: std::cell::RefCell::new(Vec::new()),
+            keep_backdrops: true,
+            backdrop_counts: [0; 3],
         }
     }
 
@@ -707,6 +842,19 @@ impl SpriteRenderer {
 
     /// Writes atlas uploads into the texture, every mip level.
     pub fn upload(&self, gpu: &Gpu, uploads: &[Upload]) {
+        {
+            let size = self.texture.width() as f32;
+            let mut uploaded = self.uploaded.borrow_mut();
+            for u in uploads {
+                if uploaded.len() > MAX_KEPT_UPLOADS {
+                    break;
+                }
+                let w = u.levels.first().map_or(0, |l| l.width) as f32;
+                let h = u.levels.first().map_or(0, |l| l.height) as f32;
+                let (x, y) = (u.x as f32, u.y as f32);
+                uploaded.push([x / size, y / size, (x + w) / size, (y + h) / size]);
+            }
+        }
         for upload in uploads {
             for (level, image) in upload.levels.iter().enumerate() {
                 gpu.queue.write_texture(
@@ -764,8 +912,10 @@ impl SpriteRenderer {
         };
         gpu.queue
             .write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&globals));
-        if list.instances.len() > self.capacity {
-            self.capacity = list.instances.len().next_power_of_two();
+        // One more than the list: room for the clearing sprite of a
+        // patched backdrop.
+        if list.instances.len() + 1 > self.capacity {
+            self.capacity = (list.instances.len() + 1).next_power_of_two();
             self.instances = Self::instance_buffer(&gpu.device, self.capacity);
         }
         if !list.instances.is_empty() {
@@ -814,6 +964,95 @@ impl SpriteRenderer {
             }
         }
         self.backdrop.targets(&gpu.device, self.format, size);
+        // One blur over the whole frame (a menu's backdrop): a repeat of the
+        // last frame's is drawn from the kept copy, and a few sprites moved
+        // under it are blurred again only where they were and are (see
+        // [`KeptBackdrop`]).
+        let mut keep = Keep::No;
+        if let [b] = blurs
+            && self.keep_backdrops
+            && b.overlay.is_none()
+            && b.radius * scale <= 0.0
+            && clear[3] >= 1.0
+            && b.rect.x * scale <= 0.0
+            && b.rect.y * scale <= 0.0
+            && (b.rect.x + b.rect.w) * scale >= size[0] as f32
+            && (b.rect.y + b.rect.h) * scale >= size[1] as f32
+        {
+            let at = b.at.min(list.instances.len());
+            let sprites = at * size_of::<Instance>();
+            let mut input: Vec<u8> = Vec::with_capacity(sprites + 256);
+            input.extend_from_slice(bytemuck::cast_slice(&list.instances[..at]));
+            input.extend_from_slice(bytemuck::bytes_of(&globals));
+            input.extend_from_slice(bytemuck::bytes_of(&b.sigma));
+            input.extend_from_slice(bytemuck::bytes_of(&size));
+            for c in clear {
+                input.extend_from_slice(&c.to_le_bytes());
+            }
+            let uploaded = std::mem::take(&mut *self.uploaded.borrow_mut());
+            let kept = &mut self.backdrop.kept;
+            if kept.input.len() == input.len()
+                && kept.input[sprites..] == input[sprites..]
+                && uploaded.len() <= MAX_KEPT_UPLOADS
+            {
+                // The same frame but perhaps for some sprites (moved, or
+                // drawn from atlas areas written since): patched where they
+                // were and are, if that's a small part of it.
+                let (halvings, _, _, radius) = blur_plan((b.sigma * scale).max(0.01));
+                let reach = ((radius + 2) << halvings) + 2;
+                let changed = changed_box(
+                    &kept.input[..sprites],
+                    &list.instances[..at],
+                    &uploaded,
+                    camera,
+                    scale,
+                )
+                .map(|r| grow(r, reach, size));
+                let small = |r: [u32; 4]| {
+                    (r[2] - r[0]) as u64 * (r[3] - r[1]) as u64 * 3
+                        < size[0] as u64 * size[1] as u64
+                };
+                keep = match changed {
+                    None if kept.valid => Keep::Hit,
+                    None => Keep::Fill,
+                    Some(r) if kept.valid && list.white.is_some() && small(r) => {
+                        Keep::Patch(r, grow(r, reach, size))
+                    }
+                    Some(r) if small(r) => Keep::Fill,
+                    Some(_) => Keep::No,
+                };
+                kept.input = input;
+                kept.valid = false;
+            } else {
+                kept.input = input;
+                kept.valid = false;
+            }
+        } else {
+            self.backdrop.kept.valid = false;
+        }
+        match keep {
+            Keep::No | Keep::Fill => self.backdrop_counts[0] += 1,
+            Keep::Patch(..) => self.backdrop_counts[1] += 1,
+            Keep::Hit => self.backdrop_counts[2] += 1,
+        }
+        if let Keep::Hit | Keep::Patch(..) = keep {
+            let at = blurs[0].at.min(list.instances.len());
+            if let Keep::Patch(out_box, scene_box) = keep {
+                self.patch_kept(gpu, encoder, list, at, clear, scale, out_box, scene_box);
+            }
+            self.backdrop.kept.valid = true;
+            let targets = self.backdrop.targets.as_ref().unwrap();
+            {
+                let mut pass = color_pass(encoder, "blur-kept", target, Some(clear));
+                pass.set_pipeline(&self.backdrop.blit);
+                pass.set_bind_group(0, &targets.from_kept, &[0]);
+                pass.draw(0..3, 0..1);
+            }
+            let mut pass = color_pass(encoder, "sprites", target, None);
+            self.sprites(&mut pass, at, list.instances.len());
+            return;
+        }
+        let keep = keep == Keep::Fill;
         let targets = self.backdrop.targets.as_ref().unwrap();
         let mut start = 0;
         let mut first = Some(clear);
@@ -852,7 +1091,9 @@ impl SpriteRenderer {
                 && b.overlay.is_none()
                 && b.radius * scale <= 0.0
                 && clear[3] >= 1.0;
-            let (out, load) = if direct {
+            let (out, load) = if direct && keep {
+                (&targets.kept, Some(clear))
+            } else if direct {
                 (target, Some(clear))
             } else {
                 (&targets.scene, None)
@@ -919,6 +1160,15 @@ impl SpriteRenderer {
                 pass.set_scissor_rect(x0, y0, x1 - x0, y1 - y0);
                 pass.draw(0..3, 0..1);
             }
+        }
+        if direct && keep {
+            {
+                let mut pass = color_pass(encoder, "blur-kept", target, Some(clear));
+                pass.set_pipeline(&self.backdrop.blit);
+                pass.set_bind_group(0, &targets.from_kept, &[0]);
+                pass.draw(0..3, 0..1);
+            }
+            self.backdrop.kept.valid = true;
         }
         if direct {
             if start < list.instances.len() {
@@ -1052,6 +1302,89 @@ impl SpriteRenderer {
     }
 
     /// Draws instances `start..end` of the uploaded list.
+    /// Brings the kept whole-frame blur up to date where some sprites
+    /// under it changed: the scene is redrawn in `scene_box` (cleared, then
+    /// the sprites up to `at`, cut to the box) and blurred again into the
+    /// kept copy in `out_box`, the pixels the changes can reach. The rest of
+    /// the kept copy is already this frame's.
+    #[allow(clippy::too_many_arguments)]
+    fn patch_kept(
+        &self,
+        gpu: &Gpu,
+        encoder: &mut wgpu::CommandEncoder,
+        list: &DrawList,
+        at: usize,
+        clear: [f64; 4],
+        scale: f32,
+        out_box: [u32; 4],
+        scene_box: [u32; 4],
+    ) {
+        let targets = self.backdrop.targets.as_ref().unwrap();
+        let [sx0, sy0, sx1, sy1] = scene_box;
+        let (Some(white), true) = (list.white, sx1 > sx0 && sy1 > sy0) else {
+            return;
+        };
+        // The clear color over the box, as a sprite after the list's.
+        let clearing = Instance {
+            center: [
+                (sx0 + sx1) as f32 / 2.0 / scale,
+                (sy0 + sy1) as f32 / 2.0 / scale,
+            ],
+            half_size: [
+                (sx1 - sx0) as f32 / 2.0 / scale + 1.0,
+                (sy1 - sy0) as f32 / 2.0 / scale + 1.0,
+            ],
+            rotation: [1.0, 0.0],
+            uv: white.uv,
+            color: clear.map(|c| c as f32),
+            flags: crate::draw::Space::Screen as u32,
+        };
+        let end = list.instances.len();
+        gpu.queue.write_buffer(
+            &self.instances,
+            (end * size_of::<Instance>()) as u64,
+            bytemuck::bytes_of(&clearing),
+        );
+        {
+            let mut pass = color_pass(encoder, "scene-patch", &targets.scene, None);
+            pass.set_scissor_rect(sx0, sy0, sx1 - sx0, sy1 - sy0);
+            self.sprites(&mut pass, end, end + 1);
+            self.sprites(&mut pass, 0, at);
+        }
+        let b = &list.backdrop_blurs[0];
+        let (halvings, _, _, radius) = blur_plan((b.sigma * scale).max(0.01));
+        if halvings > 0 {
+            self.scaled_blur(
+                encoder,
+                targets,
+                0,
+                out_box,
+                halvings,
+                radius,
+                (&targets.kept, None),
+            );
+            return;
+        }
+        let [x0, y0, x1, y1] = out_box;
+        if x1 <= x0 || y1 <= y0 {
+            return;
+        }
+        {
+            let hy0 = y0.saturating_sub(radius);
+            let hy1 = (y1 + radius).min(targets.size[1]);
+            let mut pass = color_pass(encoder, "blur-h", &targets.tmp, None);
+            pass.set_pipeline(&self.backdrop.blur);
+            pass.set_bind_group(0, &targets.from_scene, &[0]);
+            pass.set_scissor_rect(x0, hy0, x1 - x0, hy1 - hy0);
+            pass.draw(0..3, 0..1);
+        }
+        let mut pass = color_pass(encoder, "blur-v", &targets.kept, None);
+        pass.set_pipeline(&self.backdrop.blur_final);
+        pass.set_bind_group(0, &targets.from_tmp, &[BLUR_STRIDE as u32]);
+        pass.set_scissor_rect(x0, y0, x1 - x0, y1 - y0);
+        pass.draw(0..3, 0..1);
+    }
+
     fn sprites(&self, pass: &mut wgpu::RenderPass<'_>, start: usize, end: usize) {
         if start < end {
             pass.set_pipeline(&self.pipeline);

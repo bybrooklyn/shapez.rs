@@ -26,6 +26,8 @@ struct Sample {
     frame_ms: f64,
     draw_ms: f64,
     gpu_ms: f64,
+    /// Of `gpu_ms`, handing the atlas changes to the GPU.
+    upload_ms: f64,
     uploads: usize,
     upload_bytes: usize,
     reset: bool,
@@ -135,9 +137,11 @@ fn main() {
             .map(|u| u.levels.iter().map(|l| l.data.len()).sum::<usize>())
             .sum();
         let mut gpu_ms = 0.0;
+        let mut upload_ms = 0.0;
         if let Some((gpu, renderer)) = &mut gpu {
             let t3 = Instant::now();
             renderer.upload(gpu, &uploads);
+            upload_ms = t3.elapsed().as_secs_f64() * 1000.0;
             let camera = game.camera;
             let _ = render_offscreen(
                 gpu,
@@ -156,6 +160,7 @@ fn main() {
             frame_ms: (t1 - t0).as_secs_f64() * 1000.0,
             draw_ms: (t2 - t1).as_secs_f64() * 1000.0,
             gpu_ms,
+            upload_ms,
             uploads: uploads.len(),
             upload_bytes,
             reset: game.assets.atlas.generation != generation,
@@ -288,6 +293,28 @@ fn main() {
         );
     }
 
+    // What every --gpu frame costs whatever it shows: an empty frame
+    // rendered and read back.
+    if let Some((gpu, renderer)) = &mut gpu {
+        let empty = shapez_render::draw::DrawList::default();
+        let mut t: Vec<f64> = (0..20)
+            .map(|_| {
+                let t0 = Instant::now();
+                let _ = render_offscreen(
+                    gpu,
+                    renderer,
+                    VIEW[0] as u32,
+                    VIEW[1] as u32,
+                    [0.0, 0.0, 0.0, 1.0],
+                    &game.camera,
+                    &empty,
+                );
+                t0.elapsed().as_secs_f64() * 1000.0
+            })
+            .collect();
+        t.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        println!("empty frame rendered and read back: {:.2} ms", t[10]);
+    }
     let verbose = std::env::var_os("PROFILE_VERBOSE").is_some();
     if verbose {
         println!("phase     zoom   frame   draw    gpu  uploads  KB  sprites cover reset");
@@ -330,6 +357,12 @@ fn main() {
             .filter(|s| s.phase == phase)
             .map(|s| s.upload_bytes)
             .sum();
+        let mut up: Vec<f64> = samples
+            .iter()
+            .filter(|s| s.phase == phase)
+            .map(|s| s.upload_ms)
+            .collect();
+        up.sort_by(|a, b| a.partial_cmp(b).unwrap());
         let mut cover: Vec<f64> = samples
             .iter()
             .filter(|s| s.phase == phase)
@@ -337,11 +370,12 @@ fn main() {
             .collect();
         cover.sort_by(|a, b| a.partial_cmp(b).unwrap());
         println!(
-            "{phase:9}: {n:4} frames, median {:6.2} ms, p95 {:6.2}, max {:6.2}, over 16.7 ms: {over}, atlas resets: {resets}, uploads {:.1} MB, sprites cover {:.1} screens",
+            "{phase:9}: {n:4} frames, median {:6.2} ms, p95 {:6.2}, max {:6.2}, over 16.7 ms: {over}, atlas resets: {resets}, uploads {:.1} MB ({:.2} ms median), sprites cover {:.1} screens",
             t[n / 2],
             t[n * 95 / 100],
             t[n - 1],
             kb as f64 / 1048576.0,
+            up[n / 2],
             cover[n / 2]
         );
     }
