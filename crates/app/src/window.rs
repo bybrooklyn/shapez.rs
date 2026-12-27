@@ -768,6 +768,7 @@ impl ApplicationHandler for App {
         {
             // The GPU is asked for in the background; the game is picked up
             // at the next event (the window asks for a redraw to make one).
+            web::fetch_left_out_pictures();
             let poke = window.clone();
             wasm_bindgen_futures::spawn_local(async move {
                 *ready.borrow_mut() = Some(start(window, options).await);

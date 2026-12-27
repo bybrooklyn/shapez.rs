@@ -1,4 +1,5 @@
-//! The browser's file picker and downloads.
+//! The browser's file picker and downloads, and the pictures fetched
+//! after the start.
 
 use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;
@@ -71,4 +72,53 @@ pub fn pick_file(accept: &str, picked: Picked) {
     let _ = input.add_event_listener_with_callback("cancel", on_cancel.as_ref().unchecked_ref());
     on_cancel.forget();
     input.click();
+}
+
+/// Fetches the pictures the browser build leaves out of the module
+/// ([`Resources::fetched_names`], copied next to the page by
+/// `tools/web/build.sh`), one after another in the background; each can be
+/// drawn once it has arrived. The first tutorial animations come first (a
+/// new game shows one at once), then the buildings' pictures.
+///
+/// [`Resources::fetched_names`]: shapez_render::resources::Resources::fetched_names
+pub fn fetch_left_out_pictures() {
+    use shapez_render::resources::Resources;
+    let mut names = Resources::fetched_names().to_vec();
+    if names.is_empty() {
+        return;
+    }
+    names.sort_by_key(|n| (!n.contains("/1_"), !n.contains("building_tutorials/"), *n));
+    wasm_bindgen_futures::spawn_local(async move {
+        let mut failed = 0;
+        for name in names {
+            match fetch_bytes(name).await {
+                Some(bytes) => Resources::store_fetched(name, bytes),
+                None => failed += 1,
+            }
+        }
+        if failed > 0 {
+            web_sys::console::warn_1(
+                &format!(
+                    "shapez.rs: {failed} picture(s) couldn't be fetched (is res/ next to the page?)"
+                )
+                .into(),
+            );
+        }
+    });
+}
+
+/// The bytes at `url` (relative to the page), if it answers 200.
+async fn fetch_bytes(url: &str) -> Option<Vec<u8>> {
+    use wasm_bindgen_futures::JsFuture;
+    let window = web_sys::window()?;
+    let response: web_sys::Response = JsFuture::from(window.fetch_with_str(url))
+        .await
+        .ok()?
+        .dyn_into()
+        .ok()?;
+    if !response.ok() {
+        return None;
+    }
+    let buffer = JsFuture::from(response.array_buffer().ok()?).await.ok()?;
+    Some(js_sys::Uint8Array::new(&buffer).to_vec())
 }

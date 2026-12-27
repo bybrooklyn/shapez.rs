@@ -22,6 +22,15 @@ const EMBEDDED: &[(&str, &[&str])] = &[
 /// Single files from CE's `res` the main menu draws.
 const EMBEDDED_FILES: &[&str] = &["res/logo.png", "res/logo-tobspr-games.svg"];
 
+/// Folders the browser build leaves out of the module (13 MB of the 31):
+/// pictures that show only now and then. `tools/web/build.sh` copies them
+/// next to the page, and the game fetches them once it has started (as
+/// CE's page loads its `.noinline` images when they're shown).
+const FETCHED_ON_THE_WEB: &[&str] = &[
+    "res/ui/interactive_tutorial.noinline/",
+    "res/ui/building_tutorials/",
+];
+
 fn main() {
     for shader in SHADERS {
         let result = wesl::Compiler::default()
@@ -66,7 +75,16 @@ fn embed_resources() {
         files.push((rel.to_string(), path));
     }
     files.sort();
-    let mut out = String::from("pub static FILES: &[(&str, &[u8])] = &[\n");
+    let web = std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("wasm32");
+    let (fetched, files): (Vec<_>, Vec<_>) = files
+        .into_iter()
+        .partition(|(rel, _)| web && FETCHED_ON_THE_WEB.iter().any(|d| rel.starts_with(d)));
+    let mut out = String::from("pub static FETCHED: &[&str] = &[\n");
+    for (rel, _) in &fetched {
+        writeln!(out, "    {rel:?},").unwrap();
+    }
+    out.push_str("];\n");
+    out.push_str("pub static FILES: &[(&str, &[u8])] = &[\n");
     for (rel, path) in &files {
         writeln!(
             out,

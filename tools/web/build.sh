@@ -24,4 +24,10 @@ cp tools/web/index.html "$out/index.html"
 # into the module).
 rm -rf target/web/music
 cp -r crates/render/assets/res_raw/sounds/music "$out/music"
+# The pictures the module leaves out (FETCHED_ON_THE_WEB in
+# crates/render/build.rs), fetched by the page once the game has started.
+rm -rf target/web/res
+mkdir -p target/web/res/ui
+cp -r crates/render/assets/res/ui/interactive_tutorial.noinline target/web/res/ui/
+cp -r crates/render/assets/res/ui/building_tutorials target/web/res/ui/
 echo "built $out (serve it over HTTP and open index.html)"

@@ -6,6 +6,20 @@
 use std::borrow::Cow;
 use std::path::PathBuf;
 
+thread_local! {
+    /// The fetched files that have arrived.
+    static FETCHED: std::cell::RefCell<std::collections::HashMap<&'static str, &'static [u8]>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+/// A fetched file's bytes, once they've arrived.
+fn fetched(rel: &str) -> Option<&'static [u8]> {
+    if embedded::FETCHED.is_empty() {
+        return None;
+    }
+    FETCHED.with_borrow(|f| f.get(rel).copied())
+}
+
 mod embedded {
     include!(concat!(env!("OUT_DIR"), "/embedded_resources.rs"));
 }
@@ -35,7 +49,8 @@ impl Resources {
             Resources::Embedded => embedded::FILES
                 .binary_search_by(|(name, _)| (*name).cmp(rel))
                 .ok()
-                .map(|i| Cow::Borrowed(embedded::FILES[i].1)),
+                .map(|i| Cow::Borrowed(embedded::FILES[i].1))
+                .or_else(|| fetched(rel).map(Cow::Borrowed)),
             Resources::Dir(dir) => std::fs::read(dir.join(rel)).ok().map(Cow::Owned),
         }
     }
@@ -43,6 +58,26 @@ impl Resources {
     /// Every built-in file name, sorted.
     pub fn embedded_names() -> impl Iterator<Item = &'static str> {
         embedded::FILES.iter().map(|(name, _)| *name)
+    }
+
+    /// The files the browser build fetches instead of building in (none
+    /// elsewhere), sorted: [`Resources::read`] finds each once
+    /// [`Resources::store_fetched`] has it.
+    pub fn fetched_names() -> &'static [&'static str] {
+        embedded::FETCHED
+    }
+
+    /// Keeps the bytes of a fetched file (one of
+    /// [`Resources::fetched_names`]) for the rest of the visit.
+    pub fn store_fetched(rel: &str, bytes: Vec<u8>) {
+        let Ok(i) = embedded::FETCHED.binary_search(&rel) else {
+            return;
+        };
+        FETCHED.with_borrow_mut(|f| {
+            // Leaked: they'd be in the module for good otherwise.
+            f.entry(embedded::FETCHED[i])
+                .or_insert_with(|| Box::leak(bytes.into_boxed_slice()));
+        });
     }
 }
 
@@ -60,6 +95,8 @@ mod tests {
                 .is_some()
         );
         assert!(r.read("res/ui/nope.png").is_none());
+        // Only the browser build fetches any.
+        assert!(Resources::fetched_names().is_empty());
         let names: Vec<_> = Resources::embedded_names().collect();
         assert!(names.windows(2).all(|w| w[0] < w[1]));
     }

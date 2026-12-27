@@ -750,6 +750,9 @@ impl Assets {
         };
         if stale {
             let path = format!("res/ui/{rel}");
+            // Not here yet (the browser build fetches it): try again on a
+            // later frame rather than keep an empty animation.
+            self.resources.read(&path)?;
             let frames = match &self.gif {
                 Some(g) if g.rel == rel => std::mem::take(&mut self.gif.as_mut()?.frames),
                 _ => Vec::new(),
