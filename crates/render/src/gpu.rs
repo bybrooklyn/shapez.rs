@@ -26,48 +26,109 @@ impl core::fmt::Display for GpuError {
 
 impl std::error::Error for GpuError {}
 
+/// The instance a desktop build draws with: every backend wgpu has here,
+/// or those `WGPU_BACKEND` names (`gl`, `vulkan`, `dx12`, `metal`), for a
+/// machine whose default driver misbehaves.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn native_instance() -> wgpu::Instance {
+    wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn instance_backends() -> wgpu::Backends {
+    wgpu::Backends::from_env().unwrap_or(wgpu::Backends::all())
+}
+
+/// A device on `adapter` with the limits shapez.rs needs (WebGL 2's on
+/// OpenGL, which has no compute; nothing here uses it).
+async fn request_device(
+    adapter: &wgpu::Adapter,
+) -> Result<(wgpu::Device, wgpu::Queue), wgpu::RequestDeviceError> {
+    adapter
+        .request_device(&wgpu::DeviceDescriptor {
+            label: Some("shapez.rs"),
+            required_features: wgpu::Features::empty(),
+            required_limits: if adapter.get_info().backend == wgpu::Backend::Gl {
+                wgpu::Limits::downlevel_webgl2_defaults()
+            } else {
+                wgpu::Limits::downlevel_defaults()
+            }
+            .using_resolution(adapter.limits()),
+            ..Default::default()
+        })
+        .await
+}
+
 impl Gpu {
     /// A device for `surface` (or any adapter when `None`, for headless
     /// rendering; a software adapter is fine).
+    ///
+    /// The adapter wgpu prefers is tried first (`WGPU_POWER_PREF` can
+    /// change the preference, and the instance's backends follow
+    /// `WGPU_BACKEND`). If its driver refuses a device, every other adapter
+    /// that can draw into the window is tried in turn, GPUs before
+    /// software ones: a machine with a broken Vulkan driver still starts on
+    /// its OpenGL one, or a laptop's other GPU.
     pub async fn new(
         instance: wgpu::Instance,
         surface: Option<&wgpu::Surface<'_>>,
     ) -> Result<Gpu, GpuError> {
-        let adapter = instance
+        let preferred = instance
             .request_adapter(&wgpu::RequestAdapterOptions {
-                power_preference: wgpu::PowerPreference::HighPerformance,
+                power_preference: wgpu::PowerPreference::from_env()
+                    .unwrap_or(wgpu::PowerPreference::HighPerformance),
                 force_fallback_adapter: false,
                 compatible_surface: surface,
                 apply_limit_buckets: false,
             })
-            .await
-            .map_err(|e| GpuError(format!("no GPU adapter: {e}")))?;
-        let (device, queue) = adapter
-            .request_device(&wgpu::DeviceDescriptor {
-                label: Some("shapez.rs"),
-                required_features: wgpu::Features::empty(),
-                // WebGL 2 has no compute; nothing here uses it.
-                required_limits: if adapter.get_info().backend == wgpu::Backend::Gl {
-                    wgpu::Limits::downlevel_webgl2_defaults()
-                } else {
-                    wgpu::Limits::downlevel_defaults()
+            .await;
+        let mut failures = Vec::new();
+        let mut candidates = Vec::new();
+        match preferred {
+            Ok(adapter) => candidates.push(adapter),
+            Err(e) => failures.push(format!("no GPU adapter: {e}")),
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let mut others = instance.enumerate_adapters(instance_backends()).await;
+            others.retain(|a| {
+                surface.is_none_or(|s| a.is_surface_supported(s))
+                    && !candidates
+                        .iter()
+                        .any(|c: &wgpu::Adapter| c.get_info() == a.get_info())
+            });
+            others.sort_by_key(|a| match a.get_info().device_type {
+                wgpu::DeviceType::DiscreteGpu => 0,
+                wgpu::DeviceType::IntegratedGpu => 1,
+                wgpu::DeviceType::VirtualGpu => 2,
+                wgpu::DeviceType::Other => 3,
+                wgpu::DeviceType::Cpu => 4,
+            });
+            candidates.extend(others);
+        }
+        for adapter in candidates {
+            match request_device(&adapter).await {
+                Ok((device, queue)) => {
+                    return Ok(Gpu {
+                        instance,
+                        adapter,
+                        device,
+                        queue,
+                    });
                 }
-                .using_resolution(adapter.limits()),
-                ..Default::default()
-            })
-            .await
-            .map_err(|e| GpuError(format!("no GPU device: {e}")))?;
-        Ok(Gpu {
-            instance,
-            adapter,
-            device,
-            queue,
-        })
+                Err(e) => failures.push(format!("{}: {e}", adapter.get_info().name)),
+            }
+        }
+        if failures.is_empty() {
+            failures.push("no GPU adapter".into());
+        }
+        Err(GpuError(failures.join("; ")))
     }
 
     /// A headless device.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn headless() -> Result<Gpu, GpuError> {
-        pollster::block_on(Gpu::new(wgpu::Instance::default(), None))
+        pollster::block_on(Gpu::new(native_instance(), None))
     }
 
     /// The largest square texture this device allows.

@@ -254,12 +254,27 @@ async fn start(window: Arc<Window>, options: WindowOptions) -> Result<Running, S
         wgpu::InstanceDescriptor::new_without_display_handle(),
     )
     .await;
+    // With the window's display connection, so OpenGL can draw into it too
+    // (without one, wgpu's GL backend can't use an X11 or Wayland window,
+    // and a machine with no Vulkan driver had no way to start). The
+    // backends follow `WGPU_BACKEND`.
     #[cfg(not(target_arch = "wasm32"))]
-    let instance = wgpu::Instance::default();
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_with_display_handle_from_env(
+        Box::new(window.clone()),
+    ));
     let surface = instance
         .create_surface(window.clone())
         .map_err(|e| format!("could not draw into the window: {e}"))?;
     let gpu = Gpu::new(instance, Some(&surface)).await.map_err(|e| e.0)?;
+    // The sprite atlas is one texture of this size. Every GPU of the last
+    // fifteen years allows it, but WebGL 2's minimum is 2048: say so
+    // rather than fail inside the driver.
+    if gpu.max_texture_size() < ATLAS_SIZE {
+        return Err(format!(
+            "this graphics driver allows textures of at most {} pixels; shapez.rs needs {ATLAS_SIZE}",
+            gpu.max_texture_size()
+        ));
+    }
     log_adapters(&gpu).await;
     let caps = surface.get_capabilities(&gpu.adapter);
     // The renderer blends like a canvas: in sRGB values, without the
