@@ -932,7 +932,28 @@ impl Frame<'_, '_, '_> {
         let world = self.world;
         let mut draws = Vec::new();
         let mut draws_faded = Vec::new();
+        // Only paths with a belt in or next to a chunk in view can have an
+        // item there (upstream draws a chunk's paths, not all of them).
+        // Placing every item of a big factory each frame cost milliseconds.
+        let mut in_view: HashSet<shapez_sim::PathId> = HashSet::new();
+        let (x0, y0, x1, y1) = visible_chunk_range(&self.canvas.camera, 1);
+        for cx in x0 - 1..=x1 + 1 {
+            for cy in y0 - 1..=y1 + 1 {
+                let Some(chunk) = world.map.chunk(cx, cy) else {
+                    continue;
+                };
+                in_view.extend(
+                    chunk
+                        .contained_regular
+                        .iter()
+                        .filter_map(|&id| world.entities.get(id)?.belt?.assigned_path),
+                );
+            }
+        }
         for &path_id in world.belts.path_ids() {
+            if !in_view.contains(&path_id) {
+                continue;
+            }
             let path = world.belts.get(path_id);
             if path.items.is_empty() {
                 continue;
