@@ -229,6 +229,57 @@ renderer. `frame_profile` now also prints how many screens of pixels the
 sprites cover: 2.3 to 4.2 a frame, so overdraw isn't what's slow there; the
 blurs are separate passes it doesn't count.
 
+## December 27, second pass: weak GPUs and huge factories
+
+Same machine. "Before" is the end of the first pass above.
+
+Menus over a still game, on the software GPU (`frame_profile --gpu`,
+side 30, median frame, frames over 16.7 ms): the pause menu freezes the
+game under it, so the blurred frame under the menu is now kept and blurred
+again only around sprites that change (over a new game, the tutorial's
+bobbing arrow). The pixels are the same (`kept_backdrop` compares every
+frame with a fresh blur).
+
+| | Before | After |
+|---|---|---|
+| Pause menu | 24.5 ms (60 of 90) | 11.4 ms (4 of 90) |
+| Shop | 29.5 ms (60 of 60) | 14.6 ms (26 of 60) |
+| Frosted settings | 17.8 ms (60 of 60) | 8.3 ms (3 of 60) |
+
+Factories far bigger than 30x30, `shapez --bench SIDE 1000` (the
+simulation; peak memory includes the end's state hash, which builds the
+whole save tree as an autosave does):
+
+| Side | Buildings | Items | Build | Tick | Peak memory |
+|---|---|---|---|---|---|
+| 60 | 116,400 | 49,200 | 1.0 s | 0.62 ms | 235 MB |
+| 100 | 323,333 | 136,667 | 3.1 s | 1.72 ms | 641 MB |
+| 150 | 727,500 | 307,500 | 8.4 s | 4.16 ms | 1.43 GB |
+
+The tick grows in step with the factory (about 5.5 ns a building). Frames
+didn't: two things walked the whole factory every frame. The interactive
+tutorial (levels 1 to 3 and 21) counted miners and processors over every
+entity, and every belt item on the map was placed and then culled. Now the
+tutorial reads the per-component lists and only belt paths passing
+through the view are drawn (pixel-identical: the parity scenes render the
+same before and after). `frame_profile` on the CPU, side 100, median frame:
+
+| | Before | After |
+|---|---|---|
+| Pause menu | 13.8 ms | 2.5 ms |
+| Shop | 17.3 ms | 4.2 ms |
+| Settling over the overview | 19.8 ms | 8.5 ms |
+| Zoomed in, p95 | 17.8 ms | 4.7 ms |
+| Frames over 16.7 ms | 279 of 672 | 0 of 672 |
+
+Left as they are: saving a 100x100 factory still holds one frame for
+100 to 200 ms (`World::to_dump` builds the save tree on the main thread,
+87 ms at side 100, mostly allocation; the text and the file are written
+on another thread); mimalloc made it no faster and used more memory. The
+overview's pans on the software GPU stay at about 13.5 ms of drawing (2.4
+screens of pixels); reading the atlas once a pixel instead of twice (with
+explicit derivatives) was slower on lavapipe and was dropped.
+
 ## Smoothness: why upstream felt more fluid
 
 Upstream advances the game by the time `requestAnimationFrame` hands it,
