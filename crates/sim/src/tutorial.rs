@@ -4,6 +4,7 @@
 //! read the simulation.
 
 use crate::World;
+use crate::entity::Component;
 use crate::item_processor::ProcessorType;
 use crate::worldgen::MapResource;
 
@@ -13,10 +14,14 @@ use crate::worldgen::MapResource;
 /// Wires and levers aren't simulated yet, so level 21 reads as having none
 /// placed, which is what upstream shows before the player builds any.
 pub fn current_hint(world: &World) -> Option<&'static str> {
+    // Through the per-component lists, not every entity: this runs each
+    // frame, and a big factory has hundreds of thousands of belts.
     let processors = |ty: ProcessorType| {
         world
             .entities
+            .with(Component::ItemProcessor)
             .iter()
+            .filter_map(|&id| world.entities.get(id))
             .filter(|e| {
                 e.item_processor
                     .as_ref()
@@ -24,7 +29,14 @@ pub fn current_hint(world: &World) -> Option<&'static str> {
             })
             .count()
     };
-    let miners = || world.entities.iter().filter(|e| e.miner.is_some());
+    let miners = || {
+        world
+            .entities
+            .with(Component::Miner)
+            .iter()
+            .filter_map(|&id| world.entities.get(id))
+            .filter(|e| e.miner.is_some())
+    };
     let level = world.hub_goals.level;
     let hints: &[(&'static str, &dyn Fn() -> bool)] = match level {
         1 => &[
