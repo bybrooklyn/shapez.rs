@@ -29,6 +29,23 @@ struct Sample {
     uploads: usize,
     upload_bytes: usize,
     reset: bool,
+    /// Pixels the sprites cover, in screens (overdraw: what a software or
+    /// weak GPU pays for), and how many sprites.
+    cover: f64,
+    sprites: usize,
+}
+
+/// The screen area the list's sprites cover, in whole screens (each
+/// sprite's rectangle cut to the screen; rotation ignored).
+fn coverage(list: &shapez_render::draw::DrawList, zoom: f32) -> f64 {
+    let mut px = 0.0f64;
+    for inst in &list.instances {
+        let scale = if inst.flags & 1 == 0 { zoom } else { 1.0 };
+        let w = (2.0 * inst.half_size[0] * scale).min(VIEW[0]);
+        let h = (2.0 * inst.half_size[1] * scale).min(VIEW[1]);
+        px += (w.max(0.0) * h.max(0.0)) as f64;
+    }
+    px / (VIEW[0] * VIEW[1]) as f64
 }
 
 fn main() {
@@ -142,6 +159,8 @@ fn main() {
             uploads: uploads.len(),
             upload_bytes,
             reset: game.assets.atlas.generation != generation,
+            cover: coverage(&game.list, game.camera.zoom),
+            sprites: game.list.instances.len(),
         });
         max_fill.set(max_fill.get().max(game.assets.atlas.fill()));
     };
@@ -271,10 +290,10 @@ fn main() {
 
     let verbose = std::env::var_os("PROFILE_VERBOSE").is_some();
     if verbose {
-        println!("phase     zoom   frame   draw    gpu  uploads  KB   reset");
+        println!("phase     zoom   frame   draw    gpu  uploads  KB  sprites cover reset");
         for s in &samples {
             println!(
-                "{:9} {:5.3} {:6.2} {:6.2} {:6.2} {:4} {:7.0} {}",
+                "{:9} {:5.3} {:6.2} {:6.2} {:6.2} {:4} {:7.0} {:6} {:5.2} {}",
                 s.phase,
                 s.zoom,
                 s.frame_ms,
@@ -282,6 +301,8 @@ fn main() {
                 s.gpu_ms,
                 s.uploads,
                 s.upload_bytes as f64 / 1024.0,
+                s.sprites,
+                s.cover,
                 if s.reset { "RESET" } else { "" }
             );
         }
@@ -309,12 +330,19 @@ fn main() {
             .filter(|s| s.phase == phase)
             .map(|s| s.upload_bytes)
             .sum();
+        let mut cover: Vec<f64> = samples
+            .iter()
+            .filter(|s| s.phase == phase)
+            .map(|s| s.cover)
+            .collect();
+        cover.sort_by(|a, b| a.partial_cmp(b).unwrap());
         println!(
-            "{phase:9}: {n:4} frames, median {:6.2} ms, p95 {:6.2}, max {:6.2}, over 16.7 ms: {over}, atlas resets: {resets}, uploads {:.1} MB",
+            "{phase:9}: {n:4} frames, median {:6.2} ms, p95 {:6.2}, max {:6.2}, over 16.7 ms: {over}, atlas resets: {resets}, uploads {:.1} MB, sprites cover {:.1} screens",
             t[n / 2],
             t[n * 95 / 100],
             t[n - 1],
-            kb as f64 / 1048576.0
+            kb as f64 / 1048576.0,
+            cover[n / 2]
         );
     }
 }

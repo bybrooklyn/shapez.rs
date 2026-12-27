@@ -49,6 +49,12 @@ program, which would make it four times bigger. Run from the checkout and it
 plays; if you move the program elsewhere, put those files in a `music`
 folder next to it.
 
+It draws with Vulkan, Direct3D 12, Metal or OpenGL, whichever the machine
+has, and falls back to a software renderer (slow, but it runs) when there's
+no GPU driver. If the chosen driver misbehaves, `WGPU_BACKEND=gl` (or
+`vulkan`, `dx12`, `metal`) picks another, and `WGPU_POWER_PREF=low` the
+integrated GPU on a laptop with two.
+
 ## Browser
 
 ```sh
@@ -69,6 +75,11 @@ The game saves itself when the tab is hidden, closed or reloaded. A browser
 may cut off a save that is still being written as the page closes, so
 whatever hasn't finished is also copied into `localStorage` at that moment
 and put back on the next visit.
+
+The tutorial animations and the buildings' pictures are copied next to the
+page too (`target/web/res`) and fetched once the game has started, which
+keeps the module the browser must download first at 17.6 MB (9.3 MB
+compressed).
 
 It has been played in Chromium on both WebGPU and WebGL 2: starting a game,
 building, saving, reloading and continuing; music, sound effects and saving

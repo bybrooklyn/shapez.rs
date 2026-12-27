@@ -24,7 +24,9 @@ Edition and retains upstream's license and attribution.
   CE) and built into the binary. They are part of shapez CE and under its
   GPL-3.0; CE gives them no separate terms. Only the files the game loads
   are copied (the PNG, GIF and SVG pictures, the WAV effects and the YAML
-  strings), about 21 MB.
+  strings), about 21 MB. The browser build leaves the tutorial animations
+  and the buildings' pictures (13 MB) out of its module and serves them as
+  files next to the page.
 - **Music** (`crates/render/assets/res_raw/sounds/music`, 116 MB) — by
   Peppsen for tobspr Games, committed to the GPL-3.0 repository by tobspr
   himself (2020 to 2021) and shipped by CE, with no separate terms in either
@@ -65,8 +67,9 @@ Current dependencies (all permissive and GPL-3.0-compatible):
   (MIT/Apache-2.0), `rodio` (MIT/Apache-2.0), `sys-locale` (MIT/Apache-2.0),
   `rfd` (MIT; the import and download file dialogs), `gilrs` (Apache-2.0/MIT;
   controllers, with the SDL_GameControllerDB list it ships, zlib), `ureq`
-  (MIT/Apache-2.0; the puzzle API) with `rustls` (Apache-2.0/ISC/MIT), `ring`
-  (Apache-2.0 AND ISC) and
+  (MIT/Apache-2.0; the puzzle API) with `rustls` (Apache-2.0/ISC/MIT),
+  its crypto `aws-lc-rs` and `aws-lc-sys` (ISC, Apache-2.0, MIT and
+  BSD-3-Clause; this said `ring` before, which isn't used) and
   `webpki-roots` (CDLA-Permissive-2.0, Mozilla's CA list), plus `wgpu`, `pollster`
   and `tiny-skia` above; `web-time` (MIT/Apache-2.0). The browser build
   (`crates/web`) leaves out `arboard`, `rfd`, `ureq` and `pollster` and adds

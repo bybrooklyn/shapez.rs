@@ -186,6 +186,49 @@ Of the game's 51 MB on the menu, about 16 MB is the binary's own pages
 about 28 MB of the heap is lavapipe's own device setup, so what the game
 itself allocates is roughly 10 MB.
 
+## December 27: the browser download and weaker machines
+
+Measured on a 4-core cloud machine (Xeon, 2.1 GHz) with no GPU.
+
+The simulation, re-measured at the start of the pass (unchanged by it; same
+state hashes as above): side 10 0.008 ms a tick, side 30 0.123, side 60
+0.696.
+
+| | Before | After |
+|---|---|---|
+| Browser module (`shapez_web_bg.wasm`) | 30.9 MB | 17.6 MB |
+| The same, gzip -9 (what a server sends) | 22.3 MB | 9.3 MB |
+| Download before the menu at 20 Mbit/s | about 9 s | about 4 s |
+| Chromium's JS heap at the menu | 69 MB | 55 MB |
+| Linux with no Vulkan driver | doesn't start ("no GPU adapter") | plays on OpenGL |
+
+The module shrank by leaving out the tutorial animations and the
+buildings' pictures (13 MB), which are fetched as files once the game has
+started. On this machine (pages served locally) the page reaches its first
+frame in about 730 ms either way, as the download itself is instant here.
+`wasm-opt -O2` (Binaryen) would take another 1.8 MB off the module (6%) for
+a minute and a half of build time and a new build tool; not done.
+
+On a software GPU, which stands in for a weak one: `frame_profile --gpu`
+with lavapipe, side 30 (the GPU time includes reading each frame back,
+which a window doesn't do), and a window on the side-30 save under Xvfb.
+
+| | Median frame | Frames over 16.7 ms |
+|---|---|---|
+| Zoom out to the overview | 13.6 ms | 25 of 69 |
+| Pan across the overview | 16.9 ms | 133 of 240 |
+| Zoom back in | 11.3 ms | 1 of 93 |
+| Pause menu (backdrop blur) | 24.8 ms | 60 of 90 |
+| Shop | 30.0 ms | 60 of 60 |
+| Frosted settings | 18.5 ms | 60 of 60 |
+| A window playing the factory (600 frames, Vulkan) | about 19 ms (52 a second) | |
+| The same on OpenGL | about 20 ms | |
+
+The game's own work in those frames is 1 to 3 ms; the rest is the software
+renderer. `frame_profile` now also prints how many screens of pixels the
+sprites cover: 2.3 to 4.2 a frame, so overdraw isn't what's slow there; the
+blurs are separate passes it doesn't count.
+
 ## Smoothness: why upstream felt more fluid
 
 Upstream advances the game by the time `requestAnimationFrame` hands it,

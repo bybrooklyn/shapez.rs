@@ -5,7 +5,7 @@ Update this at the end of every session. Phases follow `SPEC.md` §34.
 
 ## Current status — Phase 2, playable
 
-Last updated: 2026-12-06. `cargo run --release -p shapez-app` opens a window
+Last updated: 2026-12-27. `cargo run --release -p shapez-app` opens a window
 and plays the story mode: build, deliver, level up, buy upgrades, save and
 continue. What upstream has that this build lacks is listed in `PARITY.md`.
 
@@ -234,6 +234,16 @@ continue. What upstream has that this build lacks is listed in `PARITY.md`.
     software WebGL 2): before, no music, silent effects and nothing saved
     on hide, reload or close; after, all three rows of belts built in a
     test survive hide, reload and close.
+  - **More machines (2026-12-27):** on Linux with no Vulkan driver the game
+    couldn't start (wgpu's OpenGL backend needs the window's display
+    connection, which the instance lacked); it now starts on OpenGL, tried
+    under Mesa with the Vulkan driver hidden. `WGPU_BACKEND` and
+    `WGPU_POWER_PREF` pick the driver; when one adapter's driver refuses a
+    device the others are tried; a texture limit under the atlas's 4096 px
+    is reported plainly. The browser module went from 30.9 to 17.6 MB
+    (9.3 MB compressed, was 22.3) by fetching the tutorial animations and
+    the buildings' pictures after the start (`FETCHED_ON_THE_WEB` in
+    `render/build.rs`). Figures in PERFORMANCE.md.
 
 ### Done — Phase 2 (renderer, HUD, window: playable) (2026-12-06)
 
@@ -313,8 +323,12 @@ continue. What upstream has that this build lacks is listed in `PARITY.md`.
    the language chooser restarts into the language picked, and characters
    the game font lacks are drawn with system fonts, shaped, Arabic and
    Hebrew right to left (docs/PARITY.md, Localization).
-5. **Belt hot-path optimization** — measured against the reference port
-   (SPEC §12), keeping `differential_world` green.
+5. **Belt hot-path optimization** — done (2026-12-07): faster than upstream
+   on every benchmark size with the same state hashes (PERFORMANCE.md).
+6. **Weak GPUs** — on a software renderer (lavapipe, 4 cores) the menus'
+   backdrop blurs and the map overview's pans still go over 16.7 ms a frame
+   (`frame_profile --gpu`); untried on real low-end GPUs, Windows, macOS and
+   ARM, which this cloud machine can't run.
 
 ### Known open questions / to investigate
 
