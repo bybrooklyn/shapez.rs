@@ -101,9 +101,13 @@ pub struct Font {
     font: fontdue::Font,
     fallback: fontdue::Font,
     kerning: GposKerning,
-    /// Lines laid out by [`Font::layout`], by text and pixel size.
-    layouts: Mutex<HashMap<(String, u32), Arc<Layout>>>,
+    /// Lines laid out by [`Font::layout`], by text and pixel size, and the
+    /// [`crate::fallback::generation`] they were laid out with.
+    layouts: Mutex<(u64, Layouts)>,
 }
+
+/// Laid-out lines by text and pixel size (`f32::to_bits`).
+type Layouts = HashMap<(String, u32), Arc<Layout>>;
 
 /// One glyph of a laid-out line, in pixels from the line's start (`x`)
 /// and up from the baseline (`y`).
@@ -269,7 +273,7 @@ impl Font {
             fallback: fontdue::Font::from_bytes(FALLBACK_FONT, fontdue::FontSettings::default())
                 .expect("fallback font"),
             kerning: GposKerning::new(GAME_FONT),
-            layouts: Mutex::new(HashMap::new()),
+            layouts: Mutex::new((0, HashMap::new())),
         }
     }
 
@@ -316,8 +320,17 @@ impl Font {
     /// (Arabic letters join, marks sit on their letters).
     pub fn layout(&self, text: &str, px: f32) -> Arc<Layout> {
         let key = (text.to_string(), px.to_bits());
-        if let Some(l) = self.layouts.lock().unwrap().get(&key) {
-            return l.clone();
+        {
+            let mut cache = self.layouts.lock().unwrap();
+            // A font added since (the browser fetches some after the
+            // start) may draw what showed as boxes.
+            let generation = crate::fallback::generation();
+            if cache.0 != generation {
+                *cache = (generation, HashMap::new());
+            }
+            if let Some(l) = cache.1.get(&key) {
+                return l.clone();
+            }
         }
         let mut glyphs = Vec::new();
         let mut pen = 0.0;
@@ -364,10 +377,10 @@ impl Font {
         }
         let layout = Arc::new(Layout { glyphs, width: pen });
         let mut cache = self.layouts.lock().unwrap();
-        if cache.len() > 4096 {
-            cache.clear();
+        if cache.1.len() > 4096 {
+            cache.1.clear();
         }
-        cache.insert(key, layout.clone());
+        cache.1.insert(key, layout.clone());
         layout
     }
 

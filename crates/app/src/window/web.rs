@@ -145,6 +145,27 @@ pub fn fetch_left_out_pictures() {
     });
 }
 
+/// Fetches the fonts for Chinese, Japanese and Korean text
+/// ([`shapez_render::fallback::FETCHED_FONTS`], copied under `fonts/` next
+/// to the page by `tools/web/build.sh`), the current language's first;
+/// text in them shows as boxes until its font has arrived.
+pub fn fetch_fallback_fonts() {
+    use shapez_render::fallback;
+    wasm_bindgen_futures::spawn_local(async move {
+        for name in fallback::fetched_fonts_in_order() {
+            match fetch_bytes(&format!("fonts/{name}")).await {
+                Some(bytes) => fallback::add_font(bytes),
+                None => web_sys::console::warn_1(
+                    &format!(
+                        "shapez.rs: couldn't fetch fonts/{name} (is fonts/ next to the page?)"
+                    )
+                    .into(),
+                ),
+            }
+        }
+    });
+}
+
 /// The bytes at `url` (relative to the page), if it answers 200.
 async fn fetch_bytes(url: &str) -> Option<Vec<u8>> {
     use wasm_bindgen_futures::JsFuture;

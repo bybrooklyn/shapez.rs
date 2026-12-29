@@ -31,4 +31,9 @@ rm -rf target/web/res
 mkdir -p target/web/res/ui
 cp -r crates/render/assets/res/ui/interactive_tutorial.noinline target/web/res/ui/
 cp -r crates/render/assets/res/ui/building_tutorials target/web/res/ui/
+# The Chinese, Japanese and Korean fonts (render/src/fallback.rs), fetched
+# by the page once the game has started, with their license.
+rm -rf target/web/fonts
+mkdir -p target/web/fonts
+cp crates/render/assets/fonts/fallback/*.otf crates/render/assets/fonts/fallback/OFL.txt target/web/fonts/
 echo "built $out (serve it over HTTP and open index.html)"

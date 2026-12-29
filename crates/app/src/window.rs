@@ -234,6 +234,9 @@ impl App {
             Ok(running) => {
                 running.window.request_redraw();
                 self.running = Some(running);
+                // The language is known now: its font comes first.
+                #[cfg(target_arch = "wasm32")]
+                web::fetch_fallback_fonts();
             }
             Err(e) => {
                 platform::report_error(&e);

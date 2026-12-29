@@ -6,6 +6,7 @@
 //! outlines.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use crate::image::Image;
@@ -112,11 +113,74 @@ struct Fonts {
     by_char: HashMap<(String, char), Option<usize>>,
 }
 
+/// The fonts a browser page carries, as it can't read the computer's:
+/// Google's Noto cut down to what the translations use
+/// (`tools/web/subset_fonts.py`), Latin, Greek and Cyrillic, Arabic,
+/// Hebrew and a few symbols. The CJK ones ([`FETCHED_FONTS`]) are fetched after the start.
+#[cfg(target_arch = "wasm32")]
+const BUILT_IN: &[&[u8]] = &[
+    include_bytes!("../assets/fonts/fallback/NotoSans-subset.ttf"),
+    include_bytes!("../assets/fonts/fallback/NotoSansArabic-subset.ttf"),
+    include_bytes!("../assets/fonts/fallback/NotoSansHebrew-subset.ttf"),
+    include_bytes!("../assets/fonts/fallback/NotoSansMath-subset.ttf"),
+];
+
+/// The browser build's CJK fonts (in `assets/fonts/fallback/`), copied
+/// next to the page by `tools/web/build.sh` under `fonts/`: each is about
+/// 630 kB, so they are fetched once the game has started
+/// ([`add_font`]), the current language's first.
+pub const FETCHED_FONTS: &[(&str, &str)] = &[
+    ("zh-CN", "NotoSansCJKSC-subset.otf"),
+    ("zh-TW", "NotoSansCJKTC-subset.otf"),
+    ("ja", "NotoSansCJKJP-subset.otf"),
+    ("kor", "NotoSansCJKKR-subset.otf"),
+];
+
+/// [`FETCHED_FONTS`]' files in the order to fetch them: the one the
+/// current language writes with first.
+pub fn fetched_fonts_in_order() -> Vec<&'static str> {
+    let lang = crate::translations::current_file();
+    let mut out: Vec<&str> = FETCHED_FONTS
+        .iter()
+        .filter(|(l, _)| lang.starts_with(l))
+        .map(|(_, f)| *f)
+        .collect();
+    for (_, f) in FETCHED_FONTS {
+        if !out.contains(f) {
+            out.push(f);
+        }
+    }
+    out
+}
+
+/// Counts the fonts added since the start ([`generation`]).
+static GENERATION: AtomicU64 = AtomicU64::new(0);
+
+/// Changes whenever [`add_font`] adds a font: text laid out before may
+/// now draw characters it showed as boxes.
+pub fn generation() -> u64 {
+    GENERATION.load(Ordering::Relaxed)
+}
+
+/// Adds a font (a file's bytes) for the characters the others lack.
+pub fn add_font(data: Vec<u8>) {
+    let mut f = fonts().lock().unwrap();
+    f.db.load_font_data(data);
+    // The faces handed out keep their indices; the choices are made again.
+    f.order.clear();
+    f.by_char.clear();
+    GENERATION.fetch_add(1, Ordering::Relaxed);
+}
+
 fn fonts() -> &'static Mutex<Fonts> {
     static FONTS: OnceLock<Mutex<Fonts>> = OnceLock::new();
     FONTS.get_or_init(|| {
         let mut db = fontdb::Database::new();
         db.load_system_fonts();
+        #[cfg(target_arch = "wasm32")]
+        for data in BUILT_IN {
+            db.load_font_data(data.to_vec());
+        }
         Mutex::new(Fonts {
             db,
             faces: Vec::new(),
@@ -288,5 +352,70 @@ mod tests {
         let order = families("de");
         assert_eq!(order[0], "Segoe UI");
         assert!(order.contains(&"Noto Sans CJK KR"));
+    }
+
+    /// Every character the translations and the language names use that
+    /// the game font lacks is in the browser build's fonts, each CJK one in
+    /// all four regions' fonts (run tools/web/subset_fonts.py when the
+    /// translations change), and they're named as `families` looks for them.
+    #[test]
+    fn the_browser_fonts_cover_every_translation() {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/assets");
+        let read = |rel: &str| std::fs::read(format!("{dir}/{rel}")).unwrap();
+        let barlow = read("fonts/Barlow-Regular.ttf");
+        let barlow = ttf_parser::Face::parse(&barlow, 0).unwrap();
+        let arrows = read("fonts/ShapezArrows.ttf");
+        let arrows = ttf_parser::Face::parse(&arrows, 0).unwrap();
+        let mut text = String::new();
+        for entry in std::fs::read_dir(format!("{dir}/translations")).unwrap() {
+            text += &std::fs::read_to_string(entry.unwrap().path()).unwrap();
+        }
+        text += include_str!("translations.rs");
+        // Much of the interface is shown in capitals.
+        text = format!("{text}{}{}", text.to_uppercase(), text.to_lowercase());
+        let mut db = fontdb::Database::new();
+        let built_in = [
+            "NotoSans-subset.ttf",
+            "NotoSansArabic-subset.ttf",
+            "NotoSansHebrew-subset.ttf",
+            "NotoSansMath-subset.ttf",
+        ];
+        for name in built_in {
+            db.load_font_data(read(&format!("fonts/fallback/{name}")));
+        }
+        let mut cjk = fontdb::Database::new();
+        for (_, name) in FETCHED_FONTS {
+            cjk.load_font_data(read(&format!("fonts/fallback/{name}")));
+        }
+        let has = |db: &fontdb::Database, id, c| has_glyph(db, id, c);
+        for c in text.chars().filter(|&c| c > ' ') {
+            if barlow.glyph_index(c).is_some() || arrows.glyph_index(c).is_some() {
+                continue;
+            }
+            let built = db.faces().any(|f| has(&db, f.id, c));
+            let regions = cjk.faces().filter(|f| has(&cjk, f.id, c)).count();
+            assert!(
+                built || regions == FETCHED_FONTS.len(),
+                "{c:?} (U+{:04X}) isn't in the browser's fonts",
+                c as u32
+            );
+        }
+        let names: Vec<String> = db
+            .faces()
+            .chain(cjk.faces())
+            .map(|f| f.families[0].0.clone())
+            .collect();
+        for family in [
+            "Noto Sans",
+            "Noto Sans Arabic",
+            "Noto Sans Hebrew",
+            "Noto Sans CJK JP",
+            "Noto Sans CJK KR",
+            "Noto Sans CJK SC",
+            "Noto Sans CJK TC",
+        ] {
+            assert!(names.iter().any(|n| n == family), "{family} in {names:?}");
+            assert!(families("en").contains(&family));
+        }
     }
 }

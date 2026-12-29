@@ -40,6 +40,14 @@ Edition and retains upstream's license and attribution.
 - **Barlow Regular** (`crates/render/assets/fonts/Barlow-Regular.ttf`) —
   upstream's `GameFont.woff2`, converted to TTF. SIL Open Font License 1.1,
   © The Barlow Project Authors.
+- **The browser's fallback fonts** (`crates/render/assets/fonts/fallback/`)
+  — Google's Noto Sans, Noto Sans Arabic, Noto Sans Hebrew, Noto Sans Math
+  (© 2010-2012 Google) and Noto Sans CJK JP, KR, SC and TC (© 2014-2021
+  Adobe, Reserved Font Name "Source"), cut down by
+  `tools/web/subset_fonts.py` to the characters the translations use. SIL
+  Open Font License 1.1, its text in `OFL.txt` beside them (also copied next
+  to the page). Only the browser build uses them; the desktop draws those
+  characters with the computer's own fonts, as a browser does.
 - **Shapez Arrows** (`crates/render/assets/fonts/ShapezArrows.ttf`) — the
   arrow and key-symbol glyphs of DejaVu Sans that Barlow lacks (built by
   `tools/fonts/make_fallback.py`), subset and renamed as the Bitstream Vera

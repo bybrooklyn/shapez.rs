@@ -89,6 +89,12 @@ landscape window at 2x: taps press buttons, a finger lays belts or pans,
 and two pinch to zoom. Firefox hasn't been tried. A browser with neither
 WebGPU nor WebGL 2 gets a page saying so and what to try.
 
+A page can't use the computer's fonts, so Russian, Greek, Arabic, Hebrew,
+Chinese, Japanese and Korean text is drawn with cut-down Noto fonts: the
+small ones are in the module, and the Chinese, Japanese and Korean ones
+(about 630 kB each, in `target/web/fonts`) are fetched once the game has
+started, the current language's first.
+
 Hosting it takes only static files (about 150 MB with the music; the
 largest is 79 MB). Serve `.wasm` as `application/wasm` (otherwise it still
 loads, a little slower) and compress it (gzip or brotli: 17.6 MB to
