@@ -2,8 +2,8 @@
 #
 # It only runs when started by hand (Actions > Publish the browser build >
 # Run workflow); nothing publishes on a push. Before the first run, set
-# Settings > Pages > Source to "GitHub Actions". The page is public once
-# published, even though the repository is private.
+# Settings > Pages > Source to "GitHub Actions". The published site is
+# about 150 MB, well inside Pages' 1 GB limit.
 name: Publish the browser build
 
 on:
