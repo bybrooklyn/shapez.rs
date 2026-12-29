@@ -55,8 +55,8 @@ mod web {
     /// `shapez --bench SIDE TICKS` in the page, for measuring the
     /// browser: call it from the console as
     /// `(await import("./shapez_web.js")).bench(30, 3000)`. It also times
-    /// what a save does inside the frame here (the savegame's tree and its
-    /// text; there are no threads in the page).
+    /// what a save does inside the frame here (writing the savegame's text;
+    /// there are no threads in the page).
     #[wasm_bindgen]
     pub fn bench(side: i32, ticks: u32) -> String {
         use shapez_sim::bench;
@@ -74,22 +74,14 @@ mod web {
         }
         let tick_ms = ms(t) / f64::from(ticks.max(1));
         let t = Instant::now();
-        let dump = world.to_dump(&Default::default());
-        let dump_ms = ms(t);
-        let data = shapez_save::SavegameData {
-            dump: Some(dump),
-            last_update: 0.0,
-            mods: Vec::new(),
-        };
-        let t = Instant::now();
-        let text = shapez_save::text::to_text(&data);
-        let text_ms = ms(t);
+        let text = shapez_save::text::world_to_text(&world, &Default::default(), 0.0);
+        let save_ms = ms(t);
         format!(
             "side {side}: {buildings} buildings\n\
              build and fill: {build_ms:.0} ms\n\
              {ticks} ticks: {tick_ms:.3} ms a tick\n\
              state hash: {hash:016x}\n\
-             save: {dump_ms:.1} ms for the tree, {text_ms:.1} ms for {kb} kB of text",
+             save: {save_ms:.1} ms for {kb} kB of text",
             buildings = world.entities.len(),
             hash = bench::state_hash(&world),
             kb = text.len() / 1000,

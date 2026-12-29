@@ -25,6 +25,7 @@
 use std::collections::HashSet;
 use std::fmt;
 
+use super::json;
 use super::value::{Object, Value};
 use crate::analytics::CountMap;
 use crate::building::try_building_data;
@@ -362,9 +363,114 @@ fn entity_value(entity: &Entity) -> Value {
         .into()
 }
 
+/// One of the dump's `beltPaths`.
+fn belt_path_value(path: &crate::belt::BeltPath) -> Value {
+    Object::with_capacity(3)
+        .field(
+            "entityPath",
+            Value::Array(path.entity_path.iter().map(|e| e.0.into()).collect()),
+        )
+        .field(
+            "items",
+            Value::Array(
+                path.items
+                    .iter()
+                    .map(|(distance, item)| {
+                        Value::Array(vec![round4(*distance).into(), item_value(item)])
+                    })
+                    .collect(),
+            ),
+        )
+        .field(
+            "spacingToFirstItem",
+            round4(path.spacing_to_first_item).into(),
+        )
+        .into()
+}
+
+/// Each value's JSON followed by `,` and a newline, in order: the lines of
+/// the save file's two long lists. Every value is written and dropped
+/// before the next is made, so a save never holds the whole game as a tree
+/// (on a big factory that tree was larger than the game). On the desktop
+/// the list is split between the CPU's cores; each thread writes its own
+/// part, allocating from an arena of its own. A page has no threads, and a
+/// short list isn't worth starting any.
+fn write_lines<T: Sync>(items: &[&T], f: fn(&T) -> Value, out: &mut Vec<u8>) {
+    fn write_part<T>(items: &[&T], f: fn(&T) -> Value, out: &mut Vec<u8>) {
+        for item in items {
+            json::stringify_onto(out, &f(item));
+            out.extend_from_slice(b",\n");
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    const PER_THREAD: usize = 8192;
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let threads = std::thread::available_parallelism()
+            .map_or(1, |n| n.get())
+            .min(8)
+            .min(items.len() / PER_THREAD);
+        if threads > 1 {
+            let size = items.len().div_ceil(threads);
+            let parts: Vec<Vec<u8>> = std::thread::scope(|scope| {
+                let handles: Vec<_> = items
+                    .chunks(size)
+                    .map(|chunk| {
+                        scope.spawn(move || {
+                            let mut part = Vec::with_capacity(chunk.len() * 160);
+                            write_part(chunk, f, &mut part);
+                            part
+                        })
+                    })
+                    .collect();
+                handles
+                    .into_iter()
+                    .map(|h| h.join().expect("a save thread panicked"))
+                    .collect()
+            });
+            out.reserve(parts.iter().map(Vec::len).sum());
+            for part in parts {
+                out.extend_from_slice(&part);
+            }
+            return;
+        }
+    }
+    out.reserve(items.len() * 160);
+    write_part(items, f, out);
+}
+
 impl World {
     /// `SavegameSerializer.generateDumpFromGameRoot(root)`.
     pub fn to_dump(&self, extras: &SaveExtras) -> Value {
+        let mut dump = self.to_dump_without_lists(extras);
+        if let Value::Object(o) = &mut dump {
+            if let Some(v) = o.get_mut("entities") {
+                *v = Value::Array(self.entities.iter().map(entity_value).collect());
+            }
+            if let Some(v) = o.get_mut("beltPaths") {
+                *v = Value::Array(self.belts.paths().map(belt_path_value).collect());
+            }
+        }
+        dump
+    }
+
+    /// The dump's `entities`, a line each: see [`World::to_dump_without_lists`].
+    pub fn write_entity_lines(&self, out: &mut Vec<u8>) {
+        let all: Vec<&Entity> = self.entities.iter().collect();
+        write_lines(&all, entity_value, out);
+    }
+
+    /// The dump's `beltPaths`, a line each: see [`World::to_dump_without_lists`].
+    pub fn write_belt_path_lines(&self, out: &mut Vec<u8>) {
+        let all: Vec<&crate::belt::BeltPath> = self.belts.paths().collect();
+        write_lines(&all, belt_path_value, out);
+    }
+
+    /// [`World::to_dump`] with `entities` and `beltPaths` left empty: the
+    /// save file writes those two a line at a time
+    /// ([`World::write_entity_lines`], [`World::write_belt_path_lines`]),
+    /// which is the same text as the dump's.
+    pub fn to_dump_without_lists(&self, extras: &SaveExtras) -> Value {
         let camera = Object::new()
             .with("zoomLevel", round4(extras.camera.zoom_level).into())
             .with(
@@ -409,34 +515,8 @@ impl World {
                 ),
             );
 
-        let entities = self.entities.iter().map(entity_value).collect();
-        let belt_paths = self
-            .belts
-            .paths()
-            .map(|path| {
-                Object::new()
-                    .with(
-                        "entityPath",
-                        Value::Array(path.entity_path.iter().map(|e| e.0.into()).collect()),
-                    )
-                    .with(
-                        "items",
-                        Value::Array(
-                            path.items
-                                .iter()
-                                .map(|(distance, item)| {
-                                    Value::Array(vec![round4(*distance).into(), item_value(item)])
-                                })
-                                .collect(),
-                        ),
-                    )
-                    .with(
-                        "spacingToFirstItem",
-                        round4(path.spacing_to_first_item).into(),
-                    )
-                    .into()
-            })
-            .collect();
+        let entities = Vec::new();
+        let belt_paths = Vec::new();
         let pinned = Object::new().with(
             "shapes",
             Value::Array(

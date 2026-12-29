@@ -22,8 +22,9 @@
 //! writes them, which reads back to the same `f64`, so a save round-trips
 //! exactly.
 
+use shapez_sim::World;
 use shapez_sim::save::json;
-use shapez_sim::save::{Object, SAVEGAME_VERSION, Value};
+use shapez_sim::save::{Object, SAVEGAME_VERSION, SaveExtras, Value};
 
 use crate::file::{FileError, SavegameData, SavegameList};
 
@@ -40,6 +41,41 @@ fn key(out: &mut Vec<u8>, k: &str) {
 
 /// The file's text.
 pub fn to_text(data: &SavegameData) -> String {
+    write_text(data.last_update, &data.mods, data.dump.as_ref(), None)
+}
+
+/// [`to_text`] of the game `world` saved at `last_update`, without building
+/// its dump as one tree first: the buildings and belt paths are written a
+/// line at a time (on the desktop by several threads), which takes a
+/// fraction of the time and memory. The text is the same.
+pub fn world_to_text(world: &World, extras: &SaveExtras, last_update: f64) -> String {
+    let dump = world.to_dump_without_lists(extras);
+    write_text(last_update, &[], Some(&dump), Some(world))
+}
+
+/// A long list of the dump: `[]`, or `[` and a line for each element.
+fn write_list(out: &mut Vec<u8>, lines: impl FnOnce(&mut Vec<u8>)) {
+    let start = out.len();
+    out.extend_from_slice(b"[\n");
+    lines(out);
+    if out.len() == start + 2 {
+        out.truncate(start);
+        out.extend_from_slice(b"[]");
+    } else {
+        // The last line ends without the comma.
+        out.truncate(out.len() - 2);
+        out.extend_from_slice(b"\n]");
+    }
+}
+
+/// The file's text; with `world`, the dump's `entities` and `beltPaths`
+/// come from it a line at a time (and are empty in `dump`).
+fn write_text(
+    last_update: f64,
+    mods: &[Value],
+    dump: Option<&Value>,
+    world: Option<&World>,
+) -> String {
     let mut out = Vec::new();
     out.push(b'{');
     key(&mut out, "format");
@@ -49,28 +85,40 @@ pub fn to_text(data: &SavegameData) -> String {
     out.extend_from_slice(json::number_to_string(f64::from(SAVEGAME_VERSION)).as_bytes());
     out.extend_from_slice(b", ");
     key(&mut out, "lastUpdate");
-    out.extend_from_slice(json::number_to_string(data.last_update).as_bytes());
+    out.extend_from_slice(json::number_to_string(last_update).as_bytes());
     out.extend_from_slice(b", ");
     key(&mut out, "mods");
-    json::stringify_onto(&mut out, &Value::Array(data.mods.clone()));
+    json::stringify_onto(&mut out, &Value::Array(mods.to_vec()));
     out.extend_from_slice(b",\n");
     key(&mut out, "dump");
-    match &data.dump {
+    match dump {
         Some(Value::Object(dump)) => {
             out.extend_from_slice(b"{\n");
             let n = dump.len();
             for (i, (k, v)) in dump.iter().enumerate() {
                 key(&mut out, k);
-                match v {
-                    Value::Array(items) if !items.is_empty() => {
-                        out.extend_from_slice(b"[\n");
-                        for (j, item) in items.iter().enumerate() {
-                            json::stringify_onto(&mut out, item);
-                            out.extend_from_slice(if j + 1 < items.len() { b",\n" } else { b"\n" });
-                        }
-                        out.push(b']');
+                match (k, world) {
+                    ("entities", Some(world)) => {
+                        write_list(&mut out, |out| world.write_entity_lines(out));
                     }
-                    v => json::stringify_onto(&mut out, v),
+                    ("beltPaths", Some(world)) => {
+                        write_list(&mut out, |out| world.write_belt_path_lines(out));
+                    }
+                    _ => match v {
+                        Value::Array(items) if !items.is_empty() => {
+                            out.extend_from_slice(b"[\n");
+                            for (j, item) in items.iter().enumerate() {
+                                json::stringify_onto(&mut out, item);
+                                out.extend_from_slice(if j + 1 < items.len() {
+                                    b",\n"
+                                } else {
+                                    b"\n"
+                                });
+                            }
+                            out.push(b']');
+                        }
+                        v => json::stringify_onto(&mut out, v),
+                    },
                 }
                 out.extend_from_slice(if i + 1 < n { b",\n" } else { b"\n" });
             }
@@ -370,5 +418,38 @@ mod tests {
                 .iter()
                 .any(|d| d.contains("stops partway through the buildings"))
         );
+    }
+
+    /// The text written a line at a time from the game, on several threads
+    /// for a big one, is the text of its dump.
+    #[test]
+    fn a_game_written_line_by_line_is_its_dumps_text() {
+        use shapez_sim::bench;
+        use shapez_sim::save::Waypoint;
+        let mut extras = SaveExtras::default();
+        extras.pinned_shapes.push("CuCuCuCu".into());
+        extras.waypoints.push(Waypoint {
+            label: Some("a \"quoted\" label".into()),
+            ..extras.waypoints[0].clone()
+        });
+        // A new game (no belts), a small factory and one big enough to be
+        // split between threads.
+        for side in [0, 5, 30] {
+            let mut world = World::with_defaults(7);
+            for op in &bench::build(side) {
+                bench::apply(&mut world, op);
+            }
+            for _ in 0..20 {
+                world.tick();
+            }
+            let data = SavegameData {
+                dump: Some(world.to_dump(&extras)),
+                last_update: 1_733_500_000_123.0,
+                mods: Vec::new(),
+            };
+            let streamed = world_to_text(&world, &extras, data.last_update);
+            assert!(streamed == to_text(&data), "side {side}");
+            assert_eq!(from_text(&streamed).unwrap().dump, data.dump);
+        }
     }
 }

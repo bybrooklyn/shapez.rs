@@ -597,6 +597,20 @@ impl SaveStore {
     /// (`Savegame.updateData` + `writeSavegameAndMetadata`).
     fn write_game(&mut self, internal_id: &str, data: SavegameData) -> Result<()> {
         let level = data.dump.as_ref().map_or(0, level_of);
+        self.write_game_with(internal_id, level, move || text::to_text(&data))
+    }
+
+    /// [`SaveStore::write_game`] for a game's text made already.
+    fn write_game_text(&mut self, internal_id: &str, text: String, level: u64) -> Result<()> {
+        self.write_game_with(internal_id, level, move || text)
+    }
+
+    fn write_game_with(
+        &mut self,
+        internal_id: &str,
+        level: u64,
+        text: impl FnOnce() -> String + Send + 'static,
+    ) -> Result<()> {
         let now = now_ms();
         let entry = self.entry_mut(internal_id)?;
         entry.last_update = now;
@@ -606,7 +620,7 @@ impl SaveStore {
         let legacy = self.legacy_path_of(internal_id);
         let backups = self.backups_of(internal_id);
         self.writer.submit(Box::new(move || {
-            let text = text::to_text(&data);
+            let text = text();
             write_game_file(&path, &legacy, &backups, &text, now)
         }));
         self.write_list();
@@ -633,12 +647,15 @@ impl SaveStore {
     /// [`SaveStore::flush`] waits for the writes.
     pub fn save(&mut self, internal_id: &str, world: &World, extras: &SaveExtras) -> Result<()> {
         self.entry_mut(internal_id)?;
-        let data = SavegameData {
-            dump: Some(world.to_dump(extras)),
-            last_update: now_ms(),
-            mods: Vec::new(),
+        // The text is made here, from the game as it is now; the file is
+        // written in the background.
+        let text = text::world_to_text(world, extras, now_ms());
+        let level = if world.entities.is_empty() {
+            0
+        } else {
+            world.hub_goals.level
         };
-        self.write_game(internal_id, data)
+        self.write_game_text(internal_id, text, level)
     }
 
     /// Waits until everything saved so far is on disk.
