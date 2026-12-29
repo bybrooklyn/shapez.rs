@@ -2635,8 +2635,10 @@ dependencies = [
  "js-sys",
  "shapez-app",
  "shapez-save",
+ "shapez-sim",
  "wasm-bindgen",
  "wasm-bindgen-futures",
+ "web-time",
  "winit",
 ]
 

@@ -27,6 +27,8 @@ Edition and retains upstream's license and attribution.
   strings), about 21 MB. The browser build leaves the tutorial animations
   and the buildings' pictures (13 MB) out of its module and serves them as
   files next to the page.
+- **The browser tab's icon** (`tools/web/favicon.png`) — upstream's
+  `electron/favicon.png`, the game's icon, under the same GPL-3.0.
 - **Music** (`crates/render/assets/res_raw/sounds/music`, 116 MB) — by
   Peppsen for tobspr Games, committed to the GPL-3.0 repository by tobspr
   himself (2020 to 2021) and shipped by CE, with no separate terms in either

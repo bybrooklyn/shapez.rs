@@ -28,6 +28,44 @@ pub fn download(name: &str, bytes: &[u8]) {
     }
 }
 
+/// The page's message when the game can't start: what happened in plain
+/// words, what to try, and the error itself for a report. Replaces the
+/// canvas, which would otherwise stay blank.
+pub fn show_start_error(e: &str) {
+    let escape = |s: &str| {
+        s.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+    };
+    let (title, advice) = if super::is_drawing_failure(e) {
+        (
+            "shapez.rs can't draw in this browser",
+            "It needs WebGPU or WebGL 2, and neither is available here. Any \
+             up-to-date Chrome, Edge, Firefox or Safari has them: if yours is \
+             one, check that hardware (graphics) acceleration is turned on in \
+             its settings, then reload the page.",
+        )
+    } else {
+        (
+            "shapez.rs could not start",
+            "Reloading the page may help. Your saved games are kept in this \
+             browser and aren't lost.",
+        )
+    };
+    let html = format!(
+        "<div style=\"max-width:36em;margin:15vh auto;padding:0 1.5em;color:#eee;\
+         font:16px/1.5 sans-serif\"><h1 style=\"font-size:1.5em;font-weight:normal\">\
+         {title}</h1><p>{advice}</p><p style=\"color:#999;font-size:0.85em\">{}</p></div>",
+        escape(e)
+    );
+    if let Some(body) = web_sys::window()
+        .and_then(|w| w.document())
+        .and_then(|d| d.body())
+    {
+        body.set_inner_html(&html);
+    }
+}
+
 /// An `<input type="file">` picker; the chosen file's bytes go into
 /// `picked` once read (`None` when the picker is closed without one).
 pub fn pick_file(accept: &str, picked: Picked) {

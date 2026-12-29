@@ -20,6 +20,7 @@ mkdir -p "$out"
 wasm-bindgen --target web --no-typescript --out-dir "$out" \
   target/wasm32-unknown-unknown/release/shapez_web.wasm
 cp tools/web/index.html "$out/index.html"
+cp tools/web/favicon.png "$out/favicon.png"
 # The music, streamed by the page's audio element (116 MB, so not built
 # into the module).
 rm -rf target/web/music

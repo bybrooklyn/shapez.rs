@@ -280,6 +280,32 @@ overview's pans on the software GPU stay at about 13.5 ms of drawing (2.4
 screens of pixels); reading the atlas once a pixel instead of twice (with
 explicit derivatives) was slower on lavapipe and was dropped.
 
+## December 28: in the browser
+
+Chrome 153 on the same machine, through the page's `bench` (see the
+README): the simulation runs as fast in the page as on the desktop and
+ends in the same state hashes.
+
+| Side | Buildings | Tick (page) | Tick (desktop) | Save's work in the frame, before | After |
+|---|---|---|---|---|---|
+| 10 | 3,233 | 0.012 ms | 0.008 ms | 16 ms | 5 ms |
+| 30 | 29,100 | 0.105 ms | 0.122 ms | 83 ms | 17 ms |
+| 60 | 116,400 | 0.590 ms | 0.708 ms | 318 ms | 64 ms |
+| 100 | 323,333 | 1.394 ms | 1.72 ms | 858 ms | 180 ms |
+
+A page has no threads, so its save builds the savegame's tree and writes
+its text inside one frame (the desktop writes the text on another thread).
+The text was the larger part: JSON numbers were each formatted as a float
+into a new string. Whole numbers and four-place fractions now go straight
+into one buffer as digits (the same bytes; a test checks 1.4 million
+numbers against the old way). On the desktop the text of a 100x100
+factory went from 587 to 144 ms, off the main thread.
+
+Frames in the page can't be judged on this machine: with a software GPU,
+Chrome's GPU process sets the pace (the menu at 50 ms a frame through
+llvmpipe, 117 ms through SwiftShader's WebGPU), while the game's own code
+sits idle 84 to 95% of each frame.
+
 ## Smoothness: why upstream felt more fluid
 
 Upstream advances the game by the time `requestAnimationFrame` hands it,

@@ -81,9 +81,25 @@ page too (`target/web/res`) and fetched once the game has started, which
 keeps the module the browser must download first at 17.6 MB (9.3 MB
 compressed).
 
-It has been played in Chromium on both WebGPU and WebGL 2: starting a game,
-building, saving, reloading and continuing; music, sound effects and saving
-on hide, reload and close were tried there too (December 27).
+It has been played in Chrome 153 on both WebGPU and WebGL 2 and in
+WebKitGTK 2.52 (Safari's engine, WebGL 2): level 1 played through to
+level 2, belts, saving on hide, reload and close, resizing, music, sound
+effects, WASD and the wheel (December 28). Touch was tried in Chrome on a
+landscape window at 2x: taps press buttons, a finger lays belts or pans,
+and two pinch to zoom. Firefox hasn't been tried. A browser with neither
+WebGPU nor WebGL 2 gets a page saying so and what to try.
+
+Hosting it takes only static files (about 150 MB with the music; the
+largest is 79 MB). Serve `.wasm` as `application/wasm` (otherwise it still
+loads, a little slower) and compress it (gzip or brotli: 17.6 MB to
+9.3 MB). WebGPU needs HTTPS (or localhost); over plain HTTP the game uses
+WebGL 2. No special headers are needed, and the paths are relative, so it
+works from any folder of a site.
+
+The page can also run the headless benchmark: in the browser's console,
+`(await import("./shapez_web.js")).bench(30, 3000)` builds the factory,
+times the ticks and a save's work, and prints the same state hash as
+`shapez --bench 30 3000`.
 
 `.github/workflows/pages.yml` publishes this build on GitHub Pages. It only
 runs when started by hand from the Actions tab, after Pages' source is set

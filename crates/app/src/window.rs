@@ -998,9 +998,45 @@ impl ApplicationHandler for App {
     }
 }
 
+/// Whether a start failure was the browser or the machine having no way
+/// to draw (no WebGPU and no WebGL 2, or a GPU that can't be used), rather
+/// than anything else: the browser page then says what to try.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+fn is_drawing_failure(e: &str) -> bool {
+    [
+        "draw into the window",
+        "GPU adapter",
+        "graphics driver",
+        "pixel format",
+        "webgl2",
+        "WebGPU",
+    ]
+    .iter()
+    .any(|k| e.contains(k))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_browser_that_cant_draw_is_told_so_and_other_failures_are_not() {
+        // What `start` and `Gpu::new` report.
+        assert!(is_drawing_failure(
+            "could not draw into the window: Failed to create surface for any enabled \
+             backend: {Gl: InstanceError { message: \"canvas.getContext() returned null; \
+             webgl2 not available or canvas already in use\", source: None }}"
+        ));
+        assert!(is_drawing_failure("no GPU adapter"));
+        assert!(is_drawing_failure(
+            "this graphics driver allows textures of at most 4096 pixels; shapez.rs needs 8192"
+        ));
+        assert!(is_drawing_failure("the window has no usable pixel format"));
+        assert!(!is_drawing_failure(
+            "could not load assets: missing res/logo.png"
+        ));
+        assert!(!is_drawing_failure("could not open a window: no canvas"));
+    }
 
     #[test]
     fn a_frame_after_a_long_gap_counts_as_16_ms() {
@@ -1030,9 +1066,7 @@ mod platform {
     pub fn report_error(e: &str) {
         log(&format!("shapez: {e}"));
         #[cfg(target_arch = "wasm32")]
-        if let Some(window) = web_sys::window() {
-            let _ = window.alert_with_message(&format!("shapez.rs could not start: {e}"));
-        }
+        super::web::show_start_error(e);
     }
 
     /// `openExternal("bin")`: the file picker for import, with its filter
