@@ -318,6 +318,11 @@ pub struct MainMenu {
     pub dark: bool,
     /// The language setting, for the language button's flag and chooser.
     pub language: String,
+    /// Whether the menu has the exit button (and Escape leaves): not in a
+    /// browser, as upstream's browser build had none (`G_IS_STANDALONE`) and
+    /// its `exitApp` did nothing. There, leaving stopped the game and left
+    /// the page frozen.
+    pub exit_button: bool,
 }
 
 impl MainMenu {
@@ -345,6 +350,7 @@ impl MainMenu {
             mouse: None,
             dark: false,
             language: "en".to_string(),
+            exit_button: !cfg!(target_arch = "wasm32"),
         }
     }
 
@@ -373,7 +379,12 @@ impl MainMenu {
         // `.topButtons`: 2.5rem from the corner, 3.5rem buttons 0.9rem apart.
         let b = r(3.5);
         let exit = Rect::new(w - r(2.5) - b, r(2.5), b, b);
-        let settings = Rect::new(exit.x - r(0.9) - b, r(2.5), b, b);
+        let settings_x = if self.exit_button {
+            exit.x - r(0.9) - b
+        } else {
+            exit.x
+        };
+        let settings = Rect::new(settings_x, r(2.5), b, b);
         let language = Rect::new(settings.x - r(0.9) - b, r(2.5), b, b);
         // The footer: `padding: 1.5rem 2.5rem 1.5rem 2rem`, `gap: 3rem`.
         // Below an aspect ratio of 1.46 the social links join it.
@@ -595,7 +606,7 @@ impl MainMenu {
         if circle(&l.settings) {
             return Some(Target::Settings);
         }
-        if circle(&l.exit) {
+        if self.exit_button && circle(&l.exit) {
             return Some(Target::Exit);
         }
         for (i, s) in l.social.iter().enumerate() {
@@ -756,7 +767,7 @@ impl MainMenu {
             return None;
         }
         // `onBackButton`: Escape leaves the app.
-        (key == Key::Escape).then_some(MenuAction::Exit)
+        (self.exit_button && key == Key::Escape).then_some(MenuAction::Exit)
     }
 
     pub fn key_up(&mut self, key: Key) {
@@ -1092,7 +1103,10 @@ impl MainMenu {
                 0.7,
             ),
             (Target::Exit, l.exit, "icons/main_menu_exit.png", 0.56),
-        ] {
+        ]
+        .into_iter()
+        .filter(|(t, ..)| self.exit_button || *t != Target::Exit)
+        {
             let c = scaled(rect, t);
             let a = 0.85 + 0.15 * hover(t);
             circle_shadow(canvas, &ui, c, a * FROST_SHADOW / 0.2);

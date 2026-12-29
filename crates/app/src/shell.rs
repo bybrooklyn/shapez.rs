@@ -2272,6 +2272,22 @@ mod tests {
         // With no dialog, Escape leaves the app.
         shell.key_down(Key::Escape);
         assert_eq!(shell.requests, vec![ShellRequest::Exit]);
+        shell.key_up(Key::Escape);
+        // In a browser there's no exit button and Escape stays, as in
+        // upstream's browser build; the settings button takes the corner.
+        shell.requests.clear();
+        let exit = shell.menu_rect("exit").unwrap();
+        let Screen::Menu(m) = &mut shell.screen else {
+            unreachable!()
+        };
+        m.exit_button = false;
+        shell.key_down(Key::Escape);
+        shell.key_up(Key::Escape);
+        assert_eq!(shell.menu_rect("settings"), Some(exit));
+        click(&mut shell, "settings");
+        run(&mut shell, 500.0);
+        assert!(shell.requests.is_empty());
+        assert!(matches!(shell.screen, Screen::Settings(_)));
         let _ = std::fs::remove_dir_all(dir);
     }
 }
