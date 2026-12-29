@@ -25,6 +25,15 @@ fn main() {
         let d = world.to_dump(&extras);
         times.push(t.elapsed().as_secs_f64() * 1000.0);
         let t = std::time::Instant::now();
+        let txt = shapez_sim::save::json::stringify(&d);
+        if times.len() == 1 {
+            println!(
+                "stringify {:.2} ms, {} bytes",
+                t.elapsed().as_secs_f64() * 1000.0,
+                txt.len()
+            );
+        }
+        let t = std::time::Instant::now();
         drop(d);
         let drop_ms = t.elapsed().as_secs_f64() * 1000.0;
         if times.len() == 1 {

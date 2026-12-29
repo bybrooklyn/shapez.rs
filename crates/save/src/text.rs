@@ -33,54 +33,54 @@ pub const EXTENSION: &str = "shapez";
 /// The `format` field that marks the file as a shapez.rs savegame.
 pub const FORMAT: &str = "shapez.rs savegame";
 
-fn key(out: &mut String, k: &str) {
-    out.push_str(&json::stringify(&Value::String(k.to_owned())));
-    out.push_str(": ");
+fn key(out: &mut Vec<u8>, k: &str) {
+    json::stringify_onto(out, &Value::String(k.to_owned()));
+    out.extend_from_slice(b": ");
 }
 
 /// The file's text.
 pub fn to_text(data: &SavegameData) -> String {
-    let mut out = String::new();
-    out.push('{');
+    let mut out = Vec::new();
+    out.push(b'{');
     key(&mut out, "format");
-    out.push_str(&json::stringify(&FORMAT.into()));
-    out.push_str(", ");
+    json::stringify_onto(&mut out, &FORMAT.into());
+    out.extend_from_slice(b", ");
     key(&mut out, "version");
-    out.push_str(&json::number_to_string(f64::from(SAVEGAME_VERSION)));
-    out.push_str(", ");
+    out.extend_from_slice(json::number_to_string(f64::from(SAVEGAME_VERSION)).as_bytes());
+    out.extend_from_slice(b", ");
     key(&mut out, "lastUpdate");
-    out.push_str(&json::number_to_string(data.last_update));
-    out.push_str(", ");
+    out.extend_from_slice(json::number_to_string(data.last_update).as_bytes());
+    out.extend_from_slice(b", ");
     key(&mut out, "mods");
-    out.push_str(&json::stringify(&Value::Array(data.mods.clone())));
-    out.push_str(",\n");
+    json::stringify_onto(&mut out, &Value::Array(data.mods.clone()));
+    out.extend_from_slice(b",\n");
     key(&mut out, "dump");
     match &data.dump {
         Some(Value::Object(dump)) => {
-            out.push_str("{\n");
+            out.extend_from_slice(b"{\n");
             let n = dump.len();
             for (i, (k, v)) in dump.iter().enumerate() {
                 key(&mut out, k);
                 match v {
                     Value::Array(items) if !items.is_empty() => {
-                        out.push_str("[\n");
+                        out.extend_from_slice(b"[\n");
                         for (j, item) in items.iter().enumerate() {
-                            out.push_str(&json::stringify(item));
-                            out.push_str(if j + 1 < items.len() { ",\n" } else { "\n" });
+                            json::stringify_onto(&mut out, item);
+                            out.extend_from_slice(if j + 1 < items.len() { b",\n" } else { b"\n" });
                         }
-                        out.push(']');
+                        out.push(b']');
                     }
-                    v => out.push_str(&json::stringify(v)),
+                    v => json::stringify_onto(&mut out, v),
                 }
-                out.push_str(if i + 1 < n { ",\n" } else { "\n" });
+                out.extend_from_slice(if i + 1 < n { b",\n" } else { b"\n" });
             }
-            out.push('}');
+            out.push(b'}');
         }
-        Some(other) => out.push_str(&json::stringify(other)),
-        None => out.push_str("null"),
+        Some(other) => json::stringify_onto(&mut out, other),
+        None => out.extend_from_slice(b"null"),
     }
-    out.push_str("\n}\n");
-    out
+    out.extend_from_slice(b"\n}\n");
+    String::from_utf8(out).expect("JSON text from strings is UTF-8")
 }
 
 /// Whether `file` looks like a shapez.rs text savegame (rather than
@@ -244,10 +244,12 @@ pub fn list_to_text(list: &SavegameList) -> String {
         unreachable!("a list is an object")
     };
     let mut out = String::from("{");
-    key(&mut out, "version");
+    out.push_str(&json::stringify(&Value::String("version".into())));
+    out.push_str(": ");
     out.push_str(&json::stringify(o.get("version").expect("a version")));
     out.push_str(",\n");
-    key(&mut out, "savegames");
+    out.push_str(&json::stringify(&Value::String("savegames".into())));
+    out.push_str(": ");
     match o.get("savegames") {
         Some(Value::Array(games)) if !games.is_empty() => {
             out.push_str("[\n");

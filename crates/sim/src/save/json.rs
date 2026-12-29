@@ -20,13 +20,100 @@ pub fn parse(text: &str) -> Result<Value, String> {
 
 /// `JSON.stringify(value)` (no spacing; non-finite numbers become `null`).
 pub fn stringify(value: &Value) -> String {
-    let mut out = String::new();
+    let mut out = Vec::new();
     write(&mut out, value);
-    out
+    String::from_utf8(out).expect("JSON text from strings is UTF-8")
+}
+
+/// [`stringify`] onto the end of `out` (for a text made of many values).
+pub fn stringify_onto(out: &mut Vec<u8>, value: &Value) {
+    write(out, value);
 }
 
 /// A JS number as `String(n)` writes it.
 pub fn number_to_string(n: f64) -> String {
+    let mut out = Vec::new();
+    write_number(&mut out, n);
+    String::from_utf8(out).expect("numbers are ASCII")
+}
+
+/// The largest integer every smaller one of is an exact `f64` (2^53).
+const SAFE_INTEGER: f64 = 9_007_199_254_740_992.0;
+
+/// [`number_to_string`] onto `out`. A save is mostly whole numbers
+/// (uids, tiles, counts): those are written as integers straight into the
+/// text, without formatting a float or a `String` each.
+fn write_number(out: &mut Vec<u8>, n: f64) {
+    if n.fract() == 0.0 && n.abs() < SAFE_INTEGER {
+        if n == 0.0 {
+            out.push(b'0');
+            return;
+        }
+        write_integer(out, n as i64);
+        return;
+    }
+    // Most fractions in a save are rounded to four places (`round4`).
+    // Under 10^9 a double's neighbours are far closer together than 10^-4,
+    // so the shortest text that reads back as `n` is those four places
+    // with the trailing zeros dropped: what `{n}` writes, without the
+    // general float formatting.
+    if n.abs() < 1e9 {
+        let k = (n * 10_000.0).round();
+        if k / 10_000.0 == n {
+            let k = k as i64;
+            if k < 0 {
+                out.push(b'-');
+            }
+            let k = k.unsigned_abs();
+            write_integer(out, (k / 10_000) as i64);
+            let mut frac = k % 10_000;
+            let mut places = 4;
+            while frac % 10 == 0 {
+                frac /= 10;
+                places -= 1;
+            }
+            out.push(b'.');
+            let digits = [
+                b'0' + (frac / 1000 % 10) as u8,
+                b'0' + (frac / 100 % 10) as u8,
+                b'0' + (frac / 10 % 10) as u8,
+                b'0' + (frac % 10) as u8,
+            ];
+            out.extend_from_slice(&digits[4 - places..]);
+            return;
+        }
+    }
+    if (1e-6..1e21).contains(&n.abs()) && n.fract() != 0.0 {
+        use std::io::Write;
+        write!(out, "{n}").expect("writing to a Vec");
+        return;
+    }
+    out.extend_from_slice(slow_number_to_string(n).as_bytes());
+}
+
+/// A whole number's decimal digits.
+fn write_integer(out: &mut Vec<u8>, mut v: i64) {
+    if v == 0 {
+        out.push(b'0');
+        return;
+    }
+    if v < 0 {
+        out.push(b'-');
+        v = -v;
+    }
+    let mut digits = [0u8; 20];
+    let mut at = digits.len();
+    while v > 0 {
+        at -= 1;
+        digits[at] = b'0' + (v % 10) as u8;
+        v /= 10;
+    }
+    out.extend_from_slice(&digits[at..]);
+}
+
+/// The cases [`write_number`] has no fast way for (huge integers,
+/// exponents, infinities).
+fn slow_number_to_string(n: f64) -> String {
     if !n.is_finite() {
         return "null".into();
     }
@@ -48,53 +135,60 @@ pub fn number_to_string(n: f64) -> String {
     }
 }
 
-fn write(out: &mut String, value: &Value) {
+fn write(out: &mut Vec<u8>, value: &Value) {
     match value {
-        Value::Null => out.push_str("null"),
-        Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
-        Value::Number(n) => out.push_str(&number_to_string(*n)),
+        Value::Null => out.extend_from_slice(b"null"),
+        Value::Bool(b) => out.extend_from_slice(if *b { b"true" } else { b"false" }),
+        Value::Number(n) => write_number(out, *n),
         Value::String(s) => write_string(out, s),
         Value::Array(items) => {
-            out.push('[');
+            out.push(b'[');
             for (i, v) in items.iter().enumerate() {
                 if i > 0 {
-                    out.push(',');
+                    out.push(b',');
                 }
                 write(out, v);
             }
-            out.push(']');
+            out.push(b']');
         }
         Value::Object(o) => {
-            out.push('{');
+            out.push(b'{');
             for (i, (k, v)) in o.iter().enumerate() {
                 if i > 0 {
-                    out.push(',');
+                    out.push(b',');
                 }
                 write_string(out, k);
-                out.push(':');
+                out.push(b':');
                 write(out, v);
             }
-            out.push('}');
+            out.push(b'}');
         }
     }
 }
 
-fn write_string(out: &mut String, s: &str) {
-    out.push('"');
+fn write_string(out: &mut Vec<u8>, s: &str) {
+    out.push(b'"');
+    if !s.bytes().any(|b| b < 0x20 || b == b'"' || b == b'\\') {
+        out.extend_from_slice(s.as_bytes());
+        out.push(b'"');
+        return;
+    }
     for c in s.chars() {
         match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            '\u{8}' => out.push_str("\\b"),
-            '\u{c}' => out.push_str("\\f"),
-            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
-            c => out.push(c),
+            '"' => out.extend_from_slice(b"\\\""),
+            '\\' => out.extend_from_slice(b"\\\\"),
+            '\n' => out.extend_from_slice(b"\\n"),
+            '\r' => out.extend_from_slice(b"\\r"),
+            '\t' => out.extend_from_slice(b"\\t"),
+            '\u{8}' => out.extend_from_slice(b"\\b"),
+            '\u{c}' => out.extend_from_slice(b"\\f"),
+            c if (c as u32) < 0x20 => {
+                out.extend_from_slice(format!("\\u{:04x}", c as u32).as_bytes())
+            }
+            c => out.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes()),
         }
     }
-    out.push('"');
+    out.push(b'"');
 }
 
 struct Parser<'a> {
@@ -318,5 +412,68 @@ mod tests {
         assert!(parse("[1,]").is_err());
         assert!(parse("01").is_err());
         assert!(parse("{\"a\" 1}").is_err());
+    }
+
+    /// The fast number writer writes what plain float formatting wrote.
+    #[test]
+    fn numbers_are_written_as_before() {
+        fn reference(n: f64) -> String {
+            if !n.is_finite() {
+                return "null".into();
+            }
+            if n == 0.0 {
+                return "0".into();
+            }
+            if n.fract() == 0.0 && n.abs() < 1e21 {
+                return format!("{n:.0}");
+            }
+            if (1e-6..1e21).contains(&n.abs()) {
+                return format!("{n}");
+            }
+            let s = format!("{n:e}");
+            match s.split_once('e') {
+                Some((m, e)) if !e.starts_with('-') => format!("{m}e+{e}"),
+                _ => s,
+            }
+        }
+        let mut cases = vec![
+            0.0,
+            -0.0,
+            1.0,
+            -1.0,
+            9.0,
+            10.0,
+            0.5,
+            -2.25,
+            1e-6,
+            9.99e-7,
+            1e20,
+            1e21,
+            123456789.0,
+            SAFE_INTEGER,
+            SAFE_INTEGER - 1.0,
+            -SAFE_INTEGER + 1.0,
+            SAFE_INTEGER * 4.0,
+            f64::MAX,
+            f64::MIN_POSITIVE,
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+        ];
+        let mut x = 0x9e37_79b9_7f4a_7c15u64;
+        for i in 0..200_000 {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            cases.push(f64::from_bits(x));
+            cases.push((x % 4_000_000) as f64 - 2_000_000.0);
+            cases.push(((x % 1_000_000) as f64 / 10_000.0) * if i % 2 == 0 { 1.0 } else { -1.0 });
+            cases.push(((x % 20_000_000_000_000) as f64 / 10_000.0).round() / 10_000.0);
+            cases.push((x % 100_000_000_000_000) as f64 / 10_000.0 - 5e9);
+            cases.push((x % 1000) as f64 / 1000.0 + (x % 7) as f64 * 1e8);
+        }
+        for n in cases {
+            assert_eq!(number_to_string(n), reference(n), "{n:?}");
+        }
     }
 }
