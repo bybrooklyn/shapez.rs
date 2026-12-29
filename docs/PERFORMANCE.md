@@ -306,6 +306,35 @@ Chrome's GPU process sets the pace (the menu at 50 ms a frame through
 llvmpipe, 117 ms through SwiftShader's WebGPU), while the game's own code
 sits idle 84 to 95% of each frame.
 
+## December 28: saving and memory on huge factories
+
+A save no longer builds the whole game as one tree of values. Each
+building and belt path is made into its value, written as its line of the
+file and dropped before the next, and on the desktop the buildings are
+split between the CPU's cores (the text is the same, byte for byte; a test
+compares it with the tree's). At 100x100 (323,331 buildings, `PROFILE_FACTORY=100
+frame_profile`):
+
+| | Before | After |
+|---|---|---|
+| The frame that saves (three saves) | 185 / 100 / 93 ms | 82 / 96 / 86 ms |
+| Work left to the writer thread | 144 ms of text, then freeing the tree | writing the file |
+| Peak memory of the run | 747 MB | 467 MB |
+
+The cores help less than they might here (4 cores, 2.4 times faster than
+one), as building small values is mostly allocation.
+
+Memory without a save (`mem_profile`): 805 bytes a building, 248 MB at
+100x100 and 557 MB at 150x150. Most of it is the building itself (488
+bytes, as each carries room for every component). Moving the processor,
+extractor and tunnel parts out to their own allocations took it to 582
+bytes, but ticks got 4 to 12% slower, so it stays as it is.
+
+The overview's pans on the software GPU, measured again on December 28:
+median 13.7 ms, 3 to 8 frames of 240 over 16.7 ms; the build from before
+the second pass gives 16 of 240 the same day, so the "about half over" of
+December 27 was a busier machine as much as the drawing.
+
 ## Smoothness: why upstream felt more fluid
 
 Upstream advances the game by the time `requestAnimationFrame` hands it,

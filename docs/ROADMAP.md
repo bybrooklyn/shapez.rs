@@ -326,12 +326,16 @@ continue. What upstream has that this build lacks is listed in `PARITY.md`.
 5. **Belt hot-path optimization** — done (2026-12-07): faster than upstream
    on every benchmark size with the same state hashes (PERFORMANCE.md).
 6. **Weak GPUs** — the menus' blurs fit a software renderer's frame now
-   (December 27, second pass); the map overview's pans still go over
-   16.7 ms there about half the time. Untried on real low-end GPUs,
-   Windows, macOS and ARM, which this cloud machine can't run.
+   (December 27, second pass), and the map overview's pans nearly do
+   (median 13.7 ms, a few frames of 240 over). Untried on real low-end
+   GPUs, Windows, macOS and ARM, which this cloud machine can't run.
 7. **Huge factories** — frames stay under budget at 100x100 (323,333
-   buildings); an autosave there still holds a frame 100 to 200 ms (the save
-   tree is built on the main thread). Figures in PERFORMANCE.md.
+   buildings); an autosave there holds a frame about 85 ms on 4 cores
+   (December 28), 180 ms in a browser page, which has no threads.
+   A building takes about 800 bytes. Figures in PERFORMANCE.md.
+8. **The browser** — played in Chrome and WebKit (December 28); Firefox
+   untried. Phones held upright cut the main menu off at the sides, as
+   upstream's did; a touch layout would be a design change.
 
 ### Known open questions / to investigate
 
