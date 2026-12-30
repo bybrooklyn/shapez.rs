@@ -3,7 +3,7 @@
 
 use crate::atlas::Upload;
 use crate::camera::Camera;
-use crate::draw::{DrawList, Instance};
+use crate::draw::{DrawList, Instance, NEAREST};
 use crate::image::Image;
 
 /// A wgpu device and queue.
@@ -148,7 +148,12 @@ struct Globals {
 
 /// The sprite batch: one pipeline, one atlas texture, one instance buffer.
 pub struct SpriteRenderer {
-    pipeline: wgpu::RenderPipeline,
+    /// Draws the smoothed sprites, and the crisp ones ([`NEAREST`]).
+    smooth: wgpu::RenderPipeline,
+    crisp: wgpu::RenderPipeline,
+    /// The runs of either kind in the list being drawn: where each ends,
+    /// and whether it is crisp.
+    runs: Vec<(usize, bool)>,
     bind_group: wgpu::BindGroup,
     texture: wgpu::Texture,
     uniforms: wgpu::Buffer,
@@ -563,6 +568,27 @@ fn sprite_box(inst: &Instance, camera: &Camera, scale: f32) -> [f32; 4] {
     [x - ex, y - ey, x + ex, y + ey]
 }
 
+/// The color of a list that starts by filling the whole frame with one.
+fn background(list: &DrawList, camera: &Camera, scale: f32, size: [u32; 2]) -> Option<[f64; 4]> {
+    let first = list.instances.first()?;
+    let covers = |inst: &Instance| {
+        // `sprite_box` is a pixel larger each way.
+        let [x0, y0, x1, y1] = sprite_box(inst, camera, scale);
+        let near = 0.01;
+        x0 + 1.0 <= near
+            && y0 + 1.0 <= near
+            && x1 - 1.0 >= size[0] as f32 - near
+            && y1 - 1.0 >= size[1] as f32 - near
+    };
+    let plain = Some(first.uv) == list.white.map(|w| w.uv)
+        && first.color[3] == 1.0
+        && first.rotation == [1.0, 0.0]
+        && first.flags >> 1 == 0
+        // Something blurred under it would be the clear color.
+        && list.backdrop_blurs.first().is_none_or(|b| b.at > 0);
+    (plain && covers(first)).then(|| first.color.map(f64::from))
+}
+
 /// The box around every sprite of `now` that differs from the same one in
 /// `before` (the bytes of last frame's list) or is drawn from an atlas
 /// area in `uploaded` (written since), where it was and where it is;
@@ -785,39 +811,43 @@ impl SpriteRenderer {
             0 => Float32x2, 1 => Float32x2, 2 => Float32x2,
             3 => Float32x4, 4 => Float32x4, 5 => Uint32
         ];
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("sprite"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                compilation_options: Default::default(),
-                buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: size_of::<Instance>() as u64,
-                    step_mode: wgpu::VertexStepMode::Instance,
-                    attributes: &attributes,
-                })],
-            },
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format,
-                    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
+        let pipeline = |entry: &str| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(entry),
+                layout: Some(&pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_main"),
+                    compilation_options: Default::default(),
+                    buffers: &[Some(wgpu::VertexBufferLayout {
+                        array_stride: size_of::<Instance>() as u64,
+                        step_mode: wgpu::VertexStepMode::Instance,
+                        attributes: &attributes,
+                    })],
+                },
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some(entry),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format,
+                        blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
         let capacity = 4096;
         let instances = Self::instance_buffer(device, capacity);
         SpriteRenderer {
-            pipeline,
+            smooth: pipeline("fs_smooth"),
+            crisp: pipeline("fs_crisp"),
+            runs: Vec::new(),
             bind_group,
             texture,
             uniforms,
@@ -922,13 +952,27 @@ impl SpriteRenderer {
             gpu.queue
                 .write_buffer(&self.instances, 0, bytemuck::cast_slice(&list.instances));
         }
+        self.runs.clear();
+        for (i, inst) in list.instances.iter().enumerate() {
+            let crisp = inst.flags & NEAREST != 0;
+            match self.runs.last_mut() {
+                Some((end, kind)) if *kind == crisp => *end = i + 1,
+                _ => self.runs.push((i + 1, crisp)),
+            }
+        }
+        // The world starts with its background over the whole frame: cleared
+        // to instead, which costs a graphics card next to nothing.
+        let scale = size[0] as f32 / vw.max(1.0);
+        let (clear, skip) = match background(list, camera, scale, size) {
+            Some(color) => (color, 1),
+            None => (clear, 0),
+        };
         if list.backdrop_blurs.is_empty() {
             let mut pass = color_pass(encoder, "sprites", target, Some(clear));
-            self.sprites(&mut pass, 0, list.instances.len());
+            self.sprites(&mut pass, skip, list.instances.len());
             return;
         }
         // With blurs, the frame is drawn offscreen so it can be read back.
-        let scale = size[0] as f32 / vw.max(1.0);
         let blurs = &list.backdrop_blurs[..list.backdrop_blurs.len().min(MAX_BLURS)];
         for (i, b) in blurs.iter().enumerate() {
             let sigma = (b.sigma * scale).max(0.01);
@@ -1054,7 +1098,7 @@ impl SpriteRenderer {
         }
         let keep = keep == Keep::Fill;
         let targets = self.backdrop.targets.as_ref().unwrap();
-        let mut start = 0;
+        let mut start = skip;
         let mut first = Some(clear);
         // A last blur over the whole frame (the menus' and pages' backdrop)
         // writes straight onto the target, and what follows is drawn there:
@@ -1301,7 +1345,6 @@ impl SpriteRenderer {
         );
     }
 
-    /// Draws instances `start..end` of the uploaded list.
     /// Brings the kept whole-frame blur up to date where some sprites
     /// under it changed: the scene is redrawn in `scene_box` (cleared, then
     /// the sprites up to `at`, cut to the box) and blurred again into the
@@ -1385,12 +1428,24 @@ impl SpriteRenderer {
         pass.draw(0..3, 0..1);
     }
 
+    /// Draws instances `start..end` of the uploaded list.
     fn sprites(&self, pass: &mut wgpu::RenderPass<'_>, start: usize, end: usize) {
-        if start < end {
-            pass.set_pipeline(&self.pipeline);
-            pass.set_bind_group(0, &self.bind_group, &[]);
-            pass.set_vertex_buffer(0, self.instances.slice(..));
-            pass.draw(0..6, start as u32..end as u32);
+        if start >= end {
+            return;
+        }
+        pass.set_bind_group(0, &self.bind_group, &[]);
+        pass.set_vertex_buffer(0, self.instances.slice(..));
+        let mut from = start;
+        let first = self.runs.partition_point(|&(run_end, _)| run_end <= start);
+        // Past the list's end is the clearing sprite of a patched backdrop.
+        let rest = self.runs[first..].iter().copied().chain([(end, false)]);
+        for (run_end, crisp) in rest {
+            let to = run_end.min(end);
+            if from < to {
+                pass.set_pipeline(if crisp { &self.crisp } else { &self.smooth });
+                pass.draw(0..6, from as u32..to as u32);
+                from = to;
+            }
         }
     }
 }

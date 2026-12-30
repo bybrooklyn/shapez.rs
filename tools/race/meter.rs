@@ -98,6 +98,9 @@ pub struct Meter {
     started: Instant,
     last: Instant,
     measuring: Option<Vec<(u64, String, u64)>>,
+    /// When the measuring began, in seconds since 1970, to match a log of
+    /// the graphics card's load.
+    began: f64,
     times: Vec<f64>,
 }
 
@@ -120,6 +123,7 @@ impl Meter {
             started: Instant::now(),
             last: Instant::now(),
             measuring: None,
+            began: 0.0,
             times: Vec::with_capacity(1 << 16),
         };
         meter.skip();
@@ -147,6 +151,9 @@ impl Meter {
         if self.measuring.is_none() && elapsed >= self.settle {
             self.times.clear();
             self.measuring = Some(threads());
+            self.began = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0.0, |d| d.as_secs_f64());
             self.last = Instant::now();
         } else if elapsed >= self.settle + self.measure
             && let Some(before) = self.measuring.take()
@@ -185,9 +192,12 @@ impl Meter {
             }
             *by_name.entry(name).or_default() += ms;
         }
-        // One line a view, easy to read back: fields apart by "|".
+        // One line a view, read back by `table.py`: the game, the view, the
+        // window, the frames; mean, median, 99th percentile and longest
+        // frame; processor time a frame in all threads, in the main one and
+        // in a software graphics driver's (ms); start and length (s).
         println!(
-            "@race|{}|{}|{}x{}|{}|{:.3}|{:.3}|{:.3}|{:.3}|{cpu:.3}|{main_cpu:.3}|{gpu:.3}",
+            "@race|{}|{}|{}x{}|{}|{:.4}|{:.4}|{:.4}|{:.4}|{cpu:.4}|{main_cpu:.4}|{gpu:.4}|{:.2}|{:.2}",
             self.game,
             view.name,
             pixels[0],
@@ -197,6 +207,8 @@ impl Meter {
             at(0.5),
             at(0.99),
             at(1.0),
+            self.began,
+            total / 1000.0,
         );
         if std::env::var_os("RACE_THREADS").is_some() {
             let mut names: Vec<_> = by_name.into_iter().filter(|(_, ms)| *ms > 0.005).collect();

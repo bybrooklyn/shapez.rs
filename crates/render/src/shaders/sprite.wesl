@@ -55,12 +55,20 @@ fn vs_main(@builtin(vertex_index) vertex: u32, instance: Instance) -> VertexOut 
     return out;
 }
 
+// The atlas is read once a pixel, so the smoothed sprites and the crisp ones
+// (`flags` bit 1) have a pipeline each: runs of one kind are one draw.
 @fragment
-fn fs_main(in: VertexOut) -> @location(0) vec4f {
-    // Both samples run so the derivatives stay in uniform control flow.
-    let filtered = textureSample(atlas, atlas_sampler, in.uv);
-    let crisp = textureSample(atlas_crisp, nearest_sampler, in.uv);
-    let color = select(filtered, crisp, (in.flags & 2u) != 0u) * in.color;
+fn fs_smooth(in: VertexOut) -> @location(0) vec4f {
+    return tinted(textureSample(atlas, atlas_sampler, in.uv), in);
+}
+
+@fragment
+fn fs_crisp(in: VertexOut) -> @location(0) vec4f {
+    return tinted(textureSample(atlas_crisp, nearest_sampler, in.uv), in);
+}
+
+fn tinted(texel: vec4f, in: VertexOut) -> vec4f {
+    let color = texel * in.color;
     // invert(1) on premultiplied color: rgb' = a - rgb.
     return select(color, vec4f(color.a - color.rgb, color.a), (in.flags & 4u) != 0u);
 }
