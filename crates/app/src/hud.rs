@@ -748,10 +748,13 @@ pub(crate) fn keyframes(frames: &[(f32, f32)], t: f32) -> f32 {
 
 /// A toolbar's slide (`transition: transform 120ms ease-in-out` between
 /// its place and `translateY(10rem)` when not `.visible`): 0 in place,
-/// 1 down. Starts down, as upstream attaches its class a frame in.
+/// 1 down. Starts where it belongs: in upstream the first slide is over
+/// before the loading page goes (`stage7Warmup` draws the game under it
+/// for 0.25 s).
 #[derive(Debug, Clone, Copy)]
 struct Slide {
-    shown: bool,
+    /// `None` before the first frame.
+    shown: Option<bool>,
     at: f64,
     from: f32,
 }
@@ -759,7 +762,7 @@ struct Slide {
 impl Default for Slide {
     fn default() -> Slide {
         Slide {
-            shown: false,
+            shown: None,
             at: f64::NEG_INFINITY,
             from: 1.0,
         }
@@ -768,14 +771,16 @@ impl Default for Slide {
 
 impl Slide {
     fn offset(&self, now: f64) -> f32 {
-        let to = if self.shown { 0.0 } else { 1.0 };
+        let to = if self.shown == Some(true) { 0.0 } else { 1.0 };
         self.from + (to - self.from) * ease(((now - self.at) / 0.12) as f32)
     }
 
     fn set(&mut self, shown: bool, now: f64) {
-        if shown != self.shown {
+        if self.shown.is_none() {
+            self.shown = Some(shown);
+        } else if self.shown != Some(shown) {
             self.from = self.offset(now);
-            self.shown = shown;
+            self.shown = Some(shown);
             self.at = now;
         }
     }
@@ -3714,7 +3719,7 @@ mod tests {
     }
 
     #[test]
-    fn the_toolbars_slide_in_and_swap_with_the_layer() {
+    fn the_toolbars_start_in_place_and_swap_with_the_layer() {
         let mut world = World::new_game(1, 60.0, Default::default());
         let mut hud = Hud::new(&world);
         hud.vignette = false;
@@ -3741,14 +3746,10 @@ mod tests {
                 .map(|i| i.center[1] + i.half_size[1])
                 .fold(f32::MIN, f32::max)
         };
-        // The first frame has it 10rem down (out of sight); halfway
-        // through the 0.12 s it is 5rem down, then in place.
-        assert_eq!(toolbar_bottom(&hud, &world, 10.0), f32::MIN);
-        let half = toolbar_bottom(&hud, &world, 10.06);
-        let placed = toolbar_bottom(&hud, &world, 10.2);
+        // The first frame has it in place.
+        let placed = toolbar_bottom(&hud, &world, 10.0);
         assert!(placed > 680.0 && placed <= 710.0, "{placed}");
-        let rem = Ui::new([1280.0, 720.0]).r(1.0);
-        assert!((half - placed - 5.0 * rem).abs() < 0.01, "{half}");
+        assert_eq!(toolbar_bottom(&hud, &world, 10.06), placed);
         // To the wires layer: the regular toolbar slides away as the wires
         // one comes up; halfway, both are drawn.
         world.current_layer = Layer::Wires;

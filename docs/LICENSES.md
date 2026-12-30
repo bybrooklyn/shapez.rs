@@ -24,9 +24,10 @@ Edition and retains upstream's license and attribution.
   CE) and built into the binary. They are part of shapez CE and under its
   GPL-3.0; CE gives them no separate terms. Only the files the game loads
   are copied (the PNG, GIF and SVG pictures, the WAV effects and the YAML
-  strings), about 21 MB. The browser build leaves the tutorial animations
-  and the buildings' pictures (13 MB) out of its module and serves them as
-  files next to the page.
+  strings), about 21 MB. `crates/render/res/sprites.pack` is the same
+  sprites cropped, scaled and packed into one WebP
+  (`tools/assets/sprites.sh`). The browser build leaves most of them out
+  of its module and serves them as files next to the page.
 - **The browser tab's icon** (`tools/web/favicon.png`) — upstream's
   `electron/favicon.png`, the game's icon, under the same GPL-3.0.
 - **Music** (`crates/render/assets/res_raw/sounds/music`, 116 MB) — by

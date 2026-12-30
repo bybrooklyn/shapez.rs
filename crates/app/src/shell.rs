@@ -802,7 +802,12 @@ impl Shell {
             (Screen::PuzzleMenu(_), Change::Puzzle(creation)) => self.start_puzzle(creation),
             (screen, _) => screen,
         };
-        self.entered_at = self.realtime;
+        // A game is there at once: `InGameState` has no fade-in
+        // (`getHasFadeIn`); in CE its loading page goes and the game shows.
+        self.entered_at = match self.screen {
+            Screen::Game(_) => self.realtime - FADE_SECONDS,
+            _ => self.realtime,
+        };
     }
 
     /// The preload state's "Initializing language": a stored

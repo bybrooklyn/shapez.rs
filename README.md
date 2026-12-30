@@ -83,10 +83,11 @@ tutorial animations and the buildings' pictures are copied next to the page
 (`target/web/res`) and fetched once the game has started, so a first visit
 downloads about 8.4 MB in all before any music.
 
-It has been played in Chrome 153 on both WebGPU and WebGL 2 and in
+It has been played in Chrome 161 on both WebGPU and WebGL 2 and in
 WebKitGTK 2.52 (Safari's engine, WebGL 2): level 1 played through to
 level 2, belts, saving on hide, reload and close, resizing, music, sound
-effects, WASD and the wheel (December 28). Touch was tried in Chrome on a
+effects, WASD and the wheel (December 28; starting, belts, sound, saving
+and coming back again on December 30). Touch was tried in Chrome on a
 landscape window at 2x: taps press buttons, a finger lays belts or pans,
 and two pinch to zoom. Firefox hasn't been tried. A browser with neither
 WebGPU nor WebGL 2 gets a page saying so and what to try.
