@@ -456,6 +456,7 @@ impl World {
         let now = self.time.now();
         // Entities only come and go through placement and removal, never
         // during an update, so the list holds still.
+        let mut ejector_cursor = 0;
         for row in 0..self.entities.processors.len() {
             let crate::entity::SplitMut {
                 mut entities,
@@ -464,6 +465,7 @@ impl World {
                 ..
             } = self.entities.split_mut();
             let (id, processor) = processors.at_mut(row);
+            let ejector_row = ejectors.row_after(id, &mut ejector_cursor);
             // Nothing charging, nothing to eject, nothing in: nothing to do
             // (`can_process` needs an input either way).
             if processor.ongoing_charges.is_empty()
@@ -503,7 +505,7 @@ impl World {
                 && processor.can_process(wire_inputs)
             {
                 // startNewCharge
-                let ejector_slots = ejectors.get(id).map_or(0, |e| e.slots.len());
+                let ejector_slots = ejector_row.map_or(0, |r| ejectors.at(r).1.slots.len());
                 let mut delivered = Vec::new();
                 let mut cleared = Vec::new();
                 let goal_item = (processor.processor_type == ProcessorType::Goal)
@@ -532,7 +534,7 @@ impl World {
                     reader.last_item_times.push(now);
                     reader.last_item = Some(items[0].item);
                 }
-                if let Some(ejector) = ejectors.get_mut(id) {
+                if let Some(ejector) = ejector_row.map(|r| ejectors.at_mut(r).1) {
                     for i in cleared {
                         ejector.slots[i].last_item = None;
                     }
@@ -565,8 +567,8 @@ impl World {
                 continue;
             }
             let ejector = ejectors
-                .get_mut(id)
-                .expect("To eject items, the building needs to have an ejector");
+                .at_mut(ejector_row.expect("To eject items, the building needs to have an ejector"))
+                .1;
             let mut j = 0;
             while j < processor.queued_ejects.len() {
                 let OutItem {
