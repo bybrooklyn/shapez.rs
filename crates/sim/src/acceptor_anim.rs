@@ -155,9 +155,8 @@ impl World {
                     i += 1;
                 }
             }
-            if list.is_empty() {
-                anims.by_entity.remove(&id);
-            }
+            // An emptied list stays, to be reused by the building's next
+            // animation (upstream drops the property; nothing reads it).
         }
     }
 }
@@ -186,11 +185,11 @@ mod tests {
         world.acceptor_update();
         assert!((progress(&world) - 4.0 * step).abs() < 1e-12);
 
-        while world.acceptor_animations.by_entity.contains_key(&id) {
+        while world.acceptor_animations.of(id).next().is_some() {
             world.acceptor_update();
         }
         world.simplified_belts = true;
         world.on_item_accepted(id, 0, Direction::Bottom, item, 0.0);
-        assert!(world.acceptor_animations.by_entity.is_empty());
+        assert!(world.acceptor_animations.of(id).next().is_none());
     }
 }

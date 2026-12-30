@@ -347,7 +347,7 @@ impl World {
         }
         if let Some(p) = item_processor {
             p.next_output_slot = 0;
-            p.clear_inputs();
+            p.clear_inputs(|id| self.belts.wake(id));
             p.ongoing_charges.clear();
             p.bonus_time = 0.0;
             p.queued_ejects.clear();

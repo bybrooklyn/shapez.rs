@@ -15,6 +15,8 @@
 //! off the next charge, so throughput doesn't depend on the tick rate.
 
 use crate::color::Color;
+use crate::entity::PathId;
+use crate::inline_vec::InlineVec;
 use crate::item::Item;
 use crate::world::World;
 
@@ -91,6 +93,15 @@ pub struct OutItem {
     pub do_not_track: bool,
 }
 
+impl crate::inline_vec::Blank for OutItem {
+    const BLANK: OutItem = OutItem {
+        item: Item::Boolean(false),
+        required_slot: None,
+        preferred_slot: None,
+        do_not_track: false,
+    };
+}
+
 impl OutItem {
     fn plain(item: Item) -> OutItem {
         OutItem {
@@ -102,10 +113,16 @@ impl OutItem {
     }
 }
 
+/// The most items one charge puts out (the quad cutter's four).
+pub const MAX_CHARGE_OUTPUTS: usize = 4;
+
+/// A charge's output items, in place.
+pub type Outputs = InlineVec<OutItem, MAX_CHARGE_OUTPUTS>;
+
 /// An ongoing charge.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Charge {
-    pub items: Vec<OutItem>,
+    pub items: Outputs,
     pub remaining_time: f64,
 }
 
@@ -123,19 +140,19 @@ pub struct ItemProcessor {
     pub ongoing_charges: Vec<Charge>,
     pub bonus_time: f64,
     pub queued_ejects: Vec<OutItem>,
-    /// Counts the times the inputs were emptied: the only change that can
-    /// make a processor take an item it refused (see
+    /// The belt paths asleep until this processor empties its inputs: the
+    /// only change that can make it take an item it refused (see
     /// [`ItemProcessor::accepts_by_slot_alone`]). Not game state.
-    pub input_epoch: InputEpoch,
+    pub waiting: Waiting,
 }
 
-/// [`ItemProcessor::input_epoch`]: bookkeeping that two equal processors
-/// may differ in, so it never makes them unequal.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct InputEpoch(pub u32);
+/// [`ItemProcessor::waiting`]: bookkeeping that two equal processors may
+/// differ in, so it never makes them unequal.
+#[derive(Debug, Clone, Default)]
+pub struct Waiting(pub Vec<PathId>);
 
-impl PartialEq for InputEpoch {
-    fn eq(&self, _: &InputEpoch) -> bool {
+impl PartialEq for Waiting {
+    fn eq(&self, _: &Waiting) -> bool {
         true
     }
 }
@@ -148,11 +165,21 @@ impl ItemProcessor {
         self.processing_requirement.is_none()
     }
 
-    /// Empties the inputs (a charge started, or the building was reset).
-    pub fn clear_inputs(&mut self) {
+    /// Empties the inputs (a charge started, or the building was reset),
+    /// handing each belt path that waited for it to `wake`.
+    pub fn clear_inputs(&mut self, mut wake: impl FnMut(PathId)) {
         self.input_slots.clear();
         self.input_count = 0;
-        self.input_epoch.0 = self.input_epoch.0.wrapping_add(1);
+        for id in self.waiting.0.drain(..) {
+            wake(id);
+        }
+    }
+
+    /// Belt path `id` sleeps until the inputs are emptied.
+    pub fn wait_for_inputs(&mut self, id: PathId) {
+        if !self.waiting.0.contains(&id) {
+            self.waiting.0.push(id);
+        }
     }
 
     /// `new ItemProcessorComponent({ processorType, processingRequirement, inputsPerCharge })`.
@@ -171,7 +198,7 @@ impl ItemProcessor {
             ongoing_charges: Vec::new(),
             bonus_time: 0.0,
             queued_ejects: Vec::new(),
-            input_epoch: InputEpoch::default(),
+            waiting: Waiting::default(),
         }
     }
 
@@ -256,7 +283,7 @@ impl ItemProcessor {
         ejector_slots: usize,
         delivered: &mut Vec<crate::shape::Shape>,
         cleared_last_items: &mut Vec<usize>,
-    ) -> Vec<OutItem> {
+    ) -> Outputs {
         let shape = |slot: usize| match self.input(slot) {
             Some(Item::Shape(s)) => s,
             other => panic!(
@@ -271,7 +298,7 @@ impl ItemProcessor {
                 self.processor_type.name()
             ),
         };
-        let mut out = Vec::new();
+        let mut out = Outputs::new();
         match self.processor_type {
             ProcessorType::Cutter | ProcessorType::CutterQuad => {
                 let input = shape(0);
@@ -485,7 +512,7 @@ impl World {
                     items,
                     remaining_time: time_to_process,
                 });
-                processor.clear_inputs();
+                processor.clear_inputs(|id| self.belts.wake(id));
             }
 
             if processor.queued_ejects.is_empty() {

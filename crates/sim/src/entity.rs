@@ -219,7 +219,101 @@ pub struct EjectorSlot {
 /// `ItemEjectorComponent`.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ItemEjector {
-    pub slots: Vec<EjectorSlot>,
+    pub slots: EjectorSlots,
+}
+
+/// An ejector's slots, kept in place (no more than
+/// [`ItemEjector::MAX_SLOTS`]): the ejector table's rows hold them
+/// directly, so the ejector step reads no second allocation. Derefs to a
+/// slice of the slots in use.
+#[derive(Clone, Copy)]
+pub struct EjectorSlots {
+    len: u8,
+    slots: [EjectorSlot; ItemEjector::MAX_SLOTS],
+}
+
+impl EjectorSlots {
+    const UNUSED: EjectorSlot = EjectorSlot {
+        pos: TileVec { x: 0, y: 0 },
+        direction: Direction::Top,
+        item: None,
+        progress: 0.0,
+        cached_dest_slot: None,
+        cached_target_entity: None,
+        cached_belt_path: None,
+        last_item: None,
+    };
+}
+
+impl Default for EjectorSlots {
+    fn default() -> Self {
+        EjectorSlots {
+            len: 0,
+            slots: [Self::UNUSED; ItemEjector::MAX_SLOTS],
+        }
+    }
+}
+
+impl std::ops::Deref for EjectorSlots {
+    type Target = [EjectorSlot];
+
+    #[inline]
+    fn deref(&self) -> &[EjectorSlot] {
+        &self.slots[..self.len as usize]
+    }
+}
+
+impl std::ops::DerefMut for EjectorSlots {
+    #[inline]
+    fn deref_mut(&mut self) -> &mut [EjectorSlot] {
+        &mut self.slots[..self.len as usize]
+    }
+}
+
+impl PartialEq for EjectorSlots {
+    fn eq(&self, other: &Self) -> bool {
+        **self == **other
+    }
+}
+
+impl std::fmt::Debug for EjectorSlots {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_list().entries(self.iter()).finish()
+    }
+}
+
+impl FromIterator<EjectorSlot> for EjectorSlots {
+    fn from_iter<I: IntoIterator<Item = EjectorSlot>>(iter: I) -> Self {
+        let mut out = EjectorSlots::default();
+        for slot in iter {
+            assert!(
+                (out.len as usize) < ItemEjector::MAX_SLOTS,
+                "an ejector has at most {} slots",
+                ItemEjector::MAX_SLOTS
+            );
+            out.slots[out.len as usize] = slot;
+            out.len += 1;
+        }
+        out
+    }
+}
+
+impl<'a> IntoIterator for &'a EjectorSlots {
+    type Item = &'a EjectorSlot;
+    type IntoIter = std::slice::Iter<'a, EjectorSlot>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
+impl<'a> IntoIterator for &'a mut EjectorSlots {
+    type Item = &'a mut EjectorSlot;
+    type IntoIter = std::slice::IterMut<'a, EjectorSlot>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter_mut()
+    }
 }
 
 impl ItemEjector {

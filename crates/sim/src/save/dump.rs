@@ -1579,7 +1579,7 @@ impl World {
                 return err("beltPaths", format!("belt {} is in no path", stray.0));
             }
             for (belts, items, spacing) in restored {
-                world.belt_restore_path(belts, items, spacing);
+                world.belt_restore_path(belts, items.into(), spacing);
             }
             // Placed one at a time, as a player would: each joins the paths
             // of the belts already on the map.

@@ -8,7 +8,7 @@
 //! ejector in that rectangle at the start of its next update.
 
 use crate::belt::ITEM_SPACING_ON_BELTS;
-use crate::entity::{Entity, EntityId, EntityManager, PathId};
+use crate::entity::{Entity, EntityId, EntityManager};
 use crate::geometry::{Direction, TileRect};
 use crate::item::Item;
 use crate::world::World;
@@ -49,18 +49,6 @@ impl StaleArea {
     }
 }
 
-const MAX_READY: usize = crate::entity::ItemEjector::MAX_SLOTS;
-
-/// A slot whose item reached the end this tick, and where it goes.
-#[derive(Clone, Copy)]
-struct Ready {
-    slot: usize,
-    item: Item,
-    belt_path: Option<PathId>,
-    dest_slot: Option<usize>,
-    target: Option<EntityId>,
-}
-
 impl World {
     /// The pass-over part shared by `ItemEjectorSystem.tryPassOverItem` and
     /// `BeltPath.computePassOverFunctionWithoutBelts`: offers `item` to the
@@ -75,10 +63,21 @@ impl World {
     ) -> bool {
         let entities = &mut self.entities;
         if let Some(row) = entities.processors.row(receiver) {
-            let entity = entities
-                .get(receiver)
-                .expect("pass-over target is not registered");
-            let wire_inputs = self.wires.truthy_inputs(entity.wired_pins.as_ref());
+            // Only the quad painter reads its wires (`check_requirements`).
+            let wire_inputs = if entities
+                .processors
+                .at(row)
+                .1
+                .processing_requirement
+                .is_some()
+            {
+                let entity = entities
+                    .get(receiver)
+                    .expect("pass-over target is not registered");
+                self.wires.truthy_inputs(entity.wired_pins.as_ref())
+            } else {
+                [false; 4]
+            };
             let processor = entities.processors.at_mut(row).1;
             if !processor.check_requirements(&item, slot_index, wire_inputs) {
                 return false;
@@ -195,41 +194,25 @@ impl World {
         let belt_base_speed = self.improvements.belt_base_speed();
         let belt_progress_per_tick = self.belt_progress_per_tick();
 
-        // Entities only come and go through placement and removal, never
-        // during an update, so the list holds still. Each slot's progress
-        // depends on itself alone, so every slot of an ejector moves on
-        // first, then the ones that reached the end hand over in slot
-        // order, as upstream's single loop does.
         // Rows don't move during the update: entities only come and go
         // through placement and removal.
+        let step = progress_growth * belt_base_speed * ITEM_SPACING_ON_BELTS;
         for row in 0..self.entities.ejectors.len() {
-            // The slots that reached the end, and what each hands over.
-            let mut ready = [None; MAX_READY];
-            let mut n_ready = 0;
-            {
-                let ejector = self.entities.ejectors.at_mut(row).1;
-                for (j, slot) in ejector.slots.iter_mut().enumerate() {
-                    let Some(item) = slot.item else { continue };
-                    slot.progress = f64::min(
-                        1.0,
-                        slot.progress + progress_growth * belt_base_speed * ITEM_SPACING_ON_BELTS,
-                    );
-                    if slot.progress >= 1.0 {
-                        ready[n_ready] = Some(Ready {
-                            slot: j,
-                            item,
-                            belt_path: slot.cached_belt_path,
-                            dest_slot: slot.cached_dest_slot,
-                            target: slot.cached_target_entity,
-                        });
-                        n_ready += 1;
-                    }
+            let num_slots = self.entities.ejectors.at(row).1.slots.len();
+            for j in 0..num_slots {
+                let slot = &mut self.entities.ejectors.at_mut(row).1.slots[j];
+                let Some(item) = slot.item else { continue };
+                slot.progress = f64::min(1.0, slot.progress + step);
+                if slot.progress < 1.0 {
+                    continue;
                 }
-            }
-            for r in ready[..n_ready].iter().flatten() {
-                let (j, item) = (r.slot, r.item);
+                let (belt_path, dest_slot, target) = (
+                    slot.cached_belt_path,
+                    slot.cached_dest_slot,
+                    slot.cached_target_entity,
+                );
 
-                let accepted = if let Some(path) = r.belt_path {
+                let accepted = if let Some(path) = belt_path {
                     // Always ends this slot's turn, accepted or not. A
                     // refusal leaves the path as it was, asleep or not.
                     let accepted = self
@@ -240,8 +223,8 @@ impl World {
                         self.belts.wake(path);
                     }
                     accepted
-                } else if let Some(dest_slot) = r.dest_slot {
-                    let dest = r.target.expect("dest slot without target entity");
+                } else if let Some(dest_slot) = dest_slot {
+                    let dest = target.expect("dest slot without target entity");
                     let target = self.entities.get(dest).expect("stale ejector target");
                     let can_accept = target
                         .item_acceptor
