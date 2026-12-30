@@ -117,6 +117,23 @@ pub fn detect_language(locales: &[String]) -> &'static str {
 
 static CURRENT: RwLock<Option<Arc<Translations>>> = RwLock::new(None);
 
+/// A language's file among the resources.
+pub fn language_path(id: &str) -> Option<String> {
+    Some(format!("translations/base-{}.yaml", language_file(id)?))
+}
+
+/// Whether the browser build is still fetching a language's strings.
+pub fn is_on_its_way(id: &str) -> bool {
+    language_path(id).is_some_and(|p| crate::resources::Resources::is_on_its_way(&p))
+}
+
+/// Asks the browser build to fetch a language's strings.
+pub fn want(id: &str) {
+    if let Some(p) = language_path(id) {
+        crate::resources::Resources::want(&p);
+    }
+}
+
 /// Reads `base-<file>.yaml` from upstream's translations (built in, or
 /// `$SHAPEZ_UPSTREAM`'s).
 pub fn load_file(file: &str) -> Result<Strings, String> {

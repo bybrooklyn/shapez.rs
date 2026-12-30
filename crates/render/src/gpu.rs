@@ -1,6 +1,8 @@
 //! The GPU side: device setup, the atlas texture and the sprite batch
 //! pipeline, plus offscreen rendering for screenshots.
 
+use std::cell::LazyCell;
+
 use crate::atlas::Upload;
 use crate::camera::Camera;
 use crate::draw::{DrawList, Instance, NEAREST};
@@ -300,6 +302,8 @@ pub struct SpriteRenderer {
     instances: wgpu::Buffer,
     capacity: usize,
     backdrop: Backdrop,
+    /// How many of the backdrop's pipelines are known to be made.
+    ready: usize,
     pub format: wgpu::TextureFormat,
     /// The atlas areas written since the kept backdrop was last checked
     /// (normalized like a sprite's uv), so the sprites drawn from them
@@ -403,26 +407,32 @@ fn blur_plan(sigma: f32) -> (u32, f32, Vec<(f32, f32)>, u32) {
     (halvings, center, pairs, radius)
 }
 
+/// A pipeline made when it's first drawn with: at the start only those the
+/// first frame needs are, and [`SpriteRenderer::make_ready`] makes the rest
+/// over the next frames. (A browser takes several milliseconds for each,
+/// some drivers more.)
+type LazyPipeline = LazyCell<wgpu::RenderPipeline, Box<dyn FnOnce() -> wgpu::RenderPipeline>>;
+
 /// What `backdrop-filter: blur()` needs: the frame is drawn into `scene`,
 /// blurred through `tmp` where a blur is asked for, then copied to the
 /// target.
 struct Backdrop {
-    blur: wgpu::RenderPipeline,
+    blur: LazyPipeline,
     /// The blur's last pass onto the scene, cut to the (rounded) box.
-    blur_final: wgpu::RenderPipeline,
-    blit: wgpu::RenderPipeline,
+    blur_final: LazyPipeline,
+    blit: LazyPipeline,
     /// Halves a texture (each texel the average of the 2x2 under it).
-    down: wgpu::RenderPipeline,
+    down: LazyPipeline,
     /// Scales a half or quarter size texture back up, bilinearly.
-    up2: wgpu::RenderPipeline,
-    up4: wgpu::RenderPipeline,
+    up2: LazyPipeline,
+    up4: LazyPipeline,
     /// `blur_final`, `up2` and `up4` without blending, for a blur that
     /// covers the whole frame (every pixel fully, nothing under it shows).
-    blur_final_whole: wgpu::RenderPipeline,
-    up2_whole: wgpu::RenderPipeline,
-    up4_whole: wgpu::RenderPipeline,
+    blur_final_whole: LazyPipeline,
+    up2_whole: LazyPipeline,
+    up4_whole: LazyPipeline,
     /// The `"overlay"` composite of a solid color.
-    overlay: wgpu::RenderPipeline,
+    overlay: LazyPipeline,
     layout: wgpu::BindGroupLayout,
     uniforms: wgpu::Buffer,
     sampler: wgpu::Sampler,
@@ -524,32 +534,36 @@ impl Backdrop {
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
-        let pipeline = |entry: &str, blend: Option<wgpu::BlendState>| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(entry),
-                layout: Some(&pipeline_layout),
-                vertex: wgpu::VertexState {
-                    module: &shader,
-                    entry_point: Some("vs_main"),
-                    compilation_options: Default::default(),
-                    buffers: &[],
-                },
-                primitive: wgpu::PrimitiveState::default(),
-                depth_stencil: None,
-                multisample: wgpu::MultisampleState::default(),
-                fragment: Some(wgpu::FragmentState {
-                    module: &shader,
-                    entry_point: Some(entry),
-                    compilation_options: Default::default(),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format,
-                        blend,
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                }),
-                multiview_mask: None,
-                cache: None,
-            })
+        let pipeline = |entry: &'static str, blend: Option<wgpu::BlendState>| -> LazyPipeline {
+            let (device, pipeline_layout, shader) =
+                (device.clone(), pipeline_layout.clone(), shader.clone());
+            LazyCell::new(Box::new(move || {
+                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some(entry),
+                    layout: Some(&pipeline_layout),
+                    vertex: wgpu::VertexState {
+                        module: &shader,
+                        entry_point: Some("vs_main"),
+                        compilation_options: Default::default(),
+                        buffers: &[],
+                    },
+                    primitive: wgpu::PrimitiveState::default(),
+                    depth_stencil: None,
+                    multisample: wgpu::MultisampleState::default(),
+                    fragment: Some(wgpu::FragmentState {
+                        module: &shader,
+                        entry_point: Some(entry),
+                        compilation_options: Default::default(),
+                        targets: &[Some(wgpu::ColorTargetState {
+                            format,
+                            blend,
+                            write_mask: wgpu::ColorWrites::ALL,
+                        })],
+                    }),
+                    multiview_mask: None,
+                    cache: None,
+                })
+            }))
         };
         let uniforms = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("blur"),
@@ -900,7 +914,35 @@ fn color_pass<'e>(
     })
 }
 
+impl Backdrop {
+    /// Every pipeline, for [`SpriteRenderer::make_ready`].
+    fn pipelines(&self) -> [&LazyPipeline; 10] {
+        [
+            &self.blit,
+            &self.blur,
+            &self.down,
+            &self.up2_whole,
+            &self.up2,
+            &self.blur_final,
+            &self.blur_final_whole,
+            &self.up4_whole,
+            &self.up4,
+            &self.overlay,
+        ]
+    }
+}
+
 impl SpriteRenderer {
+    /// Makes one of the pipelines no frame has needed yet, if any are
+    /// left: called once a frame a little after the start, they're all made
+    /// before a menu asks for one, and no frame waits for more than one.
+    pub fn make_ready(&mut self) {
+        if let Some(pipeline) = self.backdrop.pipelines().get(self.ready) {
+            LazyCell::force(pipeline);
+            self.ready += 1;
+        }
+    }
+
     /// A renderer drawing into `format` targets with an atlas of
     /// `atlas_size` pixels and `mip_levels` levels.
     pub fn new(gpu: &Gpu, format: wgpu::TextureFormat, atlas_size: u32, mip_levels: u32) -> Self {
@@ -1047,6 +1089,7 @@ impl SpriteRenderer {
             instances,
             capacity,
             backdrop: Backdrop::new(device, format),
+            ready: 0,
             format,
             uploaded: std::cell::RefCell::new(Vec::new()),
             keep_backdrops: true,

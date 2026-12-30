@@ -1,10 +1,14 @@
-//! The browser's file picker and downloads, and the pictures fetched
-//! after the start.
+//! The browser's file picker and downloads, and the files left out of the
+//! module, fetched after the start or when they're needed.
 
-use wasm_bindgen::JsCast;
-use wasm_bindgen::closure::Closure;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::time::Duration;
 
 use shapez_render::resources::Resources;
+use shapez_render::{fallback, translations};
+use wasm_bindgen::JsCast;
+use wasm_bindgen::closure::Closure;
 
 use super::Picked;
 
@@ -114,76 +118,161 @@ pub fn pick_file(accept: &str, picked: Picked) {
     input.click();
 }
 
-/// Has the browser fetch the pictures the browser build leaves out of the
-/// module ([`Resources::fetched_names`], copied next to the page by
-/// `tools/web/build.sh`) into its cache, one after another in the
-/// background, so each is there at once when it's wanted
-/// ([`fetch_wanted_pictures`]). The page itself keeps none of them: they
-/// are 13 MB, and a visit shows a few. The first tutorial animations come
-/// first (a new game shows one at once), then the buildings' pictures.
-pub fn cache_left_out_pictures() {
-    let mut names = Resources::fetched_names().to_vec();
-    if names.is_empty() {
-        return;
-    }
-    names.sort_by_key(|n| (!n.contains("/1_"), !n.contains("building_tutorials/"), *n));
-    wasm_bindgen_futures::spawn_local(async move {
-        let mut failed = 0;
-        for name in names {
-            // Read to its end, as only a whole answer is cached.
-            if fetch_buffer(name).await.is_none() {
-                failed += 1;
-            }
-        }
-        if failed > 0 {
-            web_sys::console::warn_1(
-                &format!(
-                    "shapez.rs: {failed} picture(s) couldn't be fetched (is res/ next to the page?)"
-                )
-                .into(),
-            );
-        }
-    });
+/// Files fetched at once. (A browser sends more over HTTP/2, but the game
+/// has the connection's first use.)
+const AT_ONCE: usize = 4;
+
+/// How long a file that couldn't be fetched is left alone.
+const RETRY: Duration = Duration::from_secs(5);
+
+/// The files being fetched: names as in [`Resources::fetched_names`], or
+/// `fonts/` and one of [`fallback::FETCHED_FONTS`].
+#[derive(Default)]
+struct Fetches {
+    waiting: VecDeque<String>,
+    /// Waiting or on their way.
+    asked: HashSet<String>,
+    active: usize,
+    failed: HashMap<String, web_time::Instant>,
 }
 
-/// Fetches the left-out pictures the game asked for since the last frame.
-pub fn fetch_wanted_pictures() {
-    for name in Resources::take_wanted() {
+thread_local! {
+    static FETCHES: RefCell<Fetches> = RefCell::default();
+}
+
+/// Fetches `name` after what was asked for already, or before it
+/// (`now`), unless it's here, asked for or has just failed.
+fn ask(name: &str, now: bool) {
+    let here = !name.starts_with("fonts/") && !Resources::is_on_its_way(name);
+    FETCHES.with_borrow_mut(|f| {
+        if here || f.failed.get(name).is_some_and(|at| at.elapsed() < RETRY) {
+            return;
+        }
+        if !f.asked.insert(name.to_string()) {
+            if !now {
+                return;
+            }
+            // Waiting its turn: it goes first now.
+            let Some(at) = f.waiting.iter().position(|w| w == name) else {
+                return;
+            };
+            f.waiting.remove(at);
+        }
+        if now {
+            f.waiting.push_front(name.to_string());
+        } else {
+            f.waiting.push_back(name.to_string());
+        }
+    });
+    fetch_next();
+}
+
+/// Starts fetching what waits, [`AT_ONCE`] at a time.
+fn fetch_next() {
+    while let Some(name) = FETCHES.with_borrow_mut(|f| {
+        if f.active >= AT_ONCE {
+            return None;
+        }
+        let name = f.waiting.pop_front()?;
+        f.active += 1;
+        Some(name)
+    }) {
         wasm_bindgen_futures::spawn_local(async move {
-            Resources::store_fetched(name, fetch_bytes(name).await);
+            let bytes = fetch_bytes(&name).await;
+            let failed = bytes.is_none();
+            if let Some(bytes) = bytes {
+                store(&name, bytes);
+            }
+            FETCHES.with_borrow_mut(|f| {
+                f.active -= 1;
+                f.asked.remove(&name);
+                if failed {
+                    f.failed.insert(name.clone(), web_time::Instant::now());
+                }
+            });
+            if failed {
+                web_sys::console::warn_1(
+                    &format!("shapez.rs: couldn't fetch {name} (is it next to the page?)").into(),
+                );
+            }
+            fetch_next();
         });
     }
 }
 
-/// Fetches the fonts for Chinese, Japanese and Korean text
-/// ([`shapez_render::fallback::FETCHED_FONTS`], copied under `fonts/` next
-/// to the page by `tools/web/build.sh`), the current language's first;
-/// text in them shows as boxes until its font has arrived.
-pub fn fetch_fallback_fonts() {
-    use shapez_render::fallback;
-    wasm_bindgen_futures::spawn_local(async move {
-        for name in fallback::fetched_fonts_in_order() {
-            match fetch_bytes(&format!("fonts/{name}")).await {
-                Some(bytes) => fallback::add_font(bytes),
-                None => web_sys::console::warn_1(
-                    &format!(
-                        "shapez.rs: couldn't fetch fonts/{name} (is fonts/ next to the page?)"
-                    )
-                    .into(),
-                ),
+fn store(name: &str, bytes: Vec<u8>) {
+    match name.strip_prefix("fonts/") {
+        Some(_) => fallback::add_font(bytes),
+        None => Resources::store_fetched(name, bytes),
+    }
+}
+
+/// Waits for what the menu's first frame needs that isn't in the module:
+/// the strings of the language the game starts in and, for Chinese,
+/// Japanese and Korean, their font. (Without them, if they can't be
+/// fetched: the menu is in English then.) The menu's puzzle picture is
+/// asked for too, but not waited for.
+pub fn fetch_for_the_menu(dir: &std::path::Path) -> js_sys::Promise {
+    let id = crate::shell::starting_language(dir);
+    let mut names = Vec::new();
+    if translations::is_on_its_way(&id) {
+        names.extend(translations::language_path(&id));
+    }
+    if let Some(file) = translations::language_file(&id)
+        && fallback::needs_cjk_font(&file)
+    {
+        names.push(format!("fonts/{}", fallback::cjk_font(&file)));
+    }
+    ask("res/ui/puzzle_460x215_15.png", true);
+    let fetches = js_sys::Array::new();
+    for name in names {
+        fetches.push(&wasm_bindgen_futures::future_to_promise(async move {
+            if let Some(bytes) = fetch_bytes(&name).await {
+                store(&name, bytes);
             }
+            Ok(wasm_bindgen::JsValue::UNDEFINED)
+        }));
+    }
+    js_sys::Promise::all(&fetches)
+}
+
+/// Once the menu shows: fetches what a player soon needs, in that order.
+/// (The rest is fetched when it's asked for: see [`fetch_wanted`].)
+pub fn fetch_ahead() {
+    use crate::audio::Sound;
+    // The sounds of a new game's first minutes, the smaller first; the
+    // tutorial's first animations; the video; the longer sounds.
+    let long = [
+        Sound::LevelComplete,
+        Sound::BadgeNotification,
+        Sound::DestroyBuilding,
+    ];
+    for sound in Sound::ALL.iter().filter(|s| !long.contains(s)) {
+        ask(&sound.path(), false);
+    }
+    for name in Resources::fetched_names() {
+        if name.contains("interactive_tutorial.noinline/1_1") || name.ends_with(".pack") {
+            ask(name, false);
         }
-    });
+    }
+    for sound in long {
+        ask(&sound.path(), false);
+    }
+}
+
+/// Fetches the files the last frame would have drawn or played had they
+/// been here; call it every frame.
+pub fn fetch_wanted() {
+    for name in Resources::take_wanted() {
+        ask(name, true);
+    }
+    if let Some(font) = fallback::take_wanted_font() {
+        ask(&format!("fonts/{font}"), true);
+    }
 }
 
 /// The bytes at `url` (relative to the page), if it answers 200.
 async fn fetch_bytes(url: &str) -> Option<Vec<u8>> {
-    let buffer = fetch_buffer(url).await?;
-    Some(js_sys::Uint8Array::new(&buffer).to_vec())
-}
-
-/// [`fetch_bytes`], left outside the module's memory.
-async fn fetch_buffer(url: &str) -> Option<wasm_bindgen::JsValue> {
     use wasm_bindgen_futures::JsFuture;
     let window = web_sys::window()?;
     let response: web_sys::Response = JsFuture::from(window.fetch_with_str(url))
@@ -194,5 +283,6 @@ async fn fetch_buffer(url: &str) -> Option<wasm_bindgen::JsValue> {
     if !response.ok() {
         return None;
     }
-    JsFuture::from(response.array_buffer().ok()?).await.ok()
+    let buffer = JsFuture::from(response.array_buffer().ok()?).await.ok()?;
+    Some(js_sys::Uint8Array::new(&buffer).to_vec())
 }

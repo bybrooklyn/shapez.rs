@@ -230,8 +230,40 @@ impl Atlas {
     /// Ends the static part: later inserts are dynamic and go on shelves of
     /// their own, which [`Atlas::reset_dynamic`] can drop.
     pub fn seal_static(&mut self) {
+        self.join_uploads();
         self.static_count = self.shelves.len();
         self.static_shelves = usize::MAX;
+    }
+
+    /// Makes one upload of the queued ones that stand side by side on a
+    /// shelf: a browser spends longer on each upload than on its pixels.
+    pub fn join_uploads(&mut self) {
+        let mut uploads = std::mem::take(&mut self.uploads);
+        uploads.sort_by_key(|u| (u.y, u.x));
+        let mut rest = uploads.into_iter().peekable();
+        while let Some(first) = rest.next() {
+            let (x, y) = (first.x, first.y);
+            let (mut width, mut height) = (first.levels[0].width, first.levels[0].height);
+            let mut run = vec![first];
+            while let Some(next) = rest.next_if(|u| u.y == y && u.x == x + width) {
+                width += next.levels[0].width;
+                height = height.max(next.levels[0].height);
+                run.push(next);
+            }
+            if run.len() == 1 {
+                self.uploads.extend(run);
+                continue;
+            }
+            let mut levels: Vec<Image> = (0..self.mip_levels)
+                .map(|l| Image::new(width >> l, height >> l))
+                .collect();
+            for u in run {
+                for (l, (to, from)) in levels.iter_mut().zip(&u.levels).enumerate() {
+                    to.blit(from, (u.x - x) >> l, 0);
+                }
+            }
+            self.uploads.push(Upload { x, y, levels });
+        }
     }
 
     /// Forgets every dynamic entry.
@@ -309,10 +341,54 @@ mod tests {
         atlas.reset_dynamic();
         assert!(atlas.get("c").is_none());
         assert!(atlas.get("a").is_some());
+        // The static ones, a shelf at a time.
         let uploads = atlas.take_uploads();
-        assert_eq!(uploads.len(), 2);
+        assert_eq!(uploads.len(), 1);
+        assert_eq!(uploads[0].levels[0].width, b.x + b.w + 6);
         assert_eq!(uploads[0].levels.len(), 3);
         assert_eq!(uploads[0].levels[2].width * 4, uploads[0].levels[0].width);
+    }
+
+    #[test]
+    fn a_shelf_holds_its_sprites_pixels_at_every_level() {
+        let images: Vec<Image> = [(30, 20), (17, 20), (9, 5), (1, 1)]
+            .into_iter()
+            .enumerate()
+            .map(|(i, (w, h))| {
+                let mut image = Image::new(w, h);
+                for (at, v) in image.data.iter_mut().enumerate() {
+                    *v = (at * 31 + i * 7) as u8;
+                }
+                image
+            })
+            .collect();
+        let mut apart = Atlas::new(128, 3);
+        for (i, image) in images.iter().enumerate() {
+            apart.insert(&i.to_string(), image).unwrap();
+        }
+        let mut sealed = apart.clone();
+        sealed.seal_static();
+        let shelves = sealed.take_uploads();
+        assert!(shelves.len() < images.len());
+        for (u, image) in apart.take_uploads().iter().zip(&images) {
+            // The gutter repeats the sprite's edge pixels.
+            let top = &u.levels[0];
+            for y in 0..top.height {
+                for x in 0..top.width {
+                    let at = |v: u32, n: u32| (v as i64 - 4).clamp(0, n as i64 - 1) as u32;
+                    let (sx, sy) = (at(x, image.width), at(y, image.height));
+                    assert_eq!(top.pixel(x, y), image.pixel(sx, sy));
+                }
+            }
+            let shelf = shelves.iter().find(|s| s.y == u.y).unwrap();
+            for (l, (from, to)) in u.levels.iter().zip(&shelf.levels).enumerate() {
+                for y in 0..from.height {
+                    for x in 0..from.width {
+                        assert_eq!(from.pixel(x, y), to.pixel((u.x >> l) + x, y));
+                    }
+                }
+            }
+        }
     }
 
     #[test]

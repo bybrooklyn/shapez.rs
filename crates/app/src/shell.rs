@@ -181,6 +181,24 @@ pub struct Shell {
     /// Whether the pause menu was open under the overlay (it comes back
     /// when the overlay closes).
     overlay_over_pause: bool,
+    /// Whether the language's strings are still being fetched (the browser
+    /// build).
+    language_wanted: bool,
+}
+
+/// The system's preferred language, as a `LANGUAGES` id.
+fn system_language() -> &'static str {
+    let locales: Vec<String> = sys_locale::get_locales().collect();
+    translations::detect_language(&locales)
+}
+
+/// The language the game in `dir` will start in, as a `LANGUAGES` id: the
+/// browser build fetches its strings first.
+pub fn starting_language(dir: &std::path::Path) -> String {
+    match AppSettings::load(dir).enum_id("language") {
+        "auto-detect" => system_language().to_string(),
+        id => id.to_string(),
+    }
 }
 
 impl Shell {
@@ -250,7 +268,10 @@ impl Shell {
             focused: true,
             realtime: 0.0,
             leaving: None,
-            entered_at: 0.0,
+            // The first screen is just there: CE's fades in over its
+            // loading screen, which this game hasn't got (or, in the
+            // browser, the page's own, under the canvas).
+            entered_at: -FADE_SECONDS,
             requests,
             seed,
             settings,
@@ -258,6 +279,7 @@ impl Shell {
             textual_back: None,
             overlay: None,
             overlay_over_pause: false,
+            language_wanted: false,
         }
     }
 
@@ -786,7 +808,12 @@ impl Shell {
             (Screen::PuzzleMenu(_), Change::Puzzle(creation)) => self.start_puzzle(creation),
             (screen, _) => screen,
         };
-        self.entered_at = self.realtime;
+        // A game is there at once: `InGameState` has no fade-in
+        // (`getHasFadeIn`); in CE its loading page goes and the game shows.
+        self.entered_at = match self.screen {
+            Screen::Game(_) => self.realtime - FADE_SECONDS,
+            _ => self.realtime,
+        };
     }
 
     /// The preload state's "Initializing language": a stored
@@ -794,8 +821,7 @@ impl Shell {
     /// saved), then the strings switch to it (`updateApplicationLanguage`).
     pub fn init_language(&mut self) {
         if self.settings.enum_id("language") == "auto-detect" {
-            let locales: Vec<String> = sys_locale::get_locales().collect();
-            let id = translations::detect_language(&locales);
+            let id = system_language();
             if self
                 .settings
                 .set("language", SettingValue::Enum(id.to_string()))
@@ -812,9 +838,16 @@ impl Shell {
         }
     }
 
-    /// Switches the strings to the stored language.
+    /// Switches the strings to the stored language (in the browser, once
+    /// its file is here: English until then, see [`Shell::frame`]).
     fn apply_language(&mut self) {
-        if let Err(e) = translations::set_language_id(self.settings.enum_id("language")) {
+        let id = self.settings.enum_id("language");
+        self.language_wanted = translations::is_on_its_way(id);
+        if self.language_wanted {
+            translations::want(id);
+        }
+        let id = if self.language_wanted { "en" } else { id };
+        if let Err(e) = translations::set_language_id(id) {
             eprintln!("shapez: can't load the language: {e}");
         }
     }
@@ -1396,6 +1429,9 @@ impl Shell {
     pub fn frame(&mut self, dt_ms: f64) {
         self.realtime += dt_ms.clamp(0.0, 1000.0) / 1000.0;
         crate::api::tick(self.realtime);
+        if self.language_wanted && !translations::is_on_its_way(self.settings.enum_id("language")) {
+            self.apply_language();
+        }
         if let Screen::Game(g) = &mut self.screen {
             g.frame(dt_ms);
             if let Some(request) = g.request.take() {
@@ -1800,6 +1836,9 @@ mod tests {
         let dir = temp_saves("background");
         let assets = Assets::load_default().unwrap();
         let mut shell = Shell::menu(dir.clone(), assets, [1280.0, 720.0], 1.0, 7).unwrap();
+        // The first screen is there at once; one come back to fades in.
+        assert!(!shell.fading());
+        shell.entered_at = shell.realtime;
         // The menu does nothing in the background: its fade-in waits, so a
         // click right after still does nothing.
         for _ in 0..30 {

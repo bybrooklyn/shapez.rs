@@ -88,6 +88,11 @@ impl Sound {
             Sound::TutorialStep => "tutorial_step",
         }
     }
+
+    /// Its file among CE's resources.
+    pub fn path(self) -> String {
+        format!("res_raw/sounds/sfx/{}.wav", self.file())
+    }
 }
 
 /// `MUSIC`.
@@ -377,10 +382,12 @@ pub struct Audio {
     music_volume: f32,
     /// `pageIsVisible`.
     visible: bool,
-    /// Effect files still to prepare between frames (the browser build).
-    unprepared: Vec<(Sound, Cow<'static, [u8]>)>,
+    /// Effects still to prepare between frames, once their files have been
+    /// fetched (the browser build).
+    unprepared: Vec<Sound>,
     /// Effects prepared so far, until all are and they move to `effects`.
     prepared: Effects,
+    resources: Resources,
     /// The page's audio element playing the music (the browser build).
     #[cfg(target_arch = "wasm32")]
     page_music: Option<web_sys::HtmlAudioElement>,
@@ -408,25 +415,22 @@ impl Audio {
         let rate = stream.as_ref().map_or(48_000, |s| s.config().sample_rate());
         let mut unprepared = Vec::new();
         if stream.is_some() {
-            let files: Vec<(Sound, Cow<'static, [u8]>)> = Sound::ALL
-                .iter()
-                .filter_map(|&s| {
-                    let bytes = resources.read(&format!("res_raw/sounds/sfx/{}.wav", s.file()))?;
-                    Some((s, bytes))
-                })
-                .collect();
             if cfg!(target_arch = "wasm32") {
                 // No threads: `flush` prepares them a few at a time.
-                unprepared = files;
+                unprepared = Sound::ALL.to_vec();
             } else {
+                let resources = resources.clone();
                 let slot = effects.clone();
                 let spawned =
                     std::thread::Builder::new()
                         .name("shapez-sfx".into())
                         .spawn(move || {
-                            let ready = files
-                                .into_iter()
-                                .filter_map(|(s, bytes)| Some((s, prepare(bytes, rate)?)))
+                            let ready = Sound::ALL
+                                .iter()
+                                .filter_map(|&s| {
+                                    let bytes = resources.read(&s.path())?;
+                                    Some((s, prepare(bytes, rate)?))
+                                })
                                 .collect();
                             let _ = slot.set(ready);
                         });
@@ -448,20 +452,32 @@ impl Audio {
             visible: true,
             unprepared,
             prepared: Vec::new(),
+            resources: resources.clone(),
             #[cfg(target_arch = "wasm32")]
             page_music: None,
         }
     }
 
-    /// Prepares effects left to prepare for up to about 4 ms (the first
-    /// one whatever it takes); once all are, they're ready to play.
+    /// Prepares effects left to prepare whose files are here, for up to
+    /// about 4 ms (the first one whatever it takes).
     fn prepare_some(&mut self) {
         if self.unprepared.is_empty() {
             return;
         }
         let start = web_time::Instant::now();
-        while let Some((sound, bytes)) = self.unprepared.pop() {
-            if let Some(samples) = prepare(bytes, self.rate) {
+        let mut i = 0;
+        while i < self.unprepared.len() {
+            let path = self.unprepared[i].path();
+            if Resources::is_on_its_way(&path) {
+                i += 1;
+                continue;
+            }
+            let sound = self.unprepared.remove(i);
+            if let Some(samples) = self
+                .resources
+                .read(&path)
+                .and_then(|bytes| prepare(bytes, self.rate))
+            {
                 self.prepared.push((sound, samples));
             }
             if start.elapsed() > std::time::Duration::from_millis(4) {
@@ -499,19 +515,22 @@ impl Audio {
             return;
         };
         let now = web_time::Instant::now();
-        let Some(effects) = self.effects.get() else {
+        if self.effects.get().is_none() && self.prepared.is_empty() {
             self.waiting.extend(sounds.into_iter().map(|s| (s, now)));
             return;
-        };
+        }
+        let effects = self.effects.get().unwrap_or(&self.prepared);
         // Sounds that waited on the loader still play if it was quick; a
         // late click would only confuse.
         let late = std::time::Duration::from_millis(250);
         let waited = std::mem::take(&mut self.waiting)
             .into_iter()
-            .filter(|(_, at)| now.duration_since(*at) < late)
-            .map(|(s, _)| s);
-        for sound in waited.chain(sounds) {
+            .filter(|(_, at)| now.duration_since(*at) < late);
+        for (sound, at) in waited.chain(sounds.into_iter().map(|s| (s, now))) {
             let Some((_, samples)) = effects.iter().find(|(s, _)| *s == sound) else {
+                if self.unprepared.contains(&sound) {
+                    self.waiting.push((sound, at));
+                }
                 continue;
             };
             use rodio::Source;
