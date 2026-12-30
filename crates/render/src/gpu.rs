@@ -179,7 +179,25 @@ struct AtlasTexture {
     layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     nearest: wgpu::Sampler,
+    /// The next, larger texture while the old one is copied into it a band
+    /// a frame ([`AtlasTexture::grow_a_band`]).
+    growing: Option<Growing>,
 }
+
+/// An atlas texture being filled from the one in use.
+struct Growing {
+    texture: wgpu::Texture,
+    /// The rows (of the largest level) copied so far.
+    copied: u32,
+}
+
+/// Rows of the atlas copied into its next texture each frame while it
+/// grows: a copy of the whole is a long frame on a software GPU.
+const GROW_BAND: u32 = 512;
+
+/// The share of the atlas's rows in use (eighths) at which the next
+/// texture starts to be filled, so that it is ready before it is needed.
+const GROW_AT_EIGHTHS: u32 = 7;
 
 /// The atlas texture's first height: the sprites (about 1200 rows) and
 /// plenty of glyphs and shapes.
@@ -242,8 +260,100 @@ impl AtlasTexture {
         })
     }
 
+    /// Starts filling the next texture (twice as tall), when the rows in
+    /// use near the end of this one.
+    fn maybe_start_growing(&mut self, gpu: &Gpu, rows_in_use: u32) {
+        let (width, height) = (self.texture.width(), self.texture.height());
+        if self.growing.is_some() || height >= width || rows_in_use * 8 < height * GROW_AT_EIGHTHS {
+            return;
+        }
+        let mips = self.texture.mip_level_count();
+        self.growing = Some(Growing {
+            texture: Self::texture(&gpu.device, width, height * 2, mips),
+            copied: 0,
+        });
+    }
+
+    /// Copies the next band of rows into the growing texture, and switches
+    /// to it once all are there.
+    fn grow_a_band(&mut self, gpu: &Gpu, uniforms: &wgpu::Buffer) {
+        let Some(growing) = &mut self.growing else {
+            return;
+        };
+        let (width, old) = (self.texture.width(), self.texture.height());
+        let from = growing.copied;
+        let to = (from + GROW_BAND).min(old);
+        let mut encoder = gpu
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        for level in 0..self.texture.mip_level_count() {
+            let (y0, y1) = (from >> level, to >> level);
+            if y1 <= y0 {
+                continue;
+            }
+            let at = |texture| wgpu::TexelCopyTextureInfo {
+                texture,
+                mip_level: level,
+                origin: wgpu::Origin3d { x: 0, y: y0, z: 0 },
+                aspect: wgpu::TextureAspect::All,
+            };
+            encoder.copy_texture_to_texture(
+                at(&self.texture),
+                at(&growing.texture),
+                wgpu::Extent3d {
+                    width: width >> level,
+                    height: y1 - y0,
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
+        growing.copied = to;
+        if to < old {
+            gpu.queue.submit([encoder.finish()]);
+            return;
+        }
+        let texture = self.growing.take().expect("growing").texture;
+        self.switch_to(gpu, uniforms, encoder, texture);
+    }
+
+    /// Makes `texture` (holding what this one does) the atlas, after
+    /// `encoder`'s copies.
+    fn switch_to(
+        &mut self,
+        gpu: &Gpu,
+        uniforms: &wgpu::Buffer,
+        mut encoder: wgpu::CommandEncoder,
+        texture: wgpu::Texture,
+    ) {
+        // One pixel of the new texture too: on OpenGL and WebGL wgpu copies
+        // through a framebuffer that keeps hold of the last texture copied
+        // from, which would keep the old one in memory (43 MB) for good.
+        let pixel = Self::texture(&gpu.device, 1, 1, 1);
+        encoder.copy_texture_to_texture(
+            texture.as_image_copy(),
+            pixel.as_image_copy(),
+            pixel.size(),
+        );
+        gpu.queue.submit([encoder.finish()]);
+        self.bind_group = Self::bind(
+            &gpu.device,
+            &self.layout,
+            uniforms,
+            &texture,
+            [&self.sampler, &self.nearest],
+        );
+        self.texture = texture;
+    }
+
     /// Makes the texture at least `rows` tall, keeping what is drawn in it.
     fn grow(&mut self, gpu: &Gpu, uniforms: &wgpu::Buffer, rows: u32) {
+        if rows <= self.texture.height() {
+            return;
+        }
+        // Needed now: the rest of a growth under way at once first.
+        while self.growing.is_some() {
+            self.grow_a_band(gpu, uniforms);
+        }
         let (width, old) = (self.texture.width(), self.texture.height());
         if rows <= old {
             return;
@@ -271,24 +381,7 @@ impl AtlasTexture {
                 },
             );
         }
-        // One pixel of the new texture too: on OpenGL and WebGL wgpu copies
-        // through a framebuffer that keeps hold of the last texture copied
-        // from, which would keep the old one in memory (43 MB) for good.
-        let pixel = Self::texture(&gpu.device, 1, 1, 1);
-        encoder.copy_texture_to_texture(
-            texture.as_image_copy(),
-            pixel.as_image_copy(),
-            pixel.size(),
-        );
-        gpu.queue.submit([encoder.finish()]);
-        self.bind_group = Self::bind(
-            &gpu.device,
-            &self.layout,
-            uniforms,
-            &texture,
-            [&self.sampler, &self.nearest],
-        );
-        self.texture = texture;
+        self.switch_to(gpu, uniforms, encoder, texture);
     }
 
     /// What the shader multiplies the sprites' uvs by.
@@ -307,6 +400,8 @@ pub struct SpriteRenderer {
     /// and whether it is crisp.
     runs: Vec<(usize, bool)>,
     atlas: AtlasTexture,
+    /// The most rows of the atlas any upload has reached.
+    rows_in_use: u32,
     uniforms: wgpu::Buffer,
     instances: wgpu::Buffer,
     capacity: usize,
@@ -1093,7 +1188,9 @@ impl SpriteRenderer {
                 layout,
                 sampler,
                 nearest,
+                growing: None,
             },
+            rows_in_use: 0,
             uniforms,
             instances,
             capacity,
@@ -1121,7 +1218,14 @@ impl SpriteRenderer {
             .iter()
             .map(|u| u.y + u.levels.first().map_or(0, |l| l.height))
             .max();
-        self.atlas.grow(gpu, &self.uniforms, rows.unwrap_or(0));
+        let rows = rows.unwrap_or(0);
+        self.atlas.grow(gpu, &self.uniforms, rows);
+        self.rows_in_use = self.rows_in_use.max(rows);
+        if self.atlas.growing.is_some() {
+            self.atlas.grow_a_band(gpu, &self.uniforms);
+        } else {
+            self.atlas.maybe_start_growing(gpu, self.rows_in_use);
+        }
         {
             let size = self.atlas.texture.width() as f32;
             let mut uploaded = self.uploaded.borrow_mut();
@@ -1135,11 +1239,14 @@ impl SpriteRenderer {
                 uploaded.push([x / size, y / size, (x + w) / size, (y + h) / size]);
             }
         }
-        for upload in uploads {
+        // While the next texture fills, what is written goes to both.
+        let textures = std::iter::once(&self.atlas.texture)
+            .chain(self.atlas.growing.as_ref().map(|g| &g.texture));
+        for (texture, upload) in textures.flat_map(|t| uploads.iter().map(move |u| (t, u))) {
             for (level, image) in upload.levels.iter().enumerate() {
                 gpu.queue.write_texture(
                     wgpu::TexelCopyTextureInfo {
-                        texture: &self.atlas.texture,
+                        texture,
                         mip_level: level as u32,
                         origin: wgpu::Origin3d {
                             x: upload.x >> level,
