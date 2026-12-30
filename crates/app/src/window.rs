@@ -214,6 +214,8 @@ pub struct App {
 
 impl App {
     pub fn new(options: WindowOptions) -> App {
+        #[cfg(all(target_os = "linux", target_env = "gnu"))]
+        give_large_blocks_back();
         App {
             options,
             running: None,
@@ -551,6 +553,18 @@ fn release_freed_memory() {
     release_arenas();
 }
 
+/// Has every block of 1 MB or more go back to the system as soon as it's
+/// freed. glibc gives them mappings of their own, but only until the first
+/// is freed: from then on it takes blocks that large from the heap, up to
+/// 32 MB, and what loading the pictures or a savegame had used stays there.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn give_large_blocks_back() {
+    // SAFETY: only sets from which size on blocks are mapped.
+    unsafe {
+        libc::mallopt(libc::M_MMAP_THRESHOLD, 1 << 20);
+    }
+}
+
 /// `malloc_trim`, for every thread's part of the heap. glibc gives each
 /// thread an arena of its own, and `malloc_trim` leaves the free end of all
 /// but the main one alone: what the threads that read a savegame had used
@@ -561,7 +575,7 @@ fn release_freed_memory() {
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 fn release_arenas() {
     use std::sync::Barrier;
-    // Under `M_MMAP_THRESHOLD` (128 KB at first), so it comes from the arena.
+    // Under `M_MMAP_THRESHOLD`, so it comes from the arena.
     const BLOCK: usize = 100 << 10;
     // SAFETY: these only set when free memory is given back and return free
     // pages; they touch nothing in use.
