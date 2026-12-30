@@ -26,12 +26,52 @@ pub struct Sprite {
 }
 
 /// Every built-in sprite, in the atlas's packing order.
-pub fn built_in() -> Result<Vec<Sprite>, String> {
+pub fn built_in() -> Result<Pack, String> {
     unpack(PACK)
 }
 
+/// The sprites of a pack, cut out of its picture one at a time as they are
+/// asked for (they'd take as much memory as the picture again all at once).
+#[derive(Debug)]
+pub struct Pack {
+    sheet: Image,
+    places: std::vec::IntoIter<Place>,
+}
+
+#[derive(Debug)]
+struct Place {
+    key: String,
+    /// x, y, w, h in the picture.
+    at: [u32; 4],
+    lq: u32,
+}
+
+impl Iterator for Pack {
+    type Item = Sprite;
+
+    fn next(&mut self) -> Option<Sprite> {
+        let place = self.places.next()?;
+        let [x, y, w, h] = place.at;
+        let stride = self.sheet.width as usize * 4;
+        let mut data = Vec::with_capacity((w * h * 4) as usize);
+        for row in y..y + h {
+            let at = row as usize * stride + x as usize * 4;
+            data.extend_from_slice(&self.sheet.data[at..at + w as usize * 4]);
+        }
+        Some(Sprite {
+            key: place.key,
+            lq: place.lq,
+            image: Image {
+                width: w,
+                height: h,
+                data,
+            },
+        })
+    }
+}
+
 /// The sprites a pack holds.
-pub fn unpack(pack: &[u8]) -> Result<Vec<Sprite>, String> {
+pub fn unpack(pack: &[u8]) -> Result<Pack, String> {
     let short = || "sprites.pack is cut short".to_string();
     let rest = pack
         .strip_prefix(MAGIC)
@@ -43,34 +83,25 @@ pub fn unpack(pack: &[u8]) -> Result<Vec<Sprite>, String> {
         let (key, r) = r.split_at_checked(n as usize).ok_or_else(short)?;
         let (at, r) = r.split_first_chunk::<9>().ok_or_else(short)?;
         let n = |i: usize| u32::from(u16::from_le_bytes([at[i], at[i + 1]]));
-        let key = std::str::from_utf8(key).map_err(|e| e.to_string())?;
-        places.push((key, [n(0), n(2), n(4), n(6)], u32::from(at[8])));
+        places.push(Place {
+            key: std::str::from_utf8(key)
+                .map_err(|e| e.to_string())?
+                .to_string(),
+            at: [n(0), n(2), n(4), n(6)],
+            lq: u32::from(at[8]),
+        });
         rest = r;
     }
     let sheet = Image::decode_webp_bytes(rest)?;
-    let stride = sheet.width as usize * 4;
-    places
-        .into_iter()
-        .map(|(key, [x, y, w, h], lq)| {
-            if x + w > sheet.width || y + h > sheet.height {
-                return Err(format!("{key} is outside sprites.pack's picture"));
-            }
-            let mut data = Vec::with_capacity((w * h * 4) as usize);
-            for row in y..y + h {
-                let at = row as usize * stride + x as usize * 4;
-                data.extend_from_slice(&sheet.data[at..at + w as usize * 4]);
-            }
-            Ok(Sprite {
-                key: key.to_string(),
-                lq,
-                image: Image {
-                    width: w,
-                    height: h,
-                    data,
-                },
-            })
-        })
-        .collect()
+    for Place { key, at, .. } in &places {
+        if at[0] + at[2] > sheet.width || at[1] + at[3] > sheet.height {
+            return Err(format!("{key} is outside sprites.pack's picture"));
+        }
+    }
+    Ok(Pack {
+        sheet,
+        places: places.into_iter(),
+    })
 }
 
 /// Lays `sprites` out in one picture, `width` pixels wide: the pack's head

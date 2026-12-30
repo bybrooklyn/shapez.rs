@@ -1044,9 +1044,12 @@ impl MainMenu {
         // `&::after`: the strong vignette over the video.
         let dpr = canvas.dpr;
         let px = |v: f32| (v * dpr).round().max(1.0) as u32;
+        // At its own size: the GPU stretches it smoothly over the screen (a
+        // copy of the window's size took as much of the atlas as all the
+        // sprites).
         if let Some(v) = canvas
             .assets
-            .ui_image("vignette-strong.lossless.png", px(w), px(h))
+            .ui_image("vignette-strong.lossless.png", 192, 108)
         {
             canvas.sprite(S, &v, full, Rgba::WHITE);
         }
@@ -1411,11 +1414,13 @@ impl MainMenu {
             let (pw, ph) = (px(p.w), px(p.h));
             let dpr = canvas.dpr;
             let key = format!("main_menu/puzzle@{pw}x{ph}");
-            // (Decoded once: this runs every frame.)
-            if let Some(source) = shapez_render::resources::Resources::default_source()
-                .read("res/ui/puzzle_460x215_15.png")
+            let mut region = canvas.assets.atlas.get(&key);
+            // (Read and decoded once: this runs every frame.)
+            if region.is_none()
+                && let Some(source) = shapez_render::resources::Resources::default_source()
+                    .read("res/ui/puzzle_460x215_15.png")
             {
-                let region = canvas.assets.cached(&key, || {
+                region = Some(canvas.assets.cached(&key, || {
                     Image::decode_png_bytes(&source, "puzzle").map_or(Image::new(1, 1), |src| {
                         puzzle_box(
                             &src,
@@ -1426,7 +1431,9 @@ impl MainMenu {
                             ui.r(0.6) * dpr,
                         )
                     })
-                });
+                }));
+            }
+            if let Some(region) = region {
                 canvas.sprite(S, &region, p, Rgba::WHITE);
             }
             let t = Target::Puzzle;

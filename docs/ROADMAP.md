@@ -225,6 +225,13 @@ continue. What upstream has that this build lacks is listed in `PARITY.md`.
     The system cursor follows the pad's pointer; where it can't be moved
     (Wayland) the game draws one. Tests: `gamepad` units and the play test
     `a_controller_lays_belts_zooms_and_moves_the_map`.
+  - **Less memory (2026-12-30):** map chunks allocate their tiles when built
+    on, the sprite texture grows with use, tutorial animations keep only
+    the pixels that change, and freed memory goes back to the system. A
+    99,936-building factory takes 238 MB from 365 on a machine drawing in
+    software, a new game 181 from 247; a browser page's memory about half.
+    Tests: `atlas_growth` (render), `map` and `image` units. Figures and
+    what is left in PERFORMANCE.md.
   - **Browser build (2026-12-07):** `crates/web` and `tools/web/build.sh`
     build the game for `wasm32-unknown-unknown` with `wasm-bindgen`. The
     window code moved out of `main.rs` into `app/window.rs` so both share

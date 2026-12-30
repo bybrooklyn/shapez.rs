@@ -2616,6 +2616,7 @@ dependencies = [
  "fontdue",
  "gif",
  "image-webp",
+ "libc",
  "png 0.18.1",
  "pollster",
  "resvg",

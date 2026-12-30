@@ -56,6 +56,12 @@ impl Image {
         Image::decode_png(std::io::BufReader::new(file)).map_err(err)
     }
 
+    /// A PNG file's width and height, from its header.
+    pub fn png_size(bytes: &[u8]) -> Option<(u32, u32)> {
+        let field = |at: usize| Some(u32::from_be_bytes(bytes.get(at..at + 4)?.try_into().ok()?));
+        (bytes.get(12..16)? == b"IHDR").then_some((field(16)?, field(20)?))
+    }
+
     /// Decodes PNG file bytes; `name` is for errors.
     pub fn decode_png_bytes(bytes: &[u8], name: &str) -> Result<Image, ImageError> {
         Image::decode_png(std::io::Cursor::new(bytes)).map_err(|message| ImageError {
@@ -419,98 +425,6 @@ pub struct GifFrame {
     pub delay_ms: u32,
 }
 
-fn gif_error(name: &str, message: String) -> ImageError {
-    ImageError {
-        path: name.to_string(),
-        message,
-    }
-}
-
-/// A GIF's frames, decoded one at a time as they're asked for.
-pub struct GifFrames {
-    name: String,
-    decoder: gif::Decoder<std::io::Cursor<Vec<u8>>>,
-    /// What the frames so far have painted, not premultiplied.
-    canvas: Vec<u8>,
-}
-
-impl GifFrames {
-    pub fn new(bytes: Vec<u8>, name: &str) -> Result<GifFrames, ImageError> {
-        let mut options = gif::DecodeOptions::new();
-        options.set_color_output(gif::ColorOutput::RGBA);
-        let decoder = options
-            .read_info(std::io::Cursor::new(bytes))
-            .map_err(|e| gif_error(name, e.to_string()))?;
-        let pixels = decoder.width() as usize * decoder.height() as usize;
-        Ok(GifFrames {
-            name: name.to_string(),
-            decoder,
-            canvas: vec![0; pixels * 4],
-        })
-    }
-}
-
-impl Iterator for GifFrames {
-    type Item = Result<GifFrame, ImageError>;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        let (w, h) = (self.decoder.width() as u32, self.decoder.height() as u32);
-        let canvas = &mut self.canvas;
-        let frame = match self.decoder.read_next_frame() {
-            Ok(frame) => frame?,
-            Err(e) => return Some(Err(gif_error(&self.name, e.to_string()))),
-        };
-        let saved = (frame.dispose == gif::DisposalMethod::Previous).then(|| canvas.clone());
-        let (fx, fy) = (frame.left as u32, frame.top as u32);
-        let (fw, fh) = (frame.width as u32, frame.height as u32);
-        for y in 0..fh {
-            for x in 0..fw {
-                let (cx, cy) = (fx + x, fy + y);
-                if cx >= w || cy >= h {
-                    continue;
-                }
-                let s = ((y * fw + x) * 4) as usize;
-                if frame.buffer[s + 3] == 0 {
-                    continue;
-                }
-                let d = ((cy * w + cx) * 4) as usize;
-                canvas[d..d + 4].copy_from_slice(&frame.buffer[s..s + 4]);
-            }
-        }
-        let mut image = Image::new(w, h);
-        for (o, px) in image
-            .data
-            .as_chunks_mut::<4>()
-            .0
-            .iter_mut()
-            .zip(canvas.as_chunks::<4>().0)
-        {
-            *o = premultiply(px[0], px[1], px[2], px[3]);
-        }
-        let delay = frame.delay as u32 * 10;
-        match frame.dispose {
-            gif::DisposalMethod::Background => {
-                for y in fy..(fy + fh).min(h) {
-                    for x in fx..(fx + fw).min(w) {
-                        let d = ((y * w + x) * 4) as usize;
-                        canvas[d..d + 4].fill(0);
-                    }
-                }
-            }
-            gif::DisposalMethod::Previous => {
-                if let Some(saved) = saved {
-                    *canvas = saved;
-                }
-            }
-            _ => {}
-        }
-        Some(Ok(GifFrame {
-            image,
-            delay_ms: if delay < 20 { 100 } else { delay },
-        }))
-    }
-}
-
 impl Image {
     /// Decodes every frame of a GIF, composited the way browsers show them
     /// (disposal methods honored), as premultiplied RGBA8. Delays under
@@ -525,9 +439,10 @@ impl Image {
 
     /// [`Image::load_gif`] from the file's bytes; `name` is for errors.
     pub fn decode_gif(bytes: &[u8], name: &str) -> Result<Vec<GifFrame>, ImageError> {
-        let frames = GifFrames::new(bytes.to_vec(), name)?.collect::<Result<Vec<_>, _>>()?;
-        if frames.is_empty() {
-            return Err(gif_error(name, "no frames".into()));
+        let mut reader = GifReader::new(std::borrow::Cow::Owned(bytes.to_vec()), name)?;
+        let mut frames = Vec::new();
+        while let Some(frame) = reader.next_frame()? {
+            frames.push(frame);
         }
         Ok(frames)
     }
@@ -704,6 +619,248 @@ pub fn premultiply(r: u8, g: u8, b: u8, a: u8) -> [u8; 4] {
     [m(r), m(g), m(b), a]
 }
 
+/// Reads an animated GIF one frame at a time, each composed onto the ones
+/// before it as a browser does. (All the frames of the longest tutorial
+/// animation at once are 159 MB.)
+pub struct GifReader {
+    decoder: gif::Decoder<std::io::Cursor<std::borrow::Cow<'static, [u8]>>>,
+    name: String,
+    /// The picture so far, straight alpha.
+    canvas: Vec<u8>,
+    any: bool,
+}
+
+impl GifReader {
+    /// `name` is for errors.
+    pub fn new(
+        bytes: std::borrow::Cow<'static, [u8]>,
+        name: &str,
+    ) -> Result<GifReader, ImageError> {
+        let mut options = gif::DecodeOptions::new();
+        options.set_color_output(gif::ColorOutput::RGBA);
+        let decoder = options
+            .read_info(std::io::Cursor::new(bytes))
+            .map_err(|e| ImageError {
+                path: name.to_string(),
+                message: e.to_string(),
+            })?;
+        let size = decoder.width() as usize * decoder.height() as usize * 4;
+        Ok(GifReader {
+            decoder,
+            name: name.to_string(),
+            canvas: vec![0; size],
+            any: false,
+        })
+    }
+
+    /// The next frame, or `None` after the last.
+    pub fn next_frame(&mut self) -> Result<Option<GifFrame>, ImageError> {
+        let err = |message: String| ImageError {
+            path: self.name.clone(),
+            message,
+        };
+        let (w, h) = (self.decoder.width() as u32, self.decoder.height() as u32);
+        let canvas = &mut self.canvas;
+        let Some(frame) = self
+            .decoder
+            .read_next_frame()
+            .map_err(|e| err(e.to_string()))?
+        else {
+            return if self.any {
+                Ok(None)
+            } else {
+                Err(err("no frames".into()))
+            };
+        };
+        self.any = true;
+        let saved = (frame.dispose == gif::DisposalMethod::Previous).then(|| canvas.clone());
+        let (fx, fy) = (frame.left as u32, frame.top as u32);
+        let (fw, fh) = (frame.width as u32, frame.height as u32);
+        for y in 0..fh {
+            for x in 0..fw {
+                let (cx, cy) = (fx + x, fy + y);
+                if cx >= w || cy >= h {
+                    continue;
+                }
+                let s = ((y * fw + x) * 4) as usize;
+                if frame.buffer[s + 3] == 0 {
+                    continue;
+                }
+                let d = ((cy * w + cx) * 4) as usize;
+                canvas[d..d + 4].copy_from_slice(&frame.buffer[s..s + 4]);
+            }
+        }
+        let mut image = Image::new(w, h);
+        for (o, px) in image
+            .data
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(canvas.as_chunks::<4>().0)
+        {
+            *o = premultiply(px[0], px[1], px[2], px[3]);
+        }
+        let delay = frame.delay as u32 * 10;
+        match frame.dispose {
+            gif::DisposalMethod::Background => {
+                for y in fy..(fy + fh).min(h) {
+                    for x in fx..(fx + fw).min(w) {
+                        let d = ((y * w + x) * 4) as usize;
+                        canvas[d..d + 4].fill(0);
+                    }
+                }
+            }
+            gif::DisposalMethod::Previous => {
+                if let Some(saved) = saved {
+                    *canvas = saved;
+                }
+            }
+            _ => {}
+        }
+        Ok(Some(GifFrame {
+            image,
+            delay_ms: if delay < 20 { 100 } else { delay },
+        }))
+    }
+}
+
+/// An animation's frames, each kept as the pixels that differ from the one
+/// before: a tutorial's cursor moves over a picture that mostly stays. The
+/// first is kept whole, for the loop's start.
+#[derive(Default)]
+pub struct Animation {
+    /// The frame `shown` says, whole.
+    current: Option<Image>,
+    shown: usize,
+    first: Option<Image>,
+    /// The last frame added, whole, until [`Animation::finish`].
+    last: Option<Image>,
+    frames: Vec<AnimationFrame>,
+}
+
+struct AnimationFrame {
+    delay_ms: u32,
+    /// Runs of changed pixels: `(first pixel, how many)`.
+    runs: Vec<(u32, u32)>,
+    /// The runs' pixels, one after the other.
+    pixels: Vec<u8>,
+}
+
+impl Animation {
+    /// Adds the next frame; every frame is the same size.
+    pub fn push(&mut self, frame: GifFrame) {
+        let image = frame.image;
+        let mut runs: Vec<(u32, u32)> = Vec::new();
+        let mut pixels = Vec::new();
+        if let Some(last) = &self.last {
+            assert_eq!((last.width, last.height), (image.width, image.height));
+            let now = image.data.as_chunks::<4>().0;
+            let before = last.data.as_chunks::<4>().0;
+            for (i, _) in now
+                .iter()
+                .zip(before)
+                .enumerate()
+                .filter(|(_, (a, b))| a != b)
+            {
+                let i = i as u32;
+                match runs.last_mut() {
+                    // A couple of unchanged pixels cost less than a run.
+                    Some((start, len)) if i <= *start + *len + 2 => *len = i + 1 - *start,
+                    _ => runs.push((i, 1)),
+                }
+            }
+            runs.shrink_to_fit();
+            pixels.reserve_exact(runs.iter().map(|r| r.1 as usize * 4).sum());
+            for &(start, len) in &runs {
+                let (start, len) = (start as usize * 4, len as usize * 4);
+                pixels.extend_from_slice(&image.data[start..start + len]);
+            }
+        } else {
+            self.first = Some(image.clone());
+            self.current = Some(image.clone());
+        }
+        self.frames.push(AnimationFrame {
+            delay_ms: frame.delay_ms,
+            runs,
+            pixels,
+        });
+        self.last = Some(image);
+    }
+
+    /// No more frames come.
+    pub fn finish(&mut self) {
+        self.last = None;
+        self.frames.shrink_to_fit();
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.frames.is_empty()
+    }
+
+    /// How many bytes the frames take.
+    pub fn kept_bytes(&self) -> usize {
+        let whole = [&self.first, &self.current, &self.last];
+        let whole: usize = whole
+            .iter()
+            .map(|i| i.as_ref().map_or(0, |i| i.data.len()))
+            .sum();
+        let frames = self.frames.iter();
+        whole
+            + frames
+                .map(|f| f.pixels.len() + f.runs.len() * 8)
+                .sum::<usize>()
+    }
+
+    /// The frames' width in pixels.
+    pub fn width(&self) -> u32 {
+        self.first.as_ref().map_or(0, |i| i.width)
+    }
+
+    /// The frame showing `t_ms` after the start, looping.
+    pub fn frame_at(&self, t_ms: f64) -> usize {
+        let total: u32 = self.frames.iter().map(|f| f.delay_ms).sum();
+        let mut t = t_ms.max(0.0) as u64 % total.max(1) as u64;
+        for (i, f) in self.frames.iter().enumerate() {
+            if t < f.delay_ms as u64 {
+                return i;
+            }
+            t -= f.delay_ms as u64;
+        }
+        0
+    }
+
+    /// [`Animation::frame_at`] while frames are still being added: the
+    /// newest is held rather than starting over.
+    pub fn frame_so_far(&self, t_ms: f64) -> usize {
+        let total: u32 = self.frames.iter().map(|f| f.delay_ms).sum();
+        self.frame_at(t_ms.min(f64::from(total.max(1) - 1)))
+    }
+
+    pub fn len(&self) -> usize {
+        self.frames.len()
+    }
+
+    /// Frame `index`, whole.
+    pub fn image(&mut self, index: usize) -> &Image {
+        let first = self.first.as_ref().expect("an animation with frames");
+        let current = self.current.as_mut().expect("an animation with frames");
+        if index < self.shown {
+            current.data.copy_from_slice(&first.data);
+            self.shown = 0;
+        }
+        for frame in &self.frames[self.shown + 1..=index.max(self.shown)] {
+            let mut from = 0;
+            for &(start, len) in &frame.runs {
+                let (start, len) = (start as usize * 4, len as usize * 4);
+                current.data[start..start + len].copy_from_slice(&frame.pixels[from..from + len]);
+                from += len;
+            }
+        }
+        self.shown = index;
+        current
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -756,6 +913,38 @@ mod tests {
         let big = small.cover(16);
         assert_eq!((big.width, big.height), (16, 16));
         assert_eq!(big.pixel(8, 8), [0, 255, 0, 255]);
+    }
+
+    #[test]
+    fn an_animation_gives_back_every_frame_in_any_order() {
+        let path = crate::assets::resource_dir()
+            .join("res/ui/interactive_tutorial.noinline/2_1_place_cutter.gif");
+        let frames = Image::load_gif(&path).expect("gif");
+        let small: Vec<Image> = frames.iter().map(|f| f.image.cover(120)).collect();
+        let mut animation = Animation::default();
+        for (image, frame) in small.iter().zip(&frames) {
+            animation.push(GifFrame {
+                image: image.clone(),
+                delay_ms: frame.delay_ms,
+            });
+        }
+        animation.finish();
+        assert_eq!(animation.width(), 120);
+        let n = small.len();
+        // In order and round again, then jumps either way.
+        for i in (0..n).chain(0..3).chain([n - 1, 5, 5, 20, 2, n - 2, 0]) {
+            assert!(*animation.image(i) == small[i], "frame {i}");
+        }
+        let mut start = 0.0;
+        for (i, f) in frames.iter().enumerate() {
+            assert_eq!(animation.frame_at(start), i);
+            start += f.delay_ms as f64;
+        }
+        assert_eq!(animation.frame_at(start), 0, "it loops");
+        let kept: usize = animation.frames.iter().map(|f| f.pixels.len()).sum();
+        let whole = n * small[0].data.len();
+        eprintln!("kept {kept} of {whole} bytes");
+        assert!(kept * 4 < whole);
     }
 
     #[test]

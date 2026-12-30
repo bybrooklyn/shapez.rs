@@ -23,6 +23,7 @@
 //! in nor decoded in memory. Browsers start sound only after the first
 //! key, click or touch, which is when the window makes its [`Audio`].
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::PathBuf;
@@ -210,9 +211,9 @@ struct Effect {
 }
 
 /// Decodes a WAV file to mono (`audioChannels(1)`: the channels averaged).
-fn decode_mono(bytes: &[u8]) -> Option<Effect> {
+fn decode_mono(bytes: Cow<'static, [u8]>) -> Option<Effect> {
     use rodio::Source;
-    let decoder = rodio::Decoder::new(std::io::Cursor::new(bytes.to_vec())).ok()?;
+    let decoder = rodio::Decoder::new(std::io::Cursor::new(bytes)).ok()?;
     let channels = decoder.channels().max(1) as usize;
     let rate = decoder.sample_rate();
     let all: Vec<f32> = decoder.collect();
@@ -320,7 +321,7 @@ fn fade_edges(samples: &mut [f32], rate: u32) {
 }
 
 /// An effect ready for the device: mono at `rate`, filtered and faded.
-fn prepare(bytes: &[u8], rate: u32) -> Option<Vec<f32>> {
+fn prepare(bytes: Cow<'static, [u8]>, rate: u32) -> Option<Vec<f32>> {
     let effect = decode_mono(bytes)?;
     let mut samples = resample(&effect.samples, effect.rate, rate, EFFECT_CUTOFF_HZ);
     fade_edges(&mut samples, rate);
@@ -428,7 +429,7 @@ impl Audio {
                                 .iter()
                                 .filter_map(|&s| {
                                     let bytes = resources.read(&s.path())?;
-                                    Some((s, prepare(&bytes, rate)?))
+                                    Some((s, prepare(bytes, rate)?))
                                 })
                                 .collect();
                             let _ = slot.set(ready);
@@ -475,7 +476,7 @@ impl Audio {
             if let Some(samples) = self
                 .resources
                 .read(&path)
-                .and_then(|bytes| prepare(&bytes, self.rate))
+                .and_then(|bytes| prepare(bytes, self.rate))
             {
                 self.prepared.push((sound, samples));
             }
@@ -732,7 +733,7 @@ mod tests {
         let bytes = Resources::Embedded
             .read("res_raw/sounds/sfx/tutorial_step.wav")
             .unwrap();
-        let effect = decode_mono(&bytes).unwrap();
+        let effect = decode_mono(bytes.clone()).unwrap();
         let peak = effect.samples.iter().fold(0.0f32, |m, s| m.max(s.abs()));
         assert!((peak - 0.677).abs() < 0.002, "{peak}");
     }
@@ -758,7 +759,7 @@ mod tests {
             let bytes = res
                 .read(&format!("res_raw/sounds/sfx/{}.wav", s.file()))
                 .unwrap_or_else(|| panic!("{} built in", s.file()));
-            let effect = decode_mono(&bytes).expect("decodes");
+            let effect = decode_mono(bytes.clone()).expect("decodes");
             assert!(effect.samples.len() > 1000, "{}", s.file());
         }
     }
@@ -803,10 +804,10 @@ mod tests {
             let bytes = res
                 .read(&format!("res_raw/sounds/sfx/{}.wav", s.file()))
                 .unwrap();
-            let samples = prepare(&bytes, 48_000).unwrap();
+            let samples = prepare(bytes.clone(), 48_000).unwrap();
             assert_eq!(samples[0], 0.0, "{}", s.file());
             assert!(samples.last().unwrap().abs() < 1e-6, "{}", s.file());
-            let effect = decode_mono(&bytes).unwrap();
+            let effect = decode_mono(bytes.clone()).unwrap();
             let seconds = effect.samples.len() as f64 / effect.rate as f64;
             assert!(
                 (samples.len() as f64 / 48_000.0 - seconds).abs() < 0.001,

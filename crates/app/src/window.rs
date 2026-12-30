@@ -71,6 +71,11 @@ struct Running {
     audio: Option<Audio>,
     /// Whether the surface is configured and can be drawn into.
     surface_ok: bool,
+    /// The [`Shell::entered_at`] freed memory was last given back for.
+    trimmed_for: Option<f64>,
+    /// When to give it back once more: the sounds are prepared on a thread
+    /// of their own, and a game's first seconds load what it shows.
+    trim_again: Option<Instant>,
     last_frame: Instant,
     /// `app.pageVisible`: false while the window is hidden, when frames stop
     /// and the 30 fps background ticker runs the game instead.
@@ -210,6 +215,8 @@ pub struct App {
 
 impl App {
     pub fn new(options: WindowOptions) -> App {
+        #[cfg(all(target_os = "linux", target_env = "gnu"))]
+        give_large_blocks_back();
         App {
             options,
             running: None,
@@ -269,47 +276,84 @@ impl App {
 /// or in a browser (which has none to spare) while it waits for the GPU.
 struct LoadingAssets {
     #[cfg(not(target_arch = "wasm32"))]
-    thread: std::io::Result<std::thread::JoinHandle<Result<Assets, String>>>,
+    thread: std::io::Result<std::thread::JoinHandle<Result<Loaded, String>>>,
     #[cfg(target_arch = "wasm32")]
-    loaded: Rc<RefCell<Option<Result<Assets, String>>>>,
+    loaded: Rc<RefCell<Option<Result<Loaded, String>>>>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+type Loaded = Assets;
+/// In a browser only the sprites' picture: cut up and packed too, they'd
+/// all wait for the GPU in the page's memory, which never shrinks.
+#[cfg(target_arch = "wasm32")]
+type Loaded = shapez_render::sprite_pack::Pack;
+
 impl LoadingAssets {
-    fn load() -> Result<Assets, String> {
+    #[cfg(not(target_arch = "wasm32"))]
+    fn load() -> Result<Loaded, String> {
         Assets::load_default().map_err(|e| format!("could not load assets: {e}"))
     }
 
+    #[cfg(target_arch = "wasm32")]
+    fn load() -> Result<Loaded, String> {
+        shapez_render::sprite_pack::built_in().map_err(|e| format!("could not load assets: {e}"))
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     fn start() -> LoadingAssets {
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            LoadingAssets {
-                thread: std::thread::Builder::new()
-                    .name("shapez-assets".into())
-                    .spawn(LoadingAssets::load),
-            }
-        }
-        #[cfg(target_arch = "wasm32")]
-        {
-            let loaded = Rc::new(RefCell::new(None));
-            let slot = loaded.clone();
-            wasm_bindgen_futures::spawn_local(async move {
-                let assets = LoadingAssets::load();
-                *slot.borrow_mut() = Some(assets);
-            });
-            LoadingAssets { loaded }
+        LoadingAssets {
+            thread: std::thread::Builder::new()
+                .name("shapez-assets".into())
+                .spawn(LoadingAssets::load),
         }
     }
 
+    #[cfg(target_arch = "wasm32")]
+    fn start() -> LoadingAssets {
+        let loaded = Rc::new(RefCell::new(None));
+        let slot = loaded.clone();
+        wasm_bindgen_futures::spawn_local(async move {
+            let assets = LoadingAssets::load();
+            *slot.borrow_mut() = Some(assets);
+        });
+        LoadingAssets { loaded }
+    }
+
     /// Them, once they're loaded (or loaded now, if that never started).
-    fn finish(self) -> Result<Assets, String> {
-        #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn finish(self, gpu: &Gpu, renderer: &mut SpriteRenderer) -> Result<Assets, String> {
         let loaded = match self.thread {
             Ok(thread) => thread.join().ok(),
             Err(_) => None,
         };
-        #[cfg(target_arch = "wasm32")]
-        let loaded = self.loaded.take();
-        loaded.unwrap_or_else(LoadingAssets::load)
+        let mut assets = loaded.unwrap_or_else(LoadingAssets::load)?;
+        // A few shelves of sprites at a time: the driver's copies of what
+        // is on its way would take as much again as all of them (and one of
+        // them is kept for later uploads).
+        let mut queued = 0;
+        for upload in assets.atlas.take_uploads() {
+            queued += upload.levels.iter().map(|l| l.data.len()).sum::<usize>();
+            renderer.upload(gpu, &[upload]);
+            if queued > 2 << 20 {
+                gpu.flush_uploads();
+                queued = 0;
+            }
+        }
+        Ok(assets)
+    }
+
+    /// Them, their sprites sent to the GPU a couple of megabytes at a time.
+    #[cfg(target_arch = "wasm32")]
+    fn finish(self, gpu: &Gpu, renderer: &mut SpriteRenderer) -> Result<Assets, String> {
+        let sprites = self.loaded.take().unwrap_or_else(LoadingAssets::load)?;
+        Assets::load_streamed(Resources::default_source(), sprites, &mut |atlas| {
+            if atlas.queued_bytes() > 2 << 20 {
+                atlas.join_uploads();
+                renderer.upload(gpu, &atlas.take_uploads());
+                gpu.flush_uploads();
+            }
+        })
+        .map_err(|e| format!("could not load assets: {e}"))
     }
 }
 
@@ -390,9 +434,9 @@ async fn start(window: Arc<Window>, options: WindowOptions) -> Result<Running, S
         },
     };
     configure(&gpu, &surface, &config)?;
-    let renderer = SpriteRenderer::new(&gpu, view_format, ATLAS_SIZE, ATLAS_MIPS);
+    let mut renderer = SpriteRenderer::new(&gpu, view_format, ATLAS_SIZE, ATLAS_MIPS);
 
-    let assets = assets.finish()?;
+    let assets = assets.finish(&gpu, &mut renderer)?;
     let dpr = window.scale_factor() as f32;
     let viewport = logical(size.width, size.height, dpr);
     let seed = (shapez_save::store::now_ms() as i64) % 1_000_000_000;
@@ -424,6 +468,8 @@ async fn start(window: Arc<Window>, options: WindowOptions) -> Result<Running, S
         shell,
         audio: None,
         surface_ok: true,
+        trimmed_for: None,
+        trim_again: None,
         last_frame: Instant::now(),
         visible: true,
         last_background: Instant::now(),
@@ -576,19 +622,62 @@ fn refresh_hz(window: &Window) -> Option<f64> {
         .map(|mhz| mhz as f64 / 1000.0)
 }
 
-/// `AnimationFrame`: a gap over a second (a stall, a hidden window) counts
-/// as one 16 ms frame.
-/// Hands memory the allocator holds but no longer uses back to the system.
-/// The sprites waiting for their first upload take tens of megabytes at
-/// startup; glibc keeps that much heap after they're freed unless asked.
+/// Hands memory the allocator holds but no longer uses back to the system
+/// (glibc keeps it otherwise), and the pages of the built-in pictures and
+/// sounds that were read. Takes 1 to 5 ms, so only where a lot was freed.
 pub(crate) fn release_freed_memory() {
+    #[cfg(target_os = "linux")]
+    Resources::release_embedded();
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
-    // SAFETY: malloc_trim only returns free pages; it touches nothing in use.
+    release_arenas();
+}
+
+/// Has every block of 1 MB or more go back to the system as soon as it's
+/// freed. glibc gives them mappings of their own, but only until the first
+/// is freed: from then on it takes blocks that large from the heap, up to
+/// 32 MB, and what loading the pictures or a savegame had used stays there.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn give_large_blocks_back() {
+    // SAFETY: only sets from which size on blocks are mapped.
     unsafe {
-        libc::malloc_trim(0);
+        libc::mallopt(libc::M_MMAP_THRESHOLD, 1 << 20);
     }
 }
 
+/// `malloc_trim`, for every thread's part of the heap. glibc gives each
+/// thread an arena of its own, and `malloc_trim` leaves the free end of all
+/// but the main one alone: what the threads that read a savegame had used
+/// stayed (38 MB after a factory of 100,000 buildings). An arena gives its
+/// end back when a block of 64 KB or more is freed in it, so as many threads
+/// as may have worked each take up one of the arenas left behind and free
+/// one there.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn release_arenas() {
+    use std::sync::Barrier;
+    // Under `M_MMAP_THRESHOLD`, so it comes from the arena.
+    const BLOCK: usize = 100 << 10;
+    // SAFETY: these only set when free memory is given back and return free
+    // pages; they touch nothing in use.
+    unsafe {
+        libc::mallopt(libc::M_TRIM_THRESHOLD, 1 << 20);
+        libc::malloc_trim(0);
+    }
+    let threads = 2 * std::thread::available_parallelism().map_or(1, |n| n.get());
+    let barrier = Barrier::new(threads);
+    std::thread::scope(|scope| {
+        for _ in 0..threads {
+            scope.spawn(|| {
+                // All at once, so that no two get the same arena.
+                let block = std::hint::black_box(vec![0u8; BLOCK]);
+                barrier.wait();
+                drop(block);
+            });
+        }
+    });
+}
+
+/// `AnimationFrame`: a gap over a second (a stall, a hidden window) counts
+/// as one 16 ms frame.
 fn frame_dt(since: Instant, now: Instant) -> f64 {
     let dt = now.duration_since(since).as_secs_f64() * 1000.0;
     if dt > 1000.0 { 16.0 } else { dt }
@@ -699,15 +788,20 @@ impl Running {
         #[cfg(target_arch = "wasm32")]
         web::fetch_wanted();
         let camera = self.shell.camera();
-        let uploads = self.shell.assets_mut().atlas.take_uploads();
+        let atlas = &mut self.shell.assets_mut().atlas;
+        let large = atlas.queued_bytes() > 4 << 20;
+        let uploads = atlas.take_uploads();
         self.renderer.upload(&self.gpu, &uploads);
-        let uploaded: usize = uploads
-            .iter()
-            .flat_map(|u| &u.levels)
-            .map(|l| l.data.len())
-            .sum();
         drop(uploads);
-        if uploaded > 4 << 20 {
+        // Starting, opening a savegame (its text and values take several
+        // times what the game does) and leaving a game free a lot at once.
+        let entered = self.shell.entered_at();
+        if large || self.trimmed_for != Some(entered) {
+            self.trimmed_for = Some(entered);
+            self.trim_again = Some(now + Duration::from_secs(3));
+            release_freed_memory();
+        } else if self.trim_again.is_some_and(|at| now >= at) {
+            self.trim_again = None;
             release_freed_memory();
         }
         if let Some(export) = self.shell.take_export() {

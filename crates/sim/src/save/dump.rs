@@ -1224,6 +1224,7 @@ impl<'a> Loader<'a> {
         // Entities, in the saved order.
         let entities = r.field(top, "entities", |r, v| r.array(v))?;
         let mut seen = HashSet::new();
+        world.entities.reserve(entities.len(), [0; 5]);
         r.enter_key("entities");
         for (i, value) in entities.iter().enumerate() {
             r.index(i, value, |r, v| {

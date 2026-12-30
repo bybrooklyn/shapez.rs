@@ -228,31 +228,42 @@ impl Atlas {
     }
 
     /// Ends the static part: later inserts are dynamic and go on shelves of
-    /// their own, which [`Atlas::reset_dynamic`] can drop. The static
-    /// sprites are uploaded a shelf at a time rather than one by one: a
-    /// browser spends longer on each upload than on its pixels.
+    /// their own, which [`Atlas::reset_dynamic`] can drop.
     pub fn seal_static(&mut self) {
+        self.join_uploads();
+        self.static_count = self.shelves.len();
+        self.static_shelves = usize::MAX;
+    }
+
+    /// Makes one upload of the queued ones that stand side by side on a
+    /// shelf: a browser spends longer on each upload than on its pixels.
+    pub fn join_uploads(&mut self) {
         let mut uploads = std::mem::take(&mut self.uploads);
         uploads.sort_by_key(|u| (u.y, u.x));
         let mut rest = uploads.into_iter().peekable();
-        for shelf in &self.shelves {
+        while let Some(first) = rest.next() {
+            let (x, y) = (first.x, first.y);
+            let (mut width, mut height) = (first.levels[0].width, first.levels[0].height);
+            let mut run = vec![first];
+            while let Some(next) = rest.next_if(|u| u.y == y && u.x == x + width) {
+                width += next.levels[0].width;
+                height = height.max(next.levels[0].height);
+                run.push(next);
+            }
+            if run.len() == 1 {
+                self.uploads.extend(run);
+                continue;
+            }
             let mut levels: Vec<Image> = (0..self.mip_levels)
-                .map(|l| Image::new(shelf.cursor >> l, shelf.height >> l))
+                .map(|l| Image::new(width >> l, height >> l))
                 .collect();
-            while let Some(u) = rest.next_if(|u| u.y == shelf.y) {
+            for u in run {
                 for (l, (to, from)) in levels.iter_mut().zip(&u.levels).enumerate() {
-                    to.blit(from, u.x >> l, 0);
+                    to.blit(from, (u.x - x) >> l, 0);
                 }
             }
-            self.uploads.push(Upload {
-                x: 0,
-                y: shelf.y,
-                levels,
-            });
+            self.uploads.push(Upload { x, y, levels });
         }
-        debug_assert!(rest.next().is_none());
-        self.static_count = self.shelves.len();
-        self.static_shelves = usize::MAX;
     }
 
     /// Forgets every dynamic entry.
@@ -266,6 +277,12 @@ impl Atlas {
         let static_end = self.shelves.last().map_or(0, |s| s.y + s.height);
         self.uploads.retain(|u| u.y < static_end);
         self.generation += 1;
+    }
+
+    /// How many bytes the queued uploads hold.
+    pub fn queued_bytes(&self) -> usize {
+        let levels = self.uploads.iter().flat_map(|u| &u.levels);
+        levels.map(|l| l.data.len()).sum()
     }
 
     /// The uploads queued since the last call.

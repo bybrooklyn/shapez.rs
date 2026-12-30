@@ -17,7 +17,7 @@ const H: u32 = 360;
 fn shot(
     gpu: &Gpu,
     renderer: &mut SpriteRenderer,
-    other: &SpriteRenderer,
+    other: &mut SpriteRenderer,
     game: &mut Game,
 ) -> Image {
     game.frame(1000.0 / 60.0);
@@ -47,7 +47,7 @@ fn the_pause_menu_backdrop_is_kept_while_the_game_under_it_is_still() {
     let assets = Assets::load_default().expect("assets");
     let mut game = Game::new_game(1234, assets, [W as f32, H as f32], 1.0);
     for _ in 0..30 {
-        shot(&gpu, &mut kept, &fresh, &mut game);
+        shot(&gpu, &mut kept, &mut fresh, &mut game);
     }
     let now = game.realtime;
     game.settings_menu.show(&game.world, now);
@@ -55,11 +55,11 @@ fn the_pause_menu_backdrop_is_kept_while_the_game_under_it_is_still() {
     for _ in 0..90 {
         game.frame(1000.0 / 60.0);
     }
-    shot(&gpu, &mut kept, &fresh, &mut game);
+    shot(&gpu, &mut kept, &mut fresh, &mut game);
     // The first two frames blur afresh (the second fills the copy); the
     // rest come from it. Each must match a renderer that never keeps one.
     for i in 0..4 {
-        let a = shot(&gpu, &mut kept, &fresh, &mut game);
+        let a = shot(&gpu, &mut kept, &mut fresh, &mut game);
         let b = render_offscreen(
             &gpu,
             &mut fresh,
@@ -74,7 +74,7 @@ fn the_pause_menu_backdrop_is_kept_while_the_game_under_it_is_still() {
     // Over a new game the tutorial's arrow bobs under the menu: patched
     // around it, never blurred whole again.
     for i in 0..20 {
-        let a = shot(&gpu, &mut kept, &fresh, &mut game);
+        let a = shot(&gpu, &mut kept, &mut fresh, &mut game);
         let b = render_offscreen(
             &gpu,
             &mut fresh,
@@ -97,9 +97,9 @@ fn the_pause_menu_backdrop_is_kept_while_the_game_under_it_is_still() {
         kept.backdrop_counts
     );
     // The camera moves under the menu: the copy must not be reused.
-    let before = shot(&gpu, &mut kept, &fresh, &mut game);
+    let before = shot(&gpu, &mut kept, &mut fresh, &mut game);
     game.camera.center[0] += 64.0;
-    let after = shot(&gpu, &mut kept, &fresh, &mut game);
+    let after = shot(&gpu, &mut kept, &mut fresh, &mut game);
     let b = render_offscreen(
         &gpu,
         &mut fresh,
