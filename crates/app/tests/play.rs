@@ -1376,7 +1376,7 @@ fn items_slide_into_the_building_that_takes_them() {
     for _ in 0..60 * 8 {
         game.frame(FRAME);
         let anims = &game.world.acceptor_animations;
-        for &id in anims.by_entity.keys() {
+        for id in anims.buildings() {
             for (progress, a) in anims.of(id) {
                 // 0 right after an ejector hands over (it runs after the acceptors).
                 assert!((0.0..=1.0).contains(&progress));

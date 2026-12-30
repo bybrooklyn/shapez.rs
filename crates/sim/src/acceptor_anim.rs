@@ -5,11 +5,12 @@
 //! stay plain data.
 
 use std::cmp::Reverse;
-use std::collections::{BinaryHeap, HashMap};
+use std::collections::BinaryHeap;
 
 use crate::belt::ITEM_SPACING_ON_BELTS;
-use crate::entity::EntityId;
+use crate::entity::{EntityId, UidIndex};
 use crate::geometry::Direction;
+use crate::inline_vec::{Blank, InlineVec};
 use crate::item::Item;
 use crate::world::World;
 
@@ -24,6 +25,71 @@ pub struct ConsumptionAnimation {
     /// The animation clock ([`AcceptorAnimations::clock`]) at which its
     /// progress was 0.
     pub started: f64,
+}
+
+impl Blank for ConsumptionAnimation {
+    const BLANK: ConsumptionAnimation = ConsumptionAnimation {
+        item: Item::Boolean(false),
+        slot_index: 0,
+        direction: Direction::Top,
+        started: 0.0,
+    };
+}
+
+/// One building's animations, in upstream's order: the first few in
+/// place, any more after them.
+#[derive(Debug, Clone, Default)]
+struct AnimList {
+    first: InlineVec<ConsumptionAnimation, 4>,
+    more: Vec<ConsumptionAnimation>,
+}
+
+impl AnimList {
+    fn len(&self) -> usize {
+        self.first.len() + self.more.len()
+    }
+
+    fn get(&self, i: usize) -> &ConsumptionAnimation {
+        match self.first.get(i) {
+            Some(a) => a,
+            None => &self.more[i - self.first.len()],
+        }
+    }
+
+    fn push(&mut self, anim: ConsumptionAnimation) {
+        if self.more.is_empty() && self.first.len() < 4 {
+            self.first.push(anim);
+        } else {
+            self.more.push(anim);
+        }
+    }
+
+    /// `Vec::swap_remove` over the whole list.
+    fn swap_remove(&mut self, i: usize) {
+        let last = if self.more.is_empty() {
+            self.first.remove(self.first.len() - 1)
+        } else {
+            self.more.pop().expect("not empty")
+        };
+        if i < self.len() {
+            match self.first.get_mut(i) {
+                Some(a) => *a = last,
+                None => {
+                    let n = self.first.len();
+                    self.more[i - n] = last;
+                }
+            }
+        }
+    }
+
+    fn iter(&self) -> impl Iterator<Item = &ConsumptionAnimation> {
+        self.first.iter().chain(&self.more)
+    }
+
+    fn clear(&mut self) {
+        self.first.clear();
+        self.more.clear();
+    }
 }
 
 impl ConsumptionAnimation {
@@ -43,7 +109,12 @@ impl ConsumptionAnimation {
 /// ordered by start time.
 #[derive(Debug, Clone, Default)]
 pub struct AcceptorAnimations {
-    pub by_entity: HashMap<EntityId, Vec<ConsumptionAnimation>, crate::entity::BuildUidHasher>,
+    /// Each building's list, found by uid (lists are kept for reuse once a
+    /// building has had one).
+    lists: Vec<AnimList>,
+    list_of: UidIndex,
+    /// Lists freed by removed buildings.
+    free: Vec<u32>,
     /// `accumulatedTicksWhileInMapOverview`.
     pub accumulated_ticks_in_overview: u32,
     /// The progress every animation has made since the game started.
@@ -74,11 +145,43 @@ impl AcceptorAnimations {
     /// The building's animations with their progress now.
     pub fn of(&self, id: EntityId) -> impl Iterator<Item = (f64, &ConsumptionAnimation)> {
         let clock = self.clock;
-        self.by_entity
-            .get(&id)
+        self.list_of
+            .get(id)
+            .map(|l| &self.lists[l as usize])
             .into_iter()
-            .flatten()
+            .flat_map(AnimList::iter)
             .map(move |a| (a.anim_progress(clock), a))
+    }
+
+    /// The buildings that have had an animation (some may have none now).
+    pub fn buildings(&self) -> Vec<EntityId> {
+        self.list_of.uids()
+    }
+
+    /// A removed building takes its component, and its animations.
+    pub(crate) fn remove(&mut self, id: EntityId) {
+        if let Some(l) = self.list_of.remove(id) {
+            self.lists[l as usize].clear();
+            self.free.push(l);
+        }
+    }
+
+    fn list_mut(&mut self, id: EntityId) -> &mut AnimList {
+        let l = match self.list_of.get(id) {
+            Some(l) => l,
+            None => {
+                let l = match self.free.pop() {
+                    Some(l) => l,
+                    None => {
+                        self.lists.push(AnimList::default());
+                        self.lists.len() as u32 - 1
+                    }
+                };
+                self.list_of.insert(id, l);
+                l
+            }
+        };
+        &mut self.lists[l as usize]
     }
 }
 
@@ -98,16 +201,12 @@ impl World {
         }
         let anims = &mut self.acceptor_animations;
         let started = anims.clock - (remaining_progress * 2.0).min(1.0);
-        anims
-            .by_entity
-            .entry(target)
-            .or_default()
-            .push(ConsumptionAnimation {
-                item,
-                slot_index,
-                direction,
-                started,
-            });
+        anims.list_mut(target).push(ConsumptionAnimation {
+            item,
+            slot_index,
+            direction,
+            started,
+        });
         anims.starts.push(Reverse(Start(started, target)));
     }
 
@@ -138,18 +237,15 @@ impl World {
                 break;
             }
             anims.starts.pop();
-            let Some(list) = anims.by_entity.get_mut(&id) else {
+            // A removed building's list went with it.
+            let Some(l) = anims.list_of.get(id) else {
                 continue;
             };
-            // A removed building takes its component, and its animations.
-            if self.entities.get(id).is_none() {
-                anims.by_entity.remove(&id);
-                continue;
-            }
+            let list = &mut anims.lists[l as usize];
             // `fastArrayDelete`: the last entry takes the finished one's place.
             let mut i = 0;
             while i < list.len() {
-                if list[i].anim_progress(clock) > 1.0 {
+                if list.get(i).anim_progress(clock) > 1.0 {
                     list.swap_remove(i);
                 } else {
                     i += 1;
