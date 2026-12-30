@@ -302,8 +302,11 @@ struct Layout {
 pub struct MainMenu {
     pub store: SaveStore,
     pub dialogs: Dialogs,
-    video: BgVideo,
-    /// Real time the menu was entered at (the video starts then).
+    video: std::cell::RefCell<BgVideo>,
+    /// Real time the video started at: when the menu was entered, or when
+    /// the browser had fetched the video.
+    video_from: std::cell::Cell<f64>,
+    /// Real time the menu was entered at.
     entered_at: f64,
     /// The target under a press.
     pressed: Option<Option<Target>>,
@@ -343,7 +346,8 @@ impl MainMenu {
         MainMenu {
             store,
             dialogs: Dialogs::default(),
-            video: BgVideo::new(),
+            video: BgVideo::new().into(),
+            video_from: now.into(),
             entered_at: now,
             pressed: None,
             fades: HashMap::new(),
@@ -1008,9 +1012,14 @@ impl MainMenu {
         let [vw, vh] = BgVideo::NATURAL_SIZE;
         let scale = (w / vw).max(h / vh).max(1.0);
         let (dw, dh) = (vw * scale, vh * scale);
-        let t_ms = (now - self.entered_at) * 1000.0 * VIDEO_RATE;
-        let frame = self.video.frame_at(t_ms);
-        let region = canvas.assets.bg_video_frame(&self.video, frame);
+        let mut video = self.video.borrow_mut();
+        if let Some(whole) = video.rest() {
+            *video = whole;
+            self.video_from.set(now);
+        }
+        let t_ms = (now - self.video_from.get()) * 1000.0 * VIDEO_RATE;
+        let frame = video.frame_at(t_ms);
+        let region = canvas.assets.bg_video_frame(&video, frame);
         // Fades in over 0.1s once it can play.
         let k = (((now - self.entered_at) / 0.1) as f32).clamp(0.0, 1.0);
         canvas.sprite(
@@ -1389,17 +1398,12 @@ impl MainMenu {
             let (pw, ph) = (px(p.w), px(p.h));
             let dpr = canvas.dpr;
             let key = format!("main_menu/puzzle@{pw}x{ph}");
-            let bytes = canvas
-                .assets
-                .ui_image("puzzle_460x215_15.png", 460, 215)
-                .is_some();
-            if bytes {
-                let source = shapez_render::resources::Resources::default_source()
-                    .read("res/ui/puzzle_460x215_15.png");
-                if let Some(source) = source
-                    && let Ok(src) = Image::decode_png_bytes(&source, "puzzle")
-                {
-                    let region = canvas.assets.cached(&key, || {
+            // (Decoded once: this runs every frame.)
+            if let Some(source) = shapez_render::resources::Resources::default_source()
+                .read("res/ui/puzzle_460x215_15.png")
+            {
+                let region = canvas.assets.cached(&key, || {
+                    Image::decode_png_bytes(&source, "puzzle").map_or(Image::new(1, 1), |src| {
                         puzzle_box(
                             &src,
                             pw,
@@ -1408,9 +1412,9 @@ impl MainMenu {
                             ui.r(0.5) * dpr,
                             ui.r(0.6) * dpr,
                         )
-                    });
-                    canvas.sprite(S, &region, p, Rgba::WHITE);
-                }
+                    })
+                });
+                canvas.sprite(S, &region, p, Rgba::WHITE);
             }
             let t = Target::Puzzle;
             let b = l.puzzle_play;
