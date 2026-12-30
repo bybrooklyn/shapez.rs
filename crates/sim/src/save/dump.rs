@@ -388,6 +388,242 @@ fn belt_path_value(path: &crate::belt::BeltPath) -> Value {
         .into()
 }
 
+// The two long lists written straight to text. A save's lines are what
+// `json::stringify` writes for `entity_value` and `belt_path_value`, byte
+// for byte (`differential_world` checks every scenario), without building
+// the value first: no allocation per building, so a big factory's save
+// takes a fraction of the time.
+
+fn put(out: &mut Vec<u8>, s: &str) {
+    out.extend_from_slice(s.as_bytes());
+}
+
+fn put_r4(out: &mut Vec<u8>, n: f64) {
+    json::write_number(out, round4(n));
+}
+
+fn put_item(out: &mut Vec<u8>, item: &Item) {
+    put(out, "{\"$\":");
+    json::write_string(out, item.registry_id());
+    put(out, ",\"data\":");
+    match item {
+        Item::Shape(shape) => {
+            out.push(b'"');
+            shape.write_short_key(out);
+            out.push(b'"');
+        }
+        Item::Color(color) => json::write_string(out, color.name()),
+        Item::Boolean(b) => out.push(if *b { b'1' } else { b'0' }),
+    }
+    out.push(b'}');
+}
+
+fn put_opt_item(out: &mut Vec<u8>, item: &Option<Item>) {
+    match item {
+        Some(item) => put_item(out, item),
+        None => put(out, "null"),
+    }
+}
+
+fn put_filter_items(out: &mut Vec<u8>, items: &[PendingFilterItem]) {
+    out.push(b'[');
+    for (i, p) in items.iter().enumerate() {
+        if i > 0 {
+            out.push(b',');
+        }
+        put(out, "{\"item\":");
+        put_item(out, &p.item);
+        put(out, ",\"progress\":");
+        put_r4(out, p.progress);
+        out.push(b'}');
+    }
+    out.push(b']');
+}
+
+/// Whether `entity_value` writes component `id` for `entity`, and if so
+/// writes it (as `"id":{...}`).
+fn put_component(out: &mut Vec<u8>, entity: &Entity, id: &str) -> bool {
+    match id {
+        "StaticMapEntity" => {
+            let sme = &entity.static_map;
+            put(out, "\"StaticMapEntity\":{\"origin\":{\"x\":");
+            put_r4(out, f64::from(sme.origin.x));
+            put(out, ",\"y\":");
+            put_r4(out, f64::from(sme.origin.y));
+            put(out, "},\"rotation\":");
+            put_r4(out, f64::from(sme.rotation.degrees()));
+            put(out, ",\"originalRotation\":");
+            put_r4(out, f64::from(sme.original_rotation.degrees()));
+            put(out, ",\"code\":");
+            json::write_number(out, u64::from(sme.code.0) as f64);
+            out.push(b'}');
+        }
+        "Miner" => {
+            let Some(miner) = &entity.miner else {
+                return false;
+            };
+            put(out, "\"Miner\":{\"lastMiningTime\":");
+            put_r4(out, miner.last_mining_time);
+            put(out, ",\"itemChainBuffer\":[");
+            for (i, item) in miner.item_chain_buffer.iter().enumerate() {
+                if i > 0 {
+                    out.push(b',');
+                }
+                put_item(out, item);
+            }
+            put(out, "]}");
+        }
+        "ItemProcessor" => {
+            let Some(processor) = &entity.item_processor else {
+                return false;
+            };
+            put(out, "\"ItemProcessor\":{\"nextOutputSlot\":");
+            json::write_number(out, processor.next_output_slot as f64);
+            out.push(b'}');
+        }
+        "ItemEjector" => {
+            let Some(ejector) = &entity.item_ejector else {
+                return false;
+            };
+            put(out, "\"ItemEjector\":{\"slots\":[");
+            for (i, slot) in ejector.slots.iter().enumerate() {
+                if i > 0 {
+                    out.push(b',');
+                }
+                put(out, "{\"item\":");
+                put_opt_item(out, &slot.item);
+                put(out, ",\"progress\":");
+                put_r4(out, slot.progress);
+                out.push(b'}');
+            }
+            put(out, "]}");
+        }
+        "Storage" => {
+            let Some(storage) = &entity.storage else {
+                return false;
+            };
+            put(out, "\"Storage\":{\"storedCount\":");
+            json::write_number(out, storage.stored_count as f64);
+            put(out, ",\"storedItem\":");
+            put_opt_item(out, &storage.stored_item);
+            out.push(b'}');
+        }
+        "UndergroundBelt" => {
+            let Some(underground) = &entity.underground_belt else {
+                return false;
+            };
+            put(out, "\"UndergroundBelt\":{\"pendingItems\":[");
+            for (i, (item, remaining)) in underground.pending_items.iter().enumerate() {
+                if i > 0 {
+                    out.push(b',');
+                }
+                out.push(b'[');
+                put_item(out, item);
+                out.push(b',');
+                put_r4(out, *remaining);
+                out.push(b']');
+            }
+            put(out, "]}");
+        }
+        "WiredPins" => {
+            let Some(pins) = &entity.wired_pins else {
+                return false;
+            };
+            put(out, "\"WiredPins\":{\"slots\":[");
+            for (i, slot) in pins.slots.iter().enumerate() {
+                if i > 0 {
+                    out.push(b',');
+                }
+                put(out, "{\"value\":");
+                put_opt_item(out, &slot.value);
+                out.push(b'}');
+            }
+            put(out, "]}");
+        }
+        "ConstantSignal" => {
+            let Some(signal) = &entity.constant_signal else {
+                return false;
+            };
+            put(out, "\"ConstantSignal\":{\"signal\":");
+            put_opt_item(out, signal);
+            out.push(b'}');
+        }
+        "Lever" => {
+            let Some(toggled) = entity.lever else {
+                return false;
+            };
+            put(out, "\"Lever\":{\"toggled\":");
+            put(out, if toggled { "true" } else { "false" });
+            out.push(b'}');
+        }
+        "BeltReader" => {
+            let Some(reader) = &entity.belt_reader else {
+                return false;
+            };
+            put(out, "\"BeltReader\":{\"lastItem\":");
+            put_opt_item(out, &reader.last_item);
+            out.push(b'}');
+        }
+        "Filter" => {
+            let Some(filter) = &entity.filter else {
+                return false;
+            };
+            put(out, "\"Filter\":{\"pendingItemsToLeaveThrough\":");
+            put_filter_items(out, &filter.pending_items_to_leave_through);
+            put(out, ",\"pendingItemsToReject\":");
+            put_filter_items(out, &filter.pending_items_to_reject);
+            out.push(b'}');
+        }
+        _ => return false,
+    }
+    true
+}
+
+/// `entity_value`'s JSON onto `out`.
+fn put_entity(out: &mut Vec<u8>, entity: &Entity) {
+    put(out, "{\"uid\":");
+    json::write_number(out, entity.uid.0 as f64);
+    put(out, ",\"components\":{");
+    let mut first = true;
+    for id in component_order(entity) {
+        let mark = out.len();
+        if !first {
+            out.push(b',');
+        }
+        if put_component(out, entity, id) {
+            first = false;
+        } else {
+            out.truncate(mark);
+        }
+    }
+    put(out, "}}");
+}
+
+/// `belt_path_value`'s JSON onto `out`.
+fn put_belt_path(out: &mut Vec<u8>, path: &crate::belt::BeltPath) {
+    put(out, "{\"entityPath\":[");
+    for (i, e) in path.entity_path.iter().enumerate() {
+        if i > 0 {
+            out.push(b',');
+        }
+        json::write_number(out, e.0 as f64);
+    }
+    put(out, "],\"items\":[");
+    for (i, (distance, item)) in path.items.iter().enumerate() {
+        if i > 0 {
+            out.push(b',');
+        }
+        out.push(b'[');
+        put_r4(out, *distance);
+        out.push(b',');
+        put_item(out, item);
+        out.push(b']');
+    }
+    put(out, "],\"spacingToFirstItem\":");
+    put_r4(out, path.spacing_to_first_item);
+    out.push(b'}');
+}
+
 /// Each value's JSON followed by `,` and a newline, in order: the lines of
 /// the save file's two long lists. Every value is written and dropped
 /// before the next is made, so a save never holds the whole game as a tree
@@ -395,10 +631,10 @@ fn belt_path_value(path: &crate::belt::BeltPath) -> Value {
 /// the list is split between the CPU's cores; each thread writes its own
 /// part, allocating from an arena of its own. A page has no threads, and a
 /// short list isn't worth starting any.
-fn write_lines<T: Sync>(items: &[&T], f: fn(&T) -> Value, out: &mut Vec<u8>) {
-    fn write_part<T>(items: &[&T], f: fn(&T) -> Value, out: &mut Vec<u8>) {
+fn write_lines<T: Sync>(items: &[&T], f: fn(&mut Vec<u8>, &T), out: &mut Vec<u8>) {
+    fn write_part<T>(items: &[&T], f: fn(&mut Vec<u8>, &T), out: &mut Vec<u8>) {
         for item in items {
-            json::stringify_onto(out, &f(item));
+            f(out, item);
             out.extend_from_slice(b",\n");
         }
     }
@@ -457,13 +693,13 @@ impl World {
     /// The dump's `entities`, a line each: see [`World::to_dump_without_lists`].
     pub fn write_entity_lines(&self, out: &mut Vec<u8>) {
         let all: Vec<&Entity> = self.entities.iter().collect();
-        write_lines(&all, entity_value, out);
+        write_lines(&all, put_entity, out);
     }
 
     /// The dump's `beltPaths`, a line each: see [`World::to_dump_without_lists`].
     pub fn write_belt_path_lines(&self, out: &mut Vec<u8>) {
         let all: Vec<&crate::belt::BeltPath> = self.belts.paths().collect();
-        write_lines(&all, belt_path_value, out);
+        write_lines(&all, put_belt_path, out);
     }
 
     /// [`World::to_dump`] with `entities` and `beltPaths` left empty: the

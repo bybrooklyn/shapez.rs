@@ -253,6 +253,24 @@ impl Shape {
         Shape::parse(key).is_ok()
     }
 
+    /// [`Shape::to_short_key`] written onto `out` (a save writes thousands).
+    pub fn write_short_key(&self, out: &mut Vec<u8>) {
+        for (layer_idx, layer) in self.layers().iter().enumerate() {
+            if layer_idx > 0 {
+                out.push(b':');
+            }
+            for quad in layer {
+                match quad {
+                    Some(p) => {
+                        out.push(p.sub.shortcode() as u8);
+                        out.push(p.color.shortcode() as u8);
+                    }
+                    None => out.extend_from_slice(b"--"),
+                }
+            }
+        }
+    }
+
     /// The canonical short key / hash, identical to upstream `getHash()`.
     pub fn to_short_key(&self) -> String {
         let mut id = String::with_capacity(self.len as usize * 9);

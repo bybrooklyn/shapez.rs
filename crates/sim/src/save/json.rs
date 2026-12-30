@@ -43,7 +43,7 @@ const SAFE_INTEGER: f64 = 9_007_199_254_740_992.0;
 /// [`number_to_string`] onto `out`. A save is mostly whole numbers
 /// (uids, tiles, counts): those are written as integers straight into the
 /// text, without formatting a float or a `String` each.
-fn write_number(out: &mut Vec<u8>, n: f64) {
+pub(crate) fn write_number(out: &mut Vec<u8>, n: f64) {
     if n.fract() == 0.0 && n.abs() < SAFE_INTEGER {
         if n == 0.0 {
             out.push(b'0');
@@ -166,7 +166,7 @@ fn write(out: &mut Vec<u8>, value: &Value) {
     }
 }
 
-fn write_string(out: &mut Vec<u8>, s: &str) {
+pub(crate) fn write_string(out: &mut Vec<u8>, s: &str) {
     out.push(b'"');
     if !s.bytes().any(|b| b < 0x20 || b == b'"' || b == b'\\') {
         out.extend_from_slice(s.as_bytes());
