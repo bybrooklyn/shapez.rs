@@ -193,27 +193,28 @@ Flyns157/Shapez.rust 0.8.0 (commit e142bbf, built with its own release
 profile) at the same points: the main menu, a new game, and its own square
 factories of 9,936 and 99,936 buildings. PSS of the whole process 9 seconds
 after each opens, medians of three runs of Shapez.rust and of two or three
-of ours ("before" is 98f20c7, "after" this branch on d0164fe). This machine
-has no graphics card, so both draw through lavapipe.
+of ours ("before" is 98f20c7, "after" this branch with the drawing and
+browser work, 3791291). This machine has no graphics card, so both draw
+through lavapipe.
 
 | Whole process | Before | After | Shapez.rust |
 |---|---|---|---|
-| Main menu | 249 MB | 191 MB | 437 MB |
-| New game | 247 MB | 180 MB | 453 MB |
-| 9,936 buildings | 261 MB | 186 MB | 632 MB |
-| 99,936 buildings | 365 MB | 235 MB | 694 MB |
+| Main menu | 249 MB | 187 MB | 437 MB |
+| New game | 247 MB | 181 MB | 453 MB |
+| 9,936 buildings | 261 MB | 188 MB | 632 MB |
+| 99,936 buildings | 365 MB | 238 MB | 694 MB |
 
 Most of ours is the software driver: about 75 MB of its libraries and 59 to
 68 MB of "video memory" kept in RAM (100 to 114 before). Without those two:
 
 | Without the driver's libraries and video memory | Before | After | Shapez.rust |
 |---|---|---|---|
-| Main menu | 60 MB | 48 MB | 255 MB |
-| New game | 72 MB | 45 MB | 271 MB |
-| 9,936 buildings | 86 MB | 51 MB | 432 MB |
-| 99,936 buildings | 190 MB | 100 MB | 493 MB |
+| Main menu | 60 MB | 46 MB | 255 MB |
+| New game | 72 MB | 46 MB | 271 MB |
+| 9,936 buildings | 86 MB | 52 MB | 432 MB |
+| 99,936 buildings | 190 MB | 102 MB | 493 MB |
 
-Of the 45 MB of a new game, about 18 are lavapipe's own setup on the heap,
+Of the 46 MB of a new game, about 18 are lavapipe's own setup on the heap,
 12 the program's pages, 8 the system's libraries, and the rest the game's
 data, fonts and sounds. A real card's driver has its own share in place of
 lavapipe's; that isn't measured here. What the game asks a card for is
@@ -269,7 +270,8 @@ factory 0.50 to 0.45 s). Frames take what they did in every part of
 `frame_profile --gpu` but one: the first time the map overview fills the
 texture and it doubles, a single frame takes about 48 ms where the slowest
 took 12 to 24. That copy is lavapipe's work here; a card does it itself,
-which isn't measured.
+which isn't measured. All of this was timed on d0164fe, before the browser
+work came in.
 
 Still behind: the simulation alone. 99,936 buildings take 57 MB of it (160
 at 98f20c7), Shapez.rust's about 39. 35 MB is the entity list, 304 bytes a

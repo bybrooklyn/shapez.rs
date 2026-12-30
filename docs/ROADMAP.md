@@ -218,8 +218,8 @@ continue. What upstream has that this build lacks is listed in `PARITY.md`.
   - **Less memory (2026-12-30):** map chunks allocate their tiles when built
     on, the sprite texture grows with use, tutorial animations keep only
     the pixels that change, and freed memory goes back to the system. A
-    99,936-building factory takes 235 MB from 365 on a machine drawing in
-    software, a new game 180 from 247; a browser page's memory about half.
+    99,936-building factory takes 238 MB from 365 on a machine drawing in
+    software, a new game 181 from 247; a browser page's memory about half.
     Tests: `atlas_growth` (render), `map` and `image` units. Figures and
     what is left in PERFORMANCE.md.
   - **Browser build (2026-12-07):** `crates/web` and `tools/web/build.sh`
