@@ -68,7 +68,99 @@ impl Hasher for ChunkHasher {
     }
 }
 
-type Grid = [[Option<EntityId>; MAP_CHUNK_SIZE]; MAP_CHUNK_SIZE];
+/// The tiles of a chunk, as one array index (`[local_x][local_y]`).
+const CHUNK_TILES: usize = MAP_CHUNK_SIZE * MAP_CHUNK_SIZE;
+
+fn tile_index(lx: usize, ly: usize) -> usize {
+    lx * MAP_CHUNK_SIZE + ly
+}
+
+/// Which entity stands on each tile of a chunk, on one layer. Most chunks
+/// have nothing on the wires layer, and most a player scrolls past nothing
+/// at all, so the tiles are allocated when the first entity comes; each is
+/// a uid in 4 bytes. A uid that doesn't fit (only an odd savegame has one)
+/// goes into `wide`.
+#[derive(Debug, Clone, Default)]
+struct Grid {
+    tiles: Option<Box<[u32; CHUNK_TILES]>>,
+    wide: Vec<(usize, EntityId)>,
+}
+
+impl Grid {
+    const EMPTY: u32 = u32::MAX;
+    const WIDE: u32 = u32::MAX - 1;
+
+    #[inline]
+    fn get(&self, tile: usize) -> Option<EntityId> {
+        match self.tiles.as_ref()?[tile] {
+            Self::EMPTY => None,
+            Self::WIDE => self.wide.iter().find(|(t, _)| *t == tile).map(|(_, e)| *e),
+            uid => Some(EntityId(uid as u64)),
+        }
+    }
+
+    fn set(&mut self, tile: usize, entity: Option<EntityId>) {
+        if entity.is_none() && self.tiles.is_none() {
+            return;
+        }
+        let tiles = self
+            .tiles
+            .get_or_insert_with(|| Box::new([Self::EMPTY; CHUNK_TILES]));
+        if tiles[tile] == Self::WIDE {
+            self.wide.retain(|(t, _)| *t != tile);
+        }
+        tiles[tile] = match entity {
+            None => Self::EMPTY,
+            Some(id) if id.0 < Self::WIDE as u64 => id.0 as u32,
+            Some(id) => {
+                self.wide.push((tile, id));
+                Self::WIDE
+            }
+        };
+    }
+}
+
+/// A chunk's resources: the few kinds it has, and which of them each tile
+/// is (nothing allocated for a chunk without any).
+#[derive(Debug, Clone, Default)]
+struct Resources {
+    kinds: Vec<MapResource>,
+    /// Per tile: 0 for none, else one more than the index into `kinds`.
+    tiles: Option<Box<[u8; CHUNK_TILES]>>,
+}
+
+impl Resources {
+    fn pack(layer: &LowerLayer) -> Resources {
+        let mut out = Resources::default();
+        for (lx, column) in layer.iter().enumerate() {
+            for (ly, resource) in column.iter().enumerate() {
+                let Some(resource) = resource else { continue };
+                let kind = match out.kinds.iter().position(|k| k == resource) {
+                    Some(kind) => kind,
+                    None => {
+                        out.kinds.push(*resource);
+                        out.kinds.len() - 1
+                    }
+                };
+                // At most 256 tiles, so at most 256 kinds; upstream places
+                // three patches at most.
+                let kind = u8::try_from(kind + 1).expect("a chunk has a few resources");
+                out.tiles.get_or_insert_with(|| Box::new([0; CHUNK_TILES]))[tile_index(lx, ly)] =
+                    kind;
+            }
+        }
+        out.kinds.shrink_to_fit();
+        out
+    }
+
+    #[inline]
+    fn get(&self, tile: usize) -> Option<&MapResource> {
+        match self.tiles.as_ref()?[tile] {
+            0 => None,
+            kind => Some(&self.kinds[kind as usize - 1]),
+        }
+    }
+}
 
 /// One 16x16 chunk (`MapChunk`).
 #[derive(Debug, Clone)]
@@ -77,8 +169,8 @@ pub struct MapChunk {
     pub y: i32,
     pub tile_x: i32,
     pub tile_y: i32,
-    /// Generated resources, indexed `[local_x][local_y]`.
-    pub lower_layer: LowerLayer,
+    /// `lowerLayer`: the generated resources.
+    lower_layer: Resources,
     /// `patches`: where each resource patch was drawn (for the map overview).
     pub patches: Vec<Patch>,
     contents: Grid,
@@ -100,10 +192,10 @@ impl MapChunk {
             y,
             tile_x: x * CHUNK_SIZE,
             tile_y: y * CHUNK_SIZE,
-            lower_layer,
+            lower_layer: Resources::pack(&lower_layer),
             patches,
-            contents: [[None; MAP_CHUNK_SIZE]; MAP_CHUNK_SIZE],
-            wire_contents: [[None; MAP_CHUNK_SIZE]; MAP_CHUNK_SIZE],
+            contents: Grid::default(),
+            wire_contents: Grid::default(),
             contained_entities: Vec::new(),
             contained_regular: Vec::new(),
             contained_wires: Vec::new(),
@@ -118,35 +210,37 @@ impl MapChunk {
         self.stamp
     }
 
-    fn local(&self, world_x: i32, world_y: i32) -> (usize, usize) {
+    /// The tile's index in this chunk's arrays.
+    fn tile(&self, world_x: i32, world_y: i32) -> usize {
         let lx = world_x - self.tile_x;
         let ly = world_y - self.tile_y;
         assert!((0..CHUNK_SIZE).contains(&lx), "local x out of chunk: {lx}");
         assert!((0..CHUNK_SIZE).contains(&ly), "local y out of chunk: {ly}");
-        (lx as usize, ly as usize)
+        tile_index(lx as usize, ly as usize)
     }
 
     /// `getLowerLayerFromWorldCoords`.
     pub fn lower_layer_at(&self, world_x: i32, world_y: i32) -> Option<&MapResource> {
-        let (lx, ly) = self.local(world_x, world_y);
-        self.lower_layer[lx][ly].as_ref()
+        let tile = self.tile(world_x, world_y);
+        self.lower_layer.get(tile)
     }
 
     /// `getLayerContentFromWorldCoords`.
     pub fn layer_content(&self, world_x: i32, world_y: i32, layer: Layer) -> Option<EntityId> {
-        let (lx, ly) = self.local(world_x, world_y);
+        let tile = self.tile(world_x, world_y);
         match layer {
-            Layer::Regular => self.contents[lx][ly],
-            Layer::Wires => self.wire_contents[lx][ly],
+            Layer::Regular => self.contents.get(tile),
+            Layer::Wires => self.wire_contents.get(tile),
         }
     }
 
     /// `getLayersContentsMultipleFromWorldCoords`: regular first, then wires.
     pub fn layers_contents_multiple(&self, world_x: i32, world_y: i32) -> Vec<EntityId> {
-        let (lx, ly) = self.local(world_x, world_y);
-        self.contents[lx][ly]
+        let tile = self.tile(world_x, world_y);
+        self.contents
+            .get(tile)
             .into_iter()
-            .chain(self.wire_contents[lx][ly])
+            .chain(self.wire_contents.get(tile))
             .collect()
     }
 
@@ -159,17 +253,17 @@ impl MapChunk {
         contents: Option<EntityId>,
         layer: Layer,
     ) {
-        let (lx, ly) = self.local(world_x, world_y);
-        let slot = match layer {
-            Layer::Regular => &mut self.contents[lx][ly],
-            Layer::Wires => &mut self.wire_contents[lx][ly],
+        let tile = self.tile(world_x, world_y);
+        let grid = match layer {
+            Layer::Regular => &mut self.contents,
+            Layer::Wires => &mut self.wire_contents,
         };
-        let old = *slot;
+        let old = grid.get(tile);
         assert!(
             contents.is_none() || old.is_none(),
             "Tile already used: {world_x} / {world_y}"
         );
-        *slot = contents;
+        grid.set(tile, contents);
         let by_layer = match layer {
             Layer::Regular => &mut self.contained_regular,
             Layer::Wires => &mut self.contained_wires,
@@ -285,6 +379,9 @@ impl BaseMap {
     }
 
     /// `getLowerLayerContentXY` (creates the chunk, like upstream).
+    // Not inlined: in the tick's one big function it cost the loops around
+    // it their registers (ticks 6% slower), and it's rarely called there.
+    #[inline(never)]
     pub fn lower_layer_content_xy(&mut self, x: i32, y: i32) -> Option<MapResource> {
         self.chunk_at_tile_or_create(x, y)
             .lower_layer_at(x, y)
@@ -400,6 +497,43 @@ mod tests {
         // Another map never repeats one.
         let mut other = BaseMap::new(1);
         assert!(!seen.contains(&other.chunk_or_create(0, 0).stamp()));
+    }
+
+    #[test]
+    fn a_uid_too_large_for_a_tile_is_kept_whole() {
+        let mut map = BaseMap::new(1);
+        let uids = [0, u32::MAX as u64 - 1, u32::MAX as u64, u64::MAX];
+        for (x, uid) in uids.into_iter().enumerate() {
+            let tile = TileRect::new(x as i32, 0, 1, 1);
+            map.place_static_entity(EntityId(uid), tile, Layer::Wires);
+        }
+        for (x, uid) in uids.into_iter().enumerate() {
+            let x = x as i32;
+            assert_eq!(
+                map.layer_content_xy(x, 0, Layer::Wires),
+                Some(EntityId(uid))
+            );
+            assert_eq!(map.layers_contents_multiple_xy(x, 0), [EntityId(uid)]);
+            map.remove_static_entity(TileRect::new(x, 0, 1, 1), Layer::Wires);
+            assert!(!map.is_tile_used_xy(x, 0, Layer::Wires));
+        }
+        let chunk = map.chunk(0, 0).unwrap();
+        assert!(chunk.wire_contents.wide.is_empty() && chunk.contained_wires.is_empty());
+    }
+
+    #[test]
+    fn a_chunk_keeps_every_generated_resource() {
+        let mut map = BaseMap::new(12345);
+        for (cx, cy) in (-6..6).flat_map(|x| (-6..6).map(move |y| (x, y))) {
+            let layer = crate::worldgen::generate_lower_layer(12345, cx, cy);
+            let chunk = map.chunk_or_create(cx, cy);
+            for (lx, column) in layer.iter().enumerate() {
+                for (ly, resource) in column.iter().enumerate() {
+                    let (x, y) = (chunk.tile_x + lx as i32, chunk.tile_y + ly as i32);
+                    assert_eq!(chunk.lower_layer_at(x, y), resource.as_ref());
+                }
+            }
+        }
     }
 
     #[test]

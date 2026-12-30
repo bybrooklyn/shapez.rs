@@ -1087,6 +1087,15 @@ impl EntityManager {
         EntityManager::default()
     }
 
+    /// Makes room for `n` more entities at once (a savegame's), with an
+    /// eighth on top for what is built next: growing one by one doubles the
+    /// array each time it fills, which copies it and can leave it half empty.
+    pub(crate) fn reserve(&mut self, n: usize) {
+        let n = n + n / 8;
+        self.slots.reserve_exact(n);
+        self.slot_uids.reserve_exact(n);
+    }
+
     /// `nextUid` (persisted in saves).
     pub fn next_uid(&self) -> u64 {
         self.next_uid
