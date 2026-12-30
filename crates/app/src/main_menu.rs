@@ -4,6 +4,7 @@
 //! the savegame list, the puzzle DLC box and the footer.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use shapez_render::bg_video::BgVideo;
 use shapez_render::canvas::Canvas;
@@ -300,7 +301,8 @@ struct Layout {
 }
 
 pub struct MainMenu {
-    pub store: SaveStore,
+    /// Shared with the thread that opens a save while the menu fades out.
+    pub store: Arc<SaveStore>,
     pub dialogs: Dialogs,
     video: std::cell::RefCell<BgVideo>,
     /// Real time the video started at: when the menu was entered, or when
@@ -344,7 +346,7 @@ impl MainMenu {
 
     pub fn new(store: SaveStore, now: f64) -> MainMenu {
         MainMenu {
-            store,
+            store: Arc::new(store),
             dialogs: Dialogs::default(),
             video: BgVideo::new().into(),
             video_from: now.into(),
@@ -363,6 +365,17 @@ impl MainMenu {
             language: "en".to_string(),
             exit_button: !cfg!(target_arch = "wasm32"),
         }
+    }
+
+    /// The store, to change it: nothing does while a save is being opened
+    /// (input waits for the fade).
+    fn store_mut(&mut self) -> &mut SaveStore {
+        Arc::get_mut(&mut self.store).expect("no save is being opened")
+    }
+
+    /// The store back from the menu, once nothing else reads it.
+    pub fn into_store(self) -> SaveStore {
+        Arc::into_inner(self.store).expect("no save is being opened")
     }
 
     /// `getSavegamesMetaData()`.
@@ -802,7 +815,7 @@ impl MainMenu {
         self.dialogs.close_loading();
         let result = match file {
             None => return,
-            Some(Ok(bytes)) => self.store.import(&bytes).map_err(|e| e.to_string()),
+            Some(Ok(bytes)) => self.store_mut().import(&bytes).map_err(|e| e.to_string()),
             Some(Err(e)) => Err(e),
         };
         match result {
@@ -956,7 +969,7 @@ impl MainMenu {
             let text = self.dialogs.answered_text.take();
             if button == "ok"
                 && let Some(text) = text
-                && let Err(e) = self.store.rename(&id, Some(text.trim().to_string()))
+                && let Err(e) = self.store_mut().rename(&id, Some(text.trim().to_string()))
             {
                 eprintln!("shapez: renaming the savegame failed: {e}");
             }
@@ -965,7 +978,7 @@ impl MainMenu {
         if purpose == Purpose::DeleteSavegame {
             let id = self.pending_delete.take()?;
             if button == "delete" {
-                if let Err(e) = self.store.delete(&id) {
+                if let Err(e) = self.store_mut().delete(&id) {
                     self.dialogs.show_warning(
                         Purpose::Info,
                         &t::delete_error_title(),
