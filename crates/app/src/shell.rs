@@ -592,6 +592,7 @@ impl Shell {
     /// Swaps the state once the fade-out is done.
     fn change(&mut self, change: Change) {
         let viewport = self.camera.viewport;
+        let was_game = matches!(self.screen, Screen::Game(_));
         let screen = std::mem::replace(&mut self.screen, Screen::Empty);
         self.screen = match (screen, change) {
             (Screen::Menu(menu), Change::NewGame) => {
@@ -850,6 +851,13 @@ impl Shell {
             (Screen::PuzzleMenu(_), Change::Puzzle(creation)) => self.start_puzzle(creation),
             (screen, _) => screen,
         };
+        // The menu and a game draw little alike: what one leaves in the atlas
+        // would only fill it, and have its texture grow, under the other.
+        if was_game != matches!(self.screen, Screen::Game(_))
+            && !matches!(self.screen, Screen::Empty)
+        {
+            self.assets_mut().reset_dynamic();
+        }
         // A game is there at once: `InGameState` has no fade-in
         // (`getHasFadeIn`); in CE its loading page goes and the game shows.
         self.entered_at = match self.screen {

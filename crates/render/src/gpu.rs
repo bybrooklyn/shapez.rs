@@ -271,6 +271,15 @@ impl AtlasTexture {
                 },
             );
         }
+        // One pixel of the new texture too: on OpenGL and WebGL wgpu copies
+        // through a framebuffer that keeps hold of the last texture copied
+        // from, which would keep the old one in memory (43 MB) for good.
+        let pixel = Self::texture(&gpu.device, 1, 1, 1);
+        encoder.copy_texture_to_texture(
+            texture.as_image_copy(),
+            pixel.as_image_copy(),
+            pixel.size(),
+        );
         gpu.queue.submit([encoder.finish()]);
         self.bind_group = Self::bind(
             &gpu.device,
