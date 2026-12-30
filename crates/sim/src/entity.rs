@@ -196,21 +196,23 @@ impl ItemAcceptor {
 }
 
 /// One `ItemEjectorComponent` slot: its layout plus the ejection state the
-/// item ejector system keeps on it.
+/// item ejector system keeps on it. (In declaration order, so what the
+/// ejector step reads every tick comes first.)
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[repr(C)]
 pub struct EjectorSlot {
-    pub pos: TileVec,
-    pub direction: Direction,
-    /// The item waiting in (or moving out of) the slot.
-    pub item: Option<Item>,
     /// How far the item has moved out of the building, 0..=1.
     pub progress: f64,
+    /// The item waiting in (or moving out of) the slot.
+    pub item: Option<Item>,
     /// The acceptor slot index of `cached_target_entity` (`cachedDestSlot`).
-    pub cached_dest_slot: Option<usize>,
-    /// The entity the slot ejects into (`cachedTargetEntity`).
-    pub cached_target_entity: Option<EntityId>,
+    pub cached_dest_slot: Option<u8>,
     /// The belt path the slot ejects into (`cachedBeltPath`).
     pub cached_belt_path: Option<PathId>,
+    /// The entity the slot ejects into (`cachedTargetEntity`).
+    pub cached_target_entity: Option<EntityId>,
+    pub pos: TileVec,
+    pub direction: Direction,
     /// What the slot ejected last (`lastItem`), for the shape tooltip.
     /// Not saved.
     pub last_item: Option<Item>,

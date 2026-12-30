@@ -422,8 +422,7 @@ fn entity_rows(
                     .iter()
                     .map(|(slot, item)| json!([slot, item_key(item)]))
                     .collect::<Vec<_>>(),
-                p.ongoing_charges
-                    .iter()
+                p.charges()
                     .map(|c| json!([
                         c.remaining_time,
                         c.items.iter().map(out_item_row).collect::<Vec<_>>()

@@ -86,9 +86,9 @@ impl ProcessingRequirement {
 pub struct OutItem {
     pub item: Item,
     /// Must go to exactly this ejector slot.
-    pub required_slot: Option<usize>,
+    pub required_slot: Option<u8>,
     /// Should go to this slot, or else to the first free one.
-    pub preferred_slot: Option<usize>,
+    pub preferred_slot: Option<u8>,
     /// Not counted in production statistics.
     pub do_not_track: bool,
 }
@@ -137,7 +137,12 @@ pub struct ItemProcessor {
     /// `inputSlots`: a JS `Map<slotIndex, item>`, kept in insertion order.
     pub input_slots: Vec<(usize, Item)>,
     pub input_count: usize,
-    pub ongoing_charges: Vec<Charge>,
+    /// The charges, first the one being worked on; its time left is
+    /// [`ItemProcessor::first_remaining`] (see [`ItemProcessor::charges`]).
+    ongoing_charges: Vec<Charge>,
+    /// The first charge's remaining time, kept in the processor itself so
+    /// the update reads the charge list only when a charge ends.
+    first_remaining: f64,
     pub bonus_time: f64,
     pub queued_ejects: Vec<OutItem>,
     /// The belt paths asleep until this processor empties its inputs: the
@@ -175,6 +180,41 @@ impl ItemProcessor {
         }
     }
 
+    /// The ongoing charges, first the one being worked on, each with its
+    /// remaining time.
+    pub fn charges(&self) -> impl Iterator<Item = Charge> + '_ {
+        self.ongoing_charges
+            .iter()
+            .enumerate()
+            .map(|(i, c)| Charge {
+                remaining_time: if i == 0 {
+                    self.first_remaining
+                } else {
+                    c.remaining_time
+                },
+                ..*c
+            })
+    }
+
+    /// How many charges are queued, the one being worked on included.
+    pub fn charge_count(&self) -> usize {
+        self.ongoing_charges.len()
+    }
+
+    /// Drops every charge (the building was reset).
+    pub fn clear_charges(&mut self) {
+        self.ongoing_charges.clear();
+        self.first_remaining = 0.0;
+    }
+
+    /// Queues a charge (`ongoingCharges.push`).
+    fn push_charge(&mut self, charge: Charge) {
+        if self.ongoing_charges.is_empty() {
+            self.first_remaining = charge.remaining_time;
+        }
+        self.ongoing_charges.push(charge);
+    }
+
     /// Belt path `id` sleeps until the inputs are emptied.
     pub fn wait_for_inputs(&mut self, id: PathId) {
         if !self.waiting.0.contains(&id) {
@@ -196,6 +236,7 @@ impl ItemProcessor {
             input_slots: Vec::new(),
             input_count: 0,
             ongoing_charges: Vec::new(),
+            first_remaining: 0.0,
             bonus_time: 0.0,
             queued_ejects: Vec::new(),
             waiting: Waiting::default(),
@@ -319,7 +360,7 @@ impl ItemProcessor {
                         continue;
                     }
                     out.push(OutItem {
-                        required_slot: Some(i),
+                        required_slot: Some(i as u8),
                         ..OutItem::plain(Item::Shape(part))
                     });
                 }
@@ -378,7 +419,7 @@ impl ItemProcessor {
                     out.push(OutItem {
                         item,
                         required_slot: None,
-                        preferred_slot: Some(preferred as usize),
+                        preferred_slot: Some(preferred as u8),
                         do_not_track: true,
                     });
                 }
@@ -433,16 +474,21 @@ impl World {
                 continue;
             }
 
-            if let Some(current) = processor.ongoing_charges.first_mut() {
-                if current.remaining_time > 0.0 {
-                    current.remaining_time -= delta_seconds;
-                    if current.remaining_time < 0.0 {
-                        processor.bonus_time += -current.remaining_time;
+            if !processor.ongoing_charges.is_empty() {
+                let remaining = &mut processor.first_remaining;
+                if *remaining > 0.0 {
+                    *remaining -= delta_seconds;
+                    if *remaining < 0.0 {
+                        processor.bonus_time += -*remaining;
                     }
                 }
-                if current.remaining_time <= 0.0 && processor.queued_ejects.is_empty() {
+                if *remaining <= 0.0 && processor.queued_ejects.is_empty() {
                     let charge = processor.ongoing_charges.remove(0);
                     processor.queued_ejects.extend(charge.items);
+                    processor.first_remaining = processor
+                        .ongoing_charges
+                        .first()
+                        .map_or(0.0, |next| next.remaining_time);
                 }
             }
 
@@ -508,7 +554,7 @@ impl World {
                 let bonus_time_to_apply = f64::min(original_time, processor.bonus_time);
                 let time_to_process = original_time - bonus_time_to_apply;
                 processor.bonus_time -= bonus_time_to_apply;
-                processor.ongoing_charges.push(Charge {
+                processor.push_charge(Charge {
                     items,
                     remaining_time: time_to_process,
                 });
@@ -529,6 +575,8 @@ impl World {
                     preferred_slot,
                     ..
                 } = processor.queued_ejects[j];
+                let required_slot = required_slot.map(usize::from);
+                let preferred_slot = preferred_slot.map(usize::from);
                 let slot = if let Some(required) = required_slot {
                     ejector.can_eject_on_slot(required).then_some(required)
                 } else if let Some(preferred) = preferred_slot {
