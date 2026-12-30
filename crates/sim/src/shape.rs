@@ -319,22 +319,37 @@ impl Shape {
 
     /// The canonical short key / hash, identical to upstream `getHash()`.
     pub fn to_short_key(&self) -> String {
-        let mut id = String::with_capacity(self.len as usize * 9);
+        self.short_key().to_string()
+    }
+
+    /// The short key, written on the stack (no allocation).
+    pub fn short_key(&self) -> ShortKey {
+        let mut key = ShortKey {
+            bytes: [0; SHORT_KEY_MAX],
+            len: 0,
+        };
+        let mut push = |b: u8| {
+            key.bytes[key.len as usize] = b;
+            key.len += 1;
+        };
         for (layer_idx, layer) in self.layers().iter().enumerate() {
             if layer_idx > 0 {
-                id.push(':');
+                push(b':');
             }
             for quad in layer {
                 match quad {
                     Some(p) => {
-                        id.push(p.sub.shortcode());
-                        id.push(p.color.shortcode());
+                        push(p.sub.shortcode() as u8);
+                        push(p.color.shortcode() as u8);
                     }
-                    None => id.push_str("--"),
+                    None => {
+                        push(b'-');
+                        push(b'-');
+                    }
                 }
             }
         }
-        id
+        key
     }
 
     /// Return a shape containing only the given quadrant indices (0..=3),
@@ -343,7 +358,8 @@ impl Shape {
     /// Mirrors `cloneFilteredByQuadrants`. This is how cutters produce their
     /// two halves (left = [2,3], right = [0,1]).
     pub fn clone_filtered_by_quadrants(&self, include: &[usize]) -> Shape {
-        let mut out: Vec<Layer> = Vec::with_capacity(self.len as usize);
+        let mut out = [EMPTY_LAYER; MAX_LAYERS];
+        let mut n = 0;
         for layer in self.layers().iter() {
             let mut quads = *layer;
             let mut any = false;
@@ -355,11 +371,12 @@ impl Shape {
                 }
             }
             if any {
-                out.push(quads);
+                out[n] = quads;
+                n += 1;
             }
             // Entirely-empty layers are dropped (upstream splice).
         }
-        Shape::from_layers(&out)
+        Shape::from_layers(&out[..n])
     }
 
     /// Rotate clockwise 90°. Mirrors `cloneRotateCW`
@@ -463,12 +480,11 @@ impl Shape {
         let merge_at = (1 - smallest_gap).max(0) as usize;
 
         // Build merged layers (may temporarily exceed MAX_LAYERS before the splice).
+        // (merge_at is at most the bottom's layer count, so this is at most
+        // twice MAX_LAYERS.)
         let total = (merge_at + top.len as usize).max(self.len as usize);
-        let mut merged: Vec<Layer> = Vec::with_capacity(total);
-        merged.extend_from_slice(&self.layers());
-        while merged.len() < merge_at + top.len as usize {
-            merged.push(EMPTY_LAYER);
-        }
+        let mut merged = [EMPTY_LAYER; 2 * MAX_LAYERS];
+        merged[..self.len as usize].copy_from_slice(&self.layers());
 
         for (layer, src) in top.layers().iter().enumerate() {
             let dst = &mut merged[merge_at + layer];
@@ -484,8 +500,26 @@ impl Shape {
         }
 
         // Limit to MAX_LAYERS (upstream `splice(4)`).
-        merged.truncate(MAX_LAYERS);
-        Shape::from_layers(&merged)
+        Shape::from_layers(&merged[..total.min(MAX_LAYERS)])
+    }
+}
+
+/// The longest short key: four layers of eight characters and three colons.
+const SHORT_KEY_MAX: usize = MAX_LAYERS * 9 - 1;
+
+/// A shape's short key held on the stack ([`Shape::short_key`]); derefs to
+/// the text.
+#[derive(Clone, Copy)]
+pub struct ShortKey {
+    bytes: [u8; SHORT_KEY_MAX],
+    len: u8,
+}
+
+impl std::ops::Deref for ShortKey {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        std::str::from_utf8(&self.bytes[..self.len as usize]).expect("short keys are ASCII")
     }
 }
 
