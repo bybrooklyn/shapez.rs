@@ -64,13 +64,7 @@ fn main() {
                         if grouped_pass != 1 {
                             let storage = place(&mut world, MetaBuilding::Storage, y + LEN + 1);
                             place(&mut world, MetaBuilding::Trash, y);
-                            let s = world
-                                .entities
-                                .get_mut(storage)
-                                .unwrap()
-                                .storage
-                                .as_mut()
-                                .unwrap();
+                            let s = world.entities.storage_mut(storage).unwrap();
                             s.stored_item = Some(item);
                             s.stored_count = u64::from(u32::MAX);
                         }

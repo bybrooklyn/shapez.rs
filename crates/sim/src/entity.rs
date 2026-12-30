@@ -431,6 +431,20 @@ pub struct Storage {
     /// doesn't flicker. Render-only state, not saved (upstream doesn't
     /// serialize it either).
     pub overlay_opacity: f64,
+    /// What the storage step last wrote to the wired pins (stored item,
+    /// full), so it writes only changes. Not state: unknown when made.
+    pub pins_written: PinsWritten,
+}
+
+/// The pin values a storage last wrote; equal to any other, since it only
+/// saves writes.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct PinsWritten(pub Option<(Option<Item>, bool)>);
+
+impl PartialEq for PinsWritten {
+    fn eq(&self, _: &PinsWritten) -> bool {
+        true
+    }
 }
 
 impl Storage {
@@ -440,6 +454,7 @@ impl Storage {
             stored_item: None,
             stored_count: 0,
             overlay_opacity: 0.0,
+            pins_written: PinsWritten(None),
         }
     }
 
@@ -475,7 +490,9 @@ impl Storage {
     }
 }
 
-/// An entity: a uid, a layer and its components.
+/// An entity: a uid, a layer and its components, all but the three the
+/// tick visits most ([`Building`] has those; the [`EntityManager`] keeps
+/// them in dense tables, one per component, in uid order).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Entity {
     pub uid: EntityId,
@@ -483,11 +500,8 @@ pub struct Entity {
     pub static_map: StaticMapEntity,
     pub belt: Option<BeltComponent>,
     pub item_acceptor: Option<ItemAcceptor>,
-    pub item_ejector: Option<ItemEjector>,
-    pub storage: Option<Box<Storage>>,
     pub underground_belt: Option<UndergroundBelt>,
     pub miner: Option<Miner>,
-    pub item_processor: Option<ItemProcessor>,
     /// `HubComponent` (a marker; the hub system feeds the current goal to
     /// its wire output).
     pub hub: bool,
@@ -513,6 +527,213 @@ pub struct Entity {
     pub goal_acceptor: Option<Box<crate::puzzle::GoalAcceptor>>,
     /// `ItemProducerComponent` (a marker: item and constant producers).
     pub item_producer: bool,
+}
+
+/// A whole building, as made and as taken apart: an [`Entity`] plus the
+/// components the entity manager keeps in its own tables once it's
+/// registered. Derefs to the entity.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Building {
+    pub entity: Entity,
+    pub item_ejector: Option<ItemEjector>,
+    pub item_processor: Option<ItemProcessor>,
+    pub storage: Option<Storage>,
+}
+
+impl Building {
+    pub fn new(entity: Entity) -> Building {
+        Building {
+            entity,
+            item_ejector: None,
+            item_processor: None,
+            storage: None,
+        }
+    }
+
+    /// Whether the building has the component.
+    pub fn has(&self, c: Component) -> bool {
+        match c {
+            Component::ItemEjector => self.item_ejector.is_some(),
+            Component::Storage => self.storage.is_some(),
+            Component::ItemProcessor => self.item_processor.is_some(),
+            c => self.entity.has(c),
+        }
+    }
+}
+
+impl std::ops::Deref for Building {
+    type Target = Entity;
+
+    fn deref(&self) -> &Entity {
+        &self.entity
+    }
+}
+
+impl std::ops::DerefMut for Building {
+    fn deref_mut(&mut self) -> &mut Entity {
+        &mut self.entity
+    }
+}
+
+/// A registered building's entity and its table components, borrowed
+/// together for reading (see [`EntityManager::building_ref`]). Derefs to
+/// the entity.
+#[derive(Debug, Clone, Copy)]
+pub struct BuildingRef<'a> {
+    pub entity: &'a Entity,
+    pub item_ejector: Option<&'a ItemEjector>,
+    pub item_processor: Option<&'a ItemProcessor>,
+    pub storage: Option<&'a Storage>,
+}
+
+impl std::ops::Deref for BuildingRef<'_> {
+    type Target = Entity;
+
+    fn deref(&self) -> &Entity {
+        self.entity
+    }
+}
+
+/// A registered building's entity and its table components, borrowed
+/// together (see [`EntityManager::parts_mut`]).
+pub struct PartsMut<'a> {
+    pub entity: &'a mut Entity,
+    pub item_ejector: Option<&'a mut ItemEjector>,
+    pub item_processor: Option<&'a mut ItemProcessor>,
+    pub storage: Option<&'a mut Storage>,
+}
+
+/// The entity manager split into its entities and its tables, so a system
+/// can hold a table row and an entity at once (see
+/// [`EntityManager::split_mut`]).
+pub struct SplitMut<'a> {
+    pub entities: EntitiesMut<'a>,
+    pub ejectors: &'a mut Table<ItemEjector>,
+    pub processors: &'a mut Table<ItemProcessor>,
+    pub storages: &'a mut Table<Storage>,
+}
+
+/// The entities alone, by uid.
+pub struct EntitiesMut<'a> {
+    slots: &'a mut [Option<Entity>],
+    slot_of: &'a UidIndex,
+}
+
+impl EntitiesMut<'_> {
+    #[inline]
+    pub fn get(&self, uid: EntityId) -> Option<&Entity> {
+        self.slots[self.slot_of.get(uid)? as usize].as_ref()
+    }
+
+    #[inline]
+    pub fn get_mut(&mut self, uid: EntityId) -> Option<&mut Entity> {
+        self.slots[self.slot_of.get(uid)? as usize].as_mut()
+    }
+}
+
+/// One component per entity that has it, in uid order: the values side by
+/// side in memory, found by uid through an index. Upstream's systems visit
+/// their entities in uid order, so a system walks its table front to back.
+#[derive(Debug, Clone)]
+pub struct Table<T> {
+    uids: Vec<EntityId>,
+    rows: Vec<T>,
+    row_of: UidIndex,
+}
+
+impl<T> Default for Table<T> {
+    fn default() -> Self {
+        Table {
+            uids: Vec::new(),
+            rows: Vec::new(),
+            row_of: UidIndex::default(),
+        }
+    }
+}
+
+impl<T> Table<T> {
+    /// The uids, ascending.
+    #[inline]
+    pub fn uids(&self) -> &[EntityId] {
+        &self.uids
+    }
+
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.rows.len()
+    }
+
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.rows.is_empty()
+    }
+
+    #[inline]
+    pub fn row(&self, uid: EntityId) -> Option<usize> {
+        self.row_of.get(uid).map(|r| r as usize)
+    }
+
+    #[inline]
+    pub fn get(&self, uid: EntityId) -> Option<&T> {
+        self.row(uid).map(|r| &self.rows[r])
+    }
+
+    #[inline]
+    pub fn get_mut(&mut self, uid: EntityId) -> Option<&mut T> {
+        self.row(uid).map(|r| &mut self.rows[r])
+    }
+
+    /// Row `row` and its uid.
+    #[inline]
+    pub fn at(&self, row: usize) -> (EntityId, &T) {
+        (self.uids[row], &self.rows[row])
+    }
+
+    /// Row `row` and its uid, mutably.
+    #[inline]
+    pub fn at_mut(&mut self, row: usize) -> (EntityId, &mut T) {
+        (self.uids[row], &mut self.rows[row])
+    }
+
+    /// Every row with its uid, in uid order.
+    pub fn iter(&self) -> impl Iterator<Item = (EntityId, &T)> {
+        self.uids.iter().copied().zip(&self.rows)
+    }
+
+    /// Every row with its uid, in uid order, mutably.
+    pub fn iter_mut(&mut self) -> impl Iterator<Item = (EntityId, &mut T)> {
+        self.uids.iter().copied().zip(&mut self.rows)
+    }
+
+    fn insert(&mut self, uid: EntityId, value: T) {
+        if self.uids.last().is_none_or(|&last| last < uid) {
+            self.row_of.insert(uid, self.rows.len() as u32);
+            self.uids.push(uid);
+            self.rows.push(value);
+            return;
+        }
+        let at = self
+            .uids
+            .binary_search(&uid)
+            .expect_err("a uid is in a table once");
+        self.uids.insert(at, uid);
+        self.rows.insert(at, value);
+        self.renumber_from(at);
+    }
+
+    fn remove(&mut self, uid: EntityId) -> Option<T> {
+        let row = self.row_of.remove(uid)? as usize;
+        self.uids.remove(row);
+        let value = self.rows.remove(row);
+        self.renumber_from(row);
+        Some(value)
+    }
+
+    fn renumber_from(&mut self, row: usize) {
+        for (r, &uid) in self.uids.iter().enumerate().skip(row) {
+            self.row_of.insert(uid, r as u32);
+        }
+    }
 }
 
 /// A component kind, for [`EntityManager::with`] (upstream's
@@ -570,11 +791,11 @@ impl Entity {
         match c {
             Component::Belt => self.belt.is_some(),
             Component::ItemAcceptor => self.item_acceptor.is_some(),
-            Component::ItemEjector => self.item_ejector.is_some(),
-            Component::Storage => self.storage.is_some(),
+            Component::ItemEjector | Component::Storage | Component::ItemProcessor => {
+                unreachable!("kept in the entity manager's tables")
+            }
             Component::UndergroundBelt => self.underground_belt.is_some(),
             Component::Miner => self.miner.is_some(),
-            Component::ItemProcessor => self.item_processor.is_some(),
             Component::Hub => self.hub,
             Component::WiredPins => self.wired_pins.is_some(),
             Component::Wire => self.wire.is_some(),
@@ -703,7 +924,11 @@ pub struct EntityManager {
     slot_of: UidIndex,
     /// Per component (in [`Component::ALL`] order), the uids having it,
     /// ascending.
+    /// (Empty for the three kept in tables.)
     by_component: [Vec<EntityId>; Component::ALL.len()],
+    pub ejectors: Table<ItemEjector>,
+    pub processors: Table<ItemProcessor>,
+    pub storages: Table<Storage>,
     next_uid: u64,
 }
 
@@ -714,6 +939,9 @@ impl Default for EntityManager {
             slot_uids: Vec::new(),
             slot_of: UidIndex::default(),
             by_component: Default::default(),
+            ejectors: Table::default(),
+            processors: Table::default(),
+            storages: Table::default(),
             next_uid: 10000,
         }
     }
@@ -746,17 +974,34 @@ impl EntityManager {
     ///
     /// The entity's components must be set before it is registered: a
     /// component's presence is indexed here (its contents may change later).
-    pub fn register(&mut self, mut entity: Entity, uid: EntityId) {
+    pub fn register(&mut self, building: Building, uid: EntityId) {
         assert!(
             !self.slot_of.contains(uid),
             "Entity uid already taken: {}",
             uid.0
         );
+        let Building {
+            mut entity,
+            item_ejector,
+            item_processor,
+            storage,
+        } = building;
         entity.uid = uid;
         for (i, c) in Component::ALL.into_iter().enumerate() {
-            if entity.has(c) {
+            if !Self::IN_TABLES.contains(&c) && entity.has(c) {
                 sorted_insert(&mut self.by_component[i], uid);
             }
+        }
+        if let Some(e) = item_ejector {
+            self.ejectors.insert(uid, e);
+        }
+        if let Some(p) = item_processor {
+            self.processors.insert(uid, p);
+        }
+        if let Some(mut s) = storage {
+            // The new entity's pins hold whatever they were made with.
+            s.pins_written = PinsWritten(None);
+            self.storages.insert(uid, s);
         }
         if self.slot_uids.last().is_none_or(|&last| last < uid) {
             self.slot_of.insert(uid, self.slots.len() as u32);
@@ -786,11 +1031,18 @@ impl EntityManager {
 
     /// Removes the entity (the `processDestroyList` step); the caller
     /// dispatches `entityDestroyed` with the returned entity.
-    pub fn unregister(&mut self, uid: EntityId) -> Option<Entity> {
+    pub fn unregister(&mut self, uid: EntityId) -> Option<Building> {
         let slot = self.slot_of.remove(uid)? as usize;
         let entity = self.slots[slot].take().expect("a slot in the map is full");
+        let building = Building {
+            entity,
+            item_ejector: self.ejectors.remove(uid),
+            item_processor: self.processors.remove(uid),
+            storage: self.storages.remove(uid),
+        };
+        let entity = &building.entity;
         for (i, c) in Component::ALL.into_iter().enumerate() {
-            if entity.has(c) {
+            if !Self::IN_TABLES.contains(&c) && entity.has(c) {
                 let list = &mut self.by_component[i];
                 if let Ok(at) = list.binary_search(&uid) {
                     list.remove(at);
@@ -802,7 +1054,109 @@ impl EntityManager {
         if holes >= 64 && holes * 2 >= self.slots.len() {
             self.compact();
         }
-        Some(entity)
+        Some(building)
+    }
+
+    /// The components kept in tables rather than on the entity.
+    const IN_TABLES: [Component; 3] = [
+        Component::ItemEjector,
+        Component::ItemProcessor,
+        Component::Storage,
+    ];
+
+    /// Whether the registered entity has component `c`.
+    pub fn has(&self, uid: EntityId, c: Component) -> bool {
+        match c {
+            Component::ItemEjector => self.ejectors.row(uid).is_some(),
+            Component::ItemProcessor => self.processors.row(uid).is_some(),
+            Component::Storage => self.storages.row(uid).is_some(),
+            c => self.get(uid).is_some_and(|e| e.has(c)),
+        }
+    }
+
+    /// A copy of the whole registered building (blueprints, saves).
+    pub fn building(&self, uid: EntityId) -> Option<Building> {
+        Some(Building {
+            entity: self.get(uid)?.clone(),
+            item_ejector: self.ejectors.get(uid).cloned(),
+            item_processor: self.processors.get(uid).cloned(),
+            storage: self.storages.get(uid).copied(),
+        })
+    }
+
+    /// The registered building, entity and table components.
+    pub fn building_ref(&self, uid: EntityId) -> Option<BuildingRef<'_>> {
+        Some(BuildingRef {
+            entity: self.get(uid)?,
+            item_ejector: self.ejectors.get(uid),
+            item_processor: self.processors.get(uid),
+            storage: self.storages.get(uid),
+        })
+    }
+
+    /// Every building in upstream iteration order, entity and table
+    /// components.
+    pub fn buildings(&self) -> impl Iterator<Item = BuildingRef<'_>> {
+        self.iter().map(|entity| BuildingRef {
+            entity,
+            item_ejector: self.ejectors.get(entity.uid),
+            item_processor: self.processors.get(entity.uid),
+            storage: self.storages.get(entity.uid),
+        })
+    }
+
+    #[inline]
+    pub fn ejector(&self, uid: EntityId) -> Option<&ItemEjector> {
+        self.ejectors.get(uid)
+    }
+
+    #[inline]
+    pub fn ejector_mut(&mut self, uid: EntityId) -> Option<&mut ItemEjector> {
+        self.ejectors.get_mut(uid)
+    }
+
+    #[inline]
+    pub fn processor(&self, uid: EntityId) -> Option<&ItemProcessor> {
+        self.processors.get(uid)
+    }
+
+    #[inline]
+    pub fn processor_mut(&mut self, uid: EntityId) -> Option<&mut ItemProcessor> {
+        self.processors.get_mut(uid)
+    }
+
+    #[inline]
+    pub fn storage(&self, uid: EntityId) -> Option<&Storage> {
+        self.storages.get(uid)
+    }
+
+    #[inline]
+    pub fn storage_mut(&mut self, uid: EntityId) -> Option<&mut Storage> {
+        self.storages.get_mut(uid)
+    }
+
+    /// The entities and the tables, mutably and apart.
+    pub fn split_mut(&mut self) -> SplitMut<'_> {
+        SplitMut {
+            entities: EntitiesMut {
+                slots: &mut self.slots,
+                slot_of: &self.slot_of,
+            },
+            ejectors: &mut self.ejectors,
+            processors: &mut self.processors,
+            storages: &mut self.storages,
+        }
+    }
+
+    /// The entity and its table components, all mutably at once.
+    pub fn parts_mut(&mut self, uid: EntityId) -> Option<PartsMut<'_>> {
+        let slot = self.slot_of.get(uid)?;
+        Some(PartsMut {
+            entity: self.slots[slot as usize].as_mut()?,
+            item_ejector: self.ejectors.get_mut(uid),
+            item_processor: self.processors.get_mut(uid),
+            storage: self.storages.get_mut(uid),
+        })
     }
 
     /// Drops the holes left by removed entities.
@@ -852,11 +1206,17 @@ impl EntityManager {
     /// system's `allEntities`).
     #[inline]
     pub fn with(&self, c: Component) -> &[EntityId] {
-        &self.by_component[c as usize]
+        match c {
+            Component::ItemEjector => self.ejectors.uids(),
+            Component::ItemProcessor => self.processors.uids(),
+            Component::Storage => self.storages.uids(),
+            c => &self.by_component[c as usize],
+        }
     }
 
     /// The entities with component `c`, mutably, in upstream order.
     pub fn iter_mut_with(&mut self, c: Component) -> impl Iterator<Item = &mut Entity> {
+        assert!(!Self::IN_TABLES.contains(&c), "{c:?} is kept in a table");
         let EntityManager {
             slots,
             slot_of,
@@ -895,8 +1255,19 @@ impl EntityManager {
     /// Checks the per-component lists against the entities (tests).
     pub fn check_index(&self) {
         for (i, c) in Component::ALL.into_iter().enumerate() {
+            if Self::IN_TABLES.contains(&c) {
+                continue;
+            }
             let expected: Vec<EntityId> = self.iter().filter(|e| e.has(c)).map(|e| e.uid).collect();
             assert_eq!(self.by_component[i], expected, "the {c:?} list");
+        }
+        for t in [
+            self.ejectors.uids(),
+            self.processors.uids(),
+            self.storages.uids(),
+        ] {
+            assert!(t.windows(2).all(|w| w[0] < w[1]));
+            assert!(t.iter().all(|&uid| self.get(uid).is_some()));
         }
         for (i, slot) in self.slots.iter().enumerate() {
             if let Some(e) = slot {
@@ -1008,5 +1379,53 @@ mod tests {
             !b.can_accept_item(&Item::Boolean(true)),
             "upstream rejects stacking booleans"
         );
+    }
+
+    #[test]
+    fn tables_keep_uid_order_through_out_of_order_adds_and_removals() {
+        use crate::building::{MetaBuilding, Variant};
+        let make = |m: MetaBuilding, x: i32| {
+            m.create_entity(
+                TileVec::new(x, 0),
+                Rotation::R0,
+                Rotation::R0,
+                0,
+                Variant::Default,
+            )
+        };
+        let mut em = EntityManager::new();
+        // Uids out of order, as a savegame may list them.
+        for (uid, m) in [
+            (30, MetaBuilding::Storage),
+            (10, MetaBuilding::Cutter),
+            (20, MetaBuilding::Belt),
+            (15, MetaBuilding::Storage),
+            (5, MetaBuilding::Trash),
+        ] {
+            em.register(make(m, uid as i32), EntityId(uid));
+        }
+        em.check_index();
+        let ids = |t: &[EntityId]| t.iter().map(|e| e.0).collect::<Vec<_>>();
+        assert_eq!(ids(em.with(Component::Storage)), [15, 30]);
+        assert_eq!(ids(em.with(Component::ItemEjector)), [10, 15, 30]);
+        assert_eq!(ids(em.with(Component::ItemProcessor)), [5, 10]);
+        assert!(em.has(EntityId(30), Component::Storage));
+        assert!(!em.has(EntityId(20), Component::ItemEjector));
+
+        em.storage_mut(EntityId(30)).unwrap().stored_count = 7;
+        let taken = em.unregister(EntityId(15)).expect("registered");
+        assert!(taken.storage.is_some() && taken.item_ejector.is_some());
+        em.check_index();
+        assert_eq!(ids(em.with(Component::Storage)), [30]);
+        assert_eq!(em.storage(EntityId(30)).unwrap().stored_count, 7);
+        assert_eq!(em.storages.row(EntityId(30)), Some(0));
+
+        // Back in, with its components.
+        em.register(taken, EntityId(15));
+        em.check_index();
+        assert_eq!(ids(em.with(Component::Storage)), [15, 30]);
+        assert_eq!(em.storage(EntityId(30)).unwrap().stored_count, 7);
+        let whole = em.building(EntityId(10)).expect("registered");
+        assert!(whole.item_processor.is_some() && whole.storage.is_none());
     }
 }

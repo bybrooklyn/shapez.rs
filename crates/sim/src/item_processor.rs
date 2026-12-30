@@ -388,14 +388,14 @@ impl World {
         let now = self.time.now();
         // Entities only come and go through placement and removal, never
         // during an update, so the list holds still.
-        for i in 0..self
-            .entities
-            .with(crate::entity::Component::ItemProcessor)
-            .len()
-        {
-            let id = self.entities.with(crate::entity::Component::ItemProcessor)[i];
-            let entity = self.entities.get_mut(id).expect("listed above");
-            let processor = entity.item_processor.as_mut().expect("listed above");
+        for row in 0..self.entities.processors.len() {
+            let crate::entity::SplitMut {
+                mut entities,
+                ejectors,
+                processors,
+                ..
+            } = self.entities.split_mut();
+            let (id, processor) = processors.at_mut(row);
             // Nothing charging, nothing to eject, nothing in: nothing to do
             // (`can_process` needs an input either way).
             if processor.ongoing_charges.is_empty()
@@ -419,12 +419,18 @@ impl World {
                 }
             }
 
-            let wire_inputs = self.wires.truthy_inputs(entity.wired_pins.as_ref());
+            // Only the quad painter reads its wires (`can_process`).
+            let wire_inputs = if processor.processing_requirement.is_some() {
+                let entity = entities.get(id).expect("listed above");
+                self.wires.truthy_inputs(entity.wired_pins.as_ref())
+            } else {
+                [false; 4]
+            };
             if processor.ongoing_charges.len() < MAX_QUEUED_CHARGES
                 && processor.can_process(wire_inputs)
             {
                 // startNewCharge
-                let ejector_slots = entity.item_ejector.as_ref().map_or(0, |e| e.slots.len());
+                let ejector_slots = ejectors.get(id).map_or(0, |e| e.slots.len());
                 let mut delivered = Vec::new();
                 let mut cleared = Vec::new();
                 let goal_item = (processor.processor_type == ProcessorType::Goal)
@@ -434,7 +440,9 @@ impl World {
                 if let Some(item) = goal_item {
                     // process_GOAL
                     let editor = self.mode.is_editor();
-                    entity
+                    entities
+                        .get_mut(id)
+                        .expect("listed above")
                         .goal_acceptor
                         .as_mut()
                         .expect("goal component")
@@ -442,11 +450,16 @@ impl World {
                 }
                 if processor.processor_type == ProcessorType::Reader {
                     // process_READER: track the item.
-                    let reader = entity.belt_reader.as_mut().expect("reader component");
+                    let reader = entities
+                        .get_mut(id)
+                        .expect("listed above")
+                        .belt_reader
+                        .as_mut()
+                        .expect("reader component");
                     reader.last_item_times.push(now);
                     reader.last_item = Some(items[0].item);
                 }
-                if let Some(ejector) = entity.item_ejector.as_mut() {
+                if let Some(ejector) = ejectors.get_mut(id) {
                     for i in cleared {
                         ejector.slots[i].last_item = None;
                     }
@@ -478,9 +491,8 @@ impl World {
             if processor.queued_ejects.is_empty() {
                 continue;
             }
-            let ejector = entity
-                .item_ejector
-                .as_mut()
+            let ejector = ejectors
+                .get_mut(id)
                 .expect("To eject items, the building needs to have an ejector");
             let mut j = 0;
             while j < processor.queued_ejects.len() {

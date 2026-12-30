@@ -10,8 +10,8 @@
 //! store in `StaticMapEntity.code`; they must never change.
 
 use crate::entity::{
-    AcceptorSlot, BeltComponent, Entity, EntityId, EntityManager, ItemAcceptor, ItemEjector, Miner,
-    SlotPos, StaticMapEntity, Storage, UndergroundBelt, UndergroundMode,
+    AcceptorSlot, BeltComponent, Building, Entity, EntityId, EntityManager, ItemAcceptor,
+    ItemEjector, Miner, SlotPos, StaticMapEntity, Storage, UndergroundBelt, UndergroundMode,
 };
 use crate::geometry::{Direction, Rotation, TileVec};
 use crate::hub_goals::HubGoals;
@@ -609,8 +609,8 @@ impl MetaBuilding {
         original_rotation: Rotation,
         rotation_variant: u8,
         variant: Variant,
-    ) -> Entity {
-        let mut entity = Entity {
+    ) -> Building {
+        let entity = Entity {
             uid: EntityId(0),
             layer: self.layer(),
             static_map: StaticMapEntity {
@@ -621,11 +621,8 @@ impl MetaBuilding {
             },
             belt: None,
             item_acceptor: None,
-            item_ejector: None,
-            storage: None,
             underground_belt: None,
             miner: None,
-            item_processor: None,
             hub: false,
             wired_pins: None,
             wire: None,
@@ -639,13 +636,26 @@ impl MetaBuilding {
             goal_acceptor: None,
             item_producer: false,
         };
-        self.setup_entity_components(&mut entity);
-        self.update_variants(&mut entity, rotation_variant, variant);
-        entity
+        let mut building = Building::new(entity);
+        self.setup_entity_components(&mut building);
+        let Building {
+            entity,
+            item_ejector,
+            item_processor,
+            ..
+        } = &mut building;
+        self.update_variants(
+            entity,
+            item_ejector.as_mut(),
+            item_processor.as_mut(),
+            rotation_variant,
+            variant,
+        );
+        building
     }
 
     /// `setupEntityComponents(entity)`.
-    fn setup_entity_components(self, entity: &mut Entity) {
+    fn setup_entity_components(self, entity: &mut Building) {
         let top = |x: i32| SlotPos {
             pos: TileVec::new(x, 0),
             direction: Direction::Top,
@@ -673,7 +683,7 @@ impl MetaBuilding {
                         input(1, 1, Direction::Bottom, None),
                     ],
                 });
-                entity.storage = Some(Box::new(Storage::new(STORAGE_SIZE)));
+                entity.storage = Some(Storage::new(STORAGE_SIZE));
                 // WiredPins: two logical ejectors (stored item, full flag).
                 entity.wired_pins = Some(WiredPins::new(&[
                     (TileVec::new(1, 1), Direction::Right, PinType::Ejector),
@@ -870,7 +880,17 @@ impl MetaBuilding {
     }
 
     /// `updateVariants(entity, rotationVariant, variant)`.
-    pub fn update_variants(self, entity: &mut Entity, rotation_variant: u8, variant: Variant) {
+    /// The ejector and processor are the building's (a registered one's
+    /// live in the entity manager's tables): `None` for buildings that have
+    /// neither, as belts and wires.
+    pub fn update_variants(
+        self,
+        entity: &mut Entity,
+        mut ejector: Option<&mut ItemEjector>,
+        mut processor: Option<&mut ItemProcessor>,
+        rotation_variant: u8,
+        variant: Variant,
+    ) {
         let top = |x: i32| SlotPos {
             pos: TileVec::new(x, 0),
             direction: Direction::Top,
@@ -1013,11 +1033,7 @@ impl MetaBuilding {
                     _ => panic!("Unknown balancer variant: {}", variant.name()),
                 };
                 entity.item_acceptor.as_mut().expect("acceptor").slots = acceptors;
-                entity
-                    .item_ejector
-                    .as_mut()
-                    .expect("ejector")
-                    .set_slots(&ejectors);
+                ejector.as_mut().expect("ejector").set_slots(&ejectors);
             }
             MetaBuilding::Miner => {
                 entity.miner.as_mut().expect("miner component").chainable =
@@ -1029,23 +1045,11 @@ impl MetaBuilding {
                     Variant::Quad => ((0..4).map(top).collect(), ProcessorType::CutterQuad),
                     _ => panic!("Unknown painter variant: {}", variant.name()),
                 };
-                entity
-                    .item_ejector
-                    .as_mut()
-                    .expect("ejector")
-                    .set_slots(&slots);
-                entity
-                    .item_processor
-                    .as_mut()
-                    .expect("processor")
-                    .processor_type = t;
+                ejector.as_mut().expect("ejector").set_slots(&slots);
+                processor.as_mut().expect("processor").processor_type = t;
             }
             MetaBuilding::Rotator => {
-                entity
-                    .item_processor
-                    .as_mut()
-                    .expect("processor")
-                    .processor_type = match variant {
+                processor.as_mut().expect("processor").processor_type = match variant {
                     Variant::Default => ProcessorType::Rotator,
                     Variant::Ccw => ProcessorType::RotatorCcw,
                     Variant::Rotate180 => ProcessorType::Rotator180,
@@ -1111,12 +1115,8 @@ impl MetaBuilding {
                     )
                 });
                 entity.item_acceptor.as_mut().expect("acceptor").slots = acceptors;
-                entity
-                    .item_ejector
-                    .as_mut()
-                    .expect("ejector")
-                    .set_slots(&ejectors);
-                let p = entity.item_processor.as_mut().expect("processor");
+                ejector.as_mut().expect("ejector").set_slots(&ejectors);
+                let p = processor.as_mut().expect("processor");
                 p.processor_type = t;
                 p.processing_requirement = requirement;
                 p.inputs_per_charge = inputs;
@@ -1128,21 +1128,13 @@ impl MetaBuilding {
                 ub.mode = mode;
                 match mode {
                     UndergroundMode::Sender => {
-                        entity
-                            .item_ejector
-                            .as_mut()
-                            .expect("ejector")
-                            .set_slots(&[]);
+                        ejector.as_mut().expect("ejector").set_slots(&[]);
                         entity.item_acceptor.as_mut().expect("acceptor").slots =
                             vec![input(0, 0, Direction::Bottom, None)];
                     }
                     UndergroundMode::Receiver => {
                         entity.item_acceptor.as_mut().expect("acceptor").slots = vec![];
-                        entity
-                            .item_ejector
-                            .as_mut()
-                            .expect("ejector")
-                            .set_slots(&[top(0)]);
+                        ejector.as_mut().expect("ejector").set_slots(&[top(0)]);
                     }
                 }
             }
@@ -1258,11 +1250,8 @@ pub fn ejectors_and_acceptors_at_tile(
                 .expect("map references unregistered entity");
             let static_comp = &entity.static_map;
 
-            let mut ejector_slots: Vec<SlotPos> = entity
-                .item_ejector
-                .as_ref()
-                .map(|e| e.layout())
-                .unwrap_or_default();
+            let mut ejector_slots: Vec<SlotPos> =
+                entities.ejector(id).map(|e| e.layout()).unwrap_or_default();
             let mut acceptor_slots: Vec<SlotPos> = entity
                 .item_acceptor
                 .as_ref()

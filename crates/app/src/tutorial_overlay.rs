@@ -92,8 +92,9 @@ pub fn draw(
         }
         (Some("2_2_place_trash"), Some(MetaBuilding::Trash)) => {
             for e in world.entities.iter() {
-                if e.item_processor
-                    .as_ref()
+                if world
+                    .entities
+                    .processor(e.uid)
                     .is_some_and(|p| p.processor_type == ProcessorType::Cutter)
                 {
                     let slot = e.static_map.local_tile_to_world(TileVec::new(1, -1));

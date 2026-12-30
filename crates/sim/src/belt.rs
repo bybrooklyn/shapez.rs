@@ -147,7 +147,7 @@ fn compute_accepting_entity_and_slot(
     // computePassOverFunctionWithoutBelts: ItemProcessor, UndergroundBelt,
     // Storage, Filter (in that order). The components can't change without
     // this binding being recomputed, so the dispatch happens at call time.
-    if World::has_pass_over(target) {
+    if World::has_pass_over(entities, target_id) {
         return BoundAcceptor::Building {
             target: target_id,
             slot_index,
@@ -829,6 +829,8 @@ impl World {
                             e.static_map.rotation = rotation;
                             MetaBuilding::Belt.update_variants(
                                 e,
+                                None,
+                                None,
                                 rotation_variant,
                                 Variant::Default,
                             );
@@ -932,7 +934,7 @@ impl World {
             BoundAcceptor::Belt { .. } => return None,
             BoundAcceptor::Building { target, .. } => target,
         };
-        let processor = self.entities.get(target)?.item_processor.as_ref()?;
+        let processor = self.entities.processor(target)?;
         processor
             .accepts_by_slot_alone()
             .then_some(processor.input_epoch.0)

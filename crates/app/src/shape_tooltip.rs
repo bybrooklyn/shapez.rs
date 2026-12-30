@@ -15,8 +15,7 @@ const DIAMETER: f32 = 25.0;
 /// ejector under the tile.
 pub fn entity_at(world: &World, tile: (i32, i32), layer: Layer) -> Option<EntityId> {
     let id = world.map.layer_content_xy(tile.0, tile.1, layer)?;
-    let e = world.entities.get(id)?;
-    (e.item_processor.is_some() && e.item_ejector.is_some()).then_some(id)
+    (world.entities.processor(id).is_some() && world.entities.ejector(id).is_some()).then_some(id)
 }
 
 /// `draw`: each slot's `lastItem` at the center of its tile; a one-tile
@@ -25,7 +24,7 @@ pub fn draw(canvas: &mut Canvas, world: &World, camera: &Camera, entity: EntityI
     let Some(e) = world.entities.get(entity) else {
         return;
     };
-    let Some(ejector) = e.item_ejector.as_ref() else {
+    let Some(ejector) = world.entities.ejector(entity) else {
         return;
     };
     let size = e.static_map.tile_size();
@@ -83,13 +82,7 @@ mod tests {
         assert_eq!(entity_at(&world, (16, 10), Layer::Regular), None);
         let red = Item::Color(Color::Red);
         for id in [cutter, rotator] {
-            let ej = world
-                .entities
-                .get_mut(id)
-                .unwrap()
-                .item_ejector
-                .as_mut()
-                .unwrap();
+            let ej = world.entities.ejector_mut(id).unwrap();
             for slot in &mut ej.slots {
                 slot.last_item = Some(red);
             }

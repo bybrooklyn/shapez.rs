@@ -2,7 +2,7 @@
 //! elsewhere for a cost in blueprint shapes.
 
 use crate::building::building_data;
-use crate::entity::{Entity, EntityId};
+use crate::entity::{Building, Entity, EntityId};
 use crate::geometry::{Rotation, TileVec};
 use crate::levels::find_nice_integer_value;
 use crate::map::Layer;
@@ -15,7 +15,7 @@ pub const BLUEPRINT_SHAPE_KEY: &str = "CbCbCbRb:CwCwCwCw";
 /// relative to the blueprint's.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Blueprint {
-    pub entities: Vec<Entity>,
+    pub entities: Vec<Building>,
     /// `isNextPasteFree`: set for a cut, cleared by a paste that placed
     /// anything.
     pub is_next_paste_free: bool,
@@ -24,7 +24,7 @@ pub struct Blueprint {
 /// `entity.clone()`: a fresh entity of the same building, origin and
 /// rotation. `copyAdditionalStateTo` keeps only a constant signal's value
 /// and a lever's position.
-fn fresh_copy(entity: &Entity, origin: TileVec) -> Entity {
+fn fresh_copy(entity: &Entity, origin: TileVec) -> Building {
     let data = building_data(entity.static_map.code);
     let mut copy = data.meta.create_entity(
         origin,
@@ -112,7 +112,7 @@ impl Blueprint {
     }
 
     /// The building `index` placed at `tile`.
-    pub fn entity_at(&self, index: usize, tile: TileVec) -> Entity {
+    pub fn entity_at(&self, index: usize, tile: TileVec) -> Building {
         let e = &self.entities[index];
         fresh_copy(e, e.static_map.origin + tile)
     }

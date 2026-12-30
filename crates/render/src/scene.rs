@@ -332,7 +332,7 @@ fn ejector_connected(world: &World, tile: shapez_sim::TileVec, to: Direction) ->
     if let Some(belt) = entity.belt {
         return sm.local_direction_to_world(belt.direction) == to;
     }
-    entity.item_ejector.as_ref().is_some_and(|ejector| {
+    world.entities.ejector(id).is_some_and(|ejector| {
         ejector.slots.iter().any(|slot| {
             sm.local_tile_to_world(slot.pos) == tile
                 && sm.local_direction_to_world(slot.direction) == to
@@ -1174,7 +1174,7 @@ impl Frame<'_, '_, '_> {
         let mut draws = Vec::new();
         for &id in &chunk.contained_regular {
             let entity = live(self.world, id);
-            let Some(ejector) = &entity.item_ejector else {
+            let Some(ejector) = self.world.entities.ejector(id) else {
                 continue;
             };
             let sm = &entity.static_map;
@@ -1325,7 +1325,7 @@ impl Frame<'_, '_, '_> {
         let mut draws = Vec::new();
         for &id in &chunk.contained_regular {
             let entity = live(self.world, id);
-            let Some(storage) = &entity.storage else {
+            let Some(storage) = self.world.entities.storage(id) else {
                 continue;
             };
             let Some(item) = storage.stored_item else {
@@ -1457,11 +1457,12 @@ impl Frame<'_, '_, '_> {
         let mut draws = Vec::new();
         for &id in &chunk.contained_regular {
             let entity = live(self.world, id);
-            let quad = entity.item_processor.as_ref().is_some_and(|p| {
+            let processor = self.world.entities.processor(id);
+            let quad = processor.is_some_and(|p| {
                 p.processing_requirement == Some(ProcessingRequirement::PainterQuad)
             });
             let reader = entity.belt_reader.as_ref();
-            let filter = entity.item_processor.is_none() && entity.filter.is_some();
+            let filter = processor.is_none() && entity.filter.is_some();
             if !quad && reader.is_none() && !filter {
                 continue;
             }

@@ -85,11 +85,10 @@ impl World {
     /// `findChainedMiner(entity)`. Looking up the lower layer can create
     /// map chunks, exactly as upstream.
     fn miner_find_chained_miner(&mut self, id: EntityId) -> ChainedMiner {
-        let entity = self.entities.get(id).expect("listed");
-        let static_comp = entity.static_map;
-        let slot = entity
-            .item_ejector
-            .as_ref()
+        let static_comp = self.entities.get(id).expect("listed").static_map;
+        let slot = self
+            .entities
+            .ejector(id)
             .expect("miner has an ejector")
             .slots[0];
         if self
@@ -130,9 +129,8 @@ impl World {
     /// without creating chunks (the HUD draws only what is on screen,
     /// whose chunks exist).
     pub fn chained_miner_of(&self, id: EntityId) -> Option<EntityId> {
-        let entity = self.entities.get(id)?;
-        let static_comp = entity.static_map;
-        let slot = entity.item_ejector.as_ref()?.slots.first()?;
+        let static_comp = self.entities.get(id)?.static_map;
+        let slot = self.entities.ejector(id)?.slots.first()?;
         let lower = |x: i32, y: i32| {
             self.map
                 .chunk_at_tile(x, y)
@@ -175,10 +173,7 @@ impl World {
             }
         }
         self.entities
-            .get_mut(id)
-            .expect("listed")
-            .item_ejector
-            .as_mut()
+            .ejector_mut(id)
             .expect("miner has an ejector")
             .try_eject(0, item)
     }
@@ -189,17 +184,18 @@ impl World {
     pub(crate) fn storage_update(&mut self) {
         // Entities only come and go through placement and removal, never
         // during an update, so the list holds still.
-        for i in 0..self.entities.with(crate::entity::Component::Storage).len() {
-            let id = self.entities.with(crate::entity::Component::Storage)[i];
-            let entity = self.entities.get_mut(id).expect("listed");
-            let storage = entity.storage.as_mut().expect("listed");
+        for row in 0..self.entities.storages.len() {
+            let crate::entity::SplitMut {
+                mut entities,
+                ejectors,
+                storages,
+                ..
+            } = self.entities.split_mut();
+            let (id, storage) = storages.at_mut(row);
             if let Some(stored) = storage.stored_item
                 && storage.stored_count > 0
             {
-                let ejector = entity
-                    .item_ejector
-                    .as_mut()
-                    .expect("storage has an ejector");
+                let ejector = ejectors.get_mut(id).expect("storage has an ejector");
                 if let Some(slot) = ejector.first_free_slot()
                     && ejector.try_eject(slot, stored)
                 {
@@ -213,10 +209,15 @@ impl World {
             let target = if storage.stored_count > 0 { 1.0 } else { 0.0 };
             storage.overlay_opacity = storage.overlay_opacity * (1.0 - 0.05) + target * 0.05;
             // A wired pins component is not guaranteed, but if it's there,
-            // set its values.
-            if let Some(pins) = entity.wired_pins.as_mut() {
-                pins.slots[0].value = storage.stored_item;
-                pins.slots[1].value = Some(Item::Boolean(storage.is_full()));
+            // set its values. (Only storages write a storage's pins, so
+            // values the same as last tick's are already there.)
+            let pins = (storage.stored_item, storage.is_full());
+            if storage.pins_written.0 != Some(pins) {
+                storage.pins_written.0 = Some(pins);
+                if let Some(wired) = entities.get_mut(id).expect("listed").wired_pins.as_mut() {
+                    wired.slots[0].value = pins.0;
+                    wired.slots[1].value = Some(Item::Boolean(pins.1));
+                }
             }
         }
     }
