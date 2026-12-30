@@ -1516,6 +1516,8 @@ impl EntityManager {
         self.ejectors.get(uid)
     }
 
+    /// (A machine or storage changed by hand between ticks may sleep
+    /// through the change: call `World::machine_wake_all` after.)
     #[inline]
     pub fn ejector_mut(&mut self, uid: EntityId) -> Option<&mut ItemEjector> {
         self.ejectors.get_mut(uid)
@@ -1526,6 +1528,8 @@ impl EntityManager {
         self.processors.get(uid)
     }
 
+    /// (A machine or storage changed by hand between ticks may sleep
+    /// through the change: call `World::machine_wake_all` after.)
     #[inline]
     pub fn processor_mut(&mut self, uid: EntityId) -> Option<&mut ItemProcessor> {
         self.processors.get_mut(uid)
@@ -1536,6 +1540,8 @@ impl EntityManager {
         self.storages.get(uid)
     }
 
+    /// (A machine or storage changed by hand between ticks may sleep
+    /// through the change: call `World::machine_wake_all` after.)
     #[inline]
     pub fn storage_mut(&mut self, uid: EntityId) -> Option<&mut Storage> {
         self.storages.get_mut(uid)

@@ -694,6 +694,42 @@ harness, medians):
   from the click is upstream's 0.2 s fade, which shapez.rs keeps and
   Shapez.rust doesn't have.
 
+## December 30: round six, machines that sleep
+
+On `duet/round-six-sleep`, after round five (same machine, same harness,
+medians of alternating runs):
+
+- **Machines and storages sleep** when their step could change nothing
+  until something is done to them: a machine holding finished items its
+  ejector has no free slot for, whose charge waits for them, that can't
+  start another and reads no wires; a storage with nothing to put out or
+  no free slot to put it in, its overlay and pins already as the step
+  leaves them. The tick passes them by. They wake when their ejector frees
+  a slot, when they are handed an item, when buildings of their kind are
+  placed or removed (the table's generation moves) and when contents are
+  cleared; a loaded save starts with all of them awake. Unlike round
+  five's try, which still read every ejector and only skipped jammed
+  slots, this skips the whole machine in the processor and storage steps
+  and wakes it by event, not by checking each tick.
+- **Ticks on the rival's factory**: 0.30 to 0.24 ms natively (Shapez.rust
+  0.30); in V8, 0.32 to 0.28, against Shapez.rust's 0.28 (ten alternating
+  runs each: 0.278 against 0.284). On the busy factory 0.10 to 0.09
+  natively and 0.11 to 0.10 in V8 (Shapez.rust 0.11). The messy factory,
+  saves, loads, memory and the browser build's live heap (38 MB) are
+  unchanged.
+- **Checks**: `tests/dormancy.rs` runs factories with sleeping machines
+  beside the same factories with every machine woken before each tick,
+  through belts backing up and freeing, buildings placed and deleted at
+  random (machines, storages, tunnels, wires, filters, levers, signals),
+  blueprints pasted, upgrades and saving and loading the sleeping factory,
+  and they stay identical; taking out any one of the three wakes makes it
+  fail. Longer runs recorded from the original (the generators in
+  tools/oracle now take `FUZZ_COUNT`, `FUZZ_OPS`, `FUZZ_SEED_OFFSET`,
+  `FUZZ_ONLY` and `FIXTURE_OUT`; 690 random factories, 334,000 operations,
+  1.2 million ticks, 2,700 saves) all match, through
+  `long_runs_match_upstream`. Code that changes a machine, storage or
+  ejector by hand between ticks calls `World::machine_wake_all` after.
+
 ## Smoothness: why upstream felt more fluid
 
 Upstream advances the game by the time `requestAnimationFrame` hands it,

@@ -197,6 +197,8 @@ fn messy(buildings: usize, sorts: usize, seed: u64) -> World {
                 storage.take_item(it);
             }
         }
+        // (Storages handed items by hand may sleep.)
+        world.machine_wake_all();
         world.tick();
     }
     world

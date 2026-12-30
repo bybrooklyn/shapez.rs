@@ -912,8 +912,15 @@ fn same_chunks(a: &[MapChunk], b: &[MapChunk]) -> bool {
 }
 
 fn run_fixture(name: &str) -> Stats {
-    let path = format!("{}/../../tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"));
-    let raw = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read fixture {path}: {e}"));
+    run_fixture_at(&format!(
+        "{}/../../tests/fixtures/{name}",
+        env!("CARGO_MANIFEST_DIR")
+    ))
+}
+
+fn run_fixture_at(path: &str) -> Stats {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let raw = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("read fixture {path}: {e}"));
     let doc: Value = serde_json::from_str(&raw).expect("parse fixture json");
     assert_eq!(
         doc["upstreamIntegrityReports"].as_array().map(Vec::len),
@@ -1151,5 +1158,18 @@ fn wires_match_upstream() {
             changes(&stats, kind) >= min,
             "too little {kind} activity in the wires fixture: {stats:?}"
         );
+    }
+}
+
+/// Longer runs, recorded on demand with the generators' FUZZ_COUNT,
+/// FUZZ_OPS, FUZZ_SEED_OFFSET, FUZZ_ONLY and FIXTURE_OUT (see
+/// tools/oracle): `SHAPEZ_LONG_FIXTURES=a.json,b.json cargo test --release
+/// --test differential_world -- --ignored long_runs`.
+#[test]
+#[ignore = "needs fixtures recorded with the generators' FUZZ_* settings"]
+fn long_runs_match_upstream() {
+    let paths = std::env::var("SHAPEZ_LONG_FIXTURES").expect("SHAPEZ_LONG_FIXTURES");
+    for path in paths.split(',').filter(|p| !p.is_empty()) {
+        run_fixture_at(path);
     }
 }

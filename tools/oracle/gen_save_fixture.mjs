@@ -18,6 +18,14 @@ import { writeFileSync, mkdirSync } from "node:fs";
 import { dirname, resolve as pathResolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+// Longer runs (not the committed fixture): FUZZ_COUNT scenarios of FUZZ_OPS
+// ops each, seeds offset by FUZZ_SEED_OFFSET, FUZZ_ONLY=1 to leave out the
+// scripted ones, FIXTURE_OUT for where to write.
+const FUZZ_COUNT = Number(process.env.FUZZ_COUNT ?? 20);
+const FUZZ_OPS = Number(process.env.FUZZ_OPS ?? 170);
+const FUZZ_SEED_OFFSET = Number(process.env.FUZZ_SEED_OFFSET ?? 0);
+const FUZZ_ONLY = process.env.FUZZ_ONLY === "1";
+
 // GameTime.deserialize reads the real clock to keep realtimeSeconds; a fixed
 // clock keeps the fixture reproducible (nothing else in the simulation reads it).
 globalThis.performance.now = () => 0;
@@ -256,7 +264,7 @@ const AREAS = [
 ];
 
 function fuzzScenario(index) {
-    const rand = mulberry32(0x5a7e0000 + index);
+    const rand = mulberry32(0x5a7e0000 + FUZZ_SEED_OFFSET + index);
     const pick = arr => arr[Math.floor(rand() * arr.length)];
     const pickBuilding = () => {
         let r = rand() * BUILDING_WEIGHT;
@@ -270,7 +278,7 @@ function fuzzScenario(index) {
     const params = P({ seed: pick([1234, 1234, 7]), tickRate: pick([60, 60, 30, 120, 144]) });
     const ops = [];
     let saved = false;
-    for (let i = 0; i < 170; ++i) {
+    for (let i = 0; i < FUZZ_OPS; ++i) {
         const x = ox + Math.floor(rand() * size);
         const y = oy + Math.floor(rand() * size);
         const r = rand();
@@ -301,14 +309,14 @@ function fuzzScenario(index) {
 }
 
 const fuzzed = [];
-for (let i = 0; i < 20; ++i) {
+for (let i = 0; i < FUZZ_COUNT; ++i) {
     fuzzed.push(fuzzScenario(i));
 }
 
 // ------------------------------------------------------------------- write
 
 const integrityReports = [];
-const scenarios = [...scripted, ...fuzzed].map(s => runScenario(s, integrityReports));
+const scenarios = [...(FUZZ_ONLY ? [] : scripted), ...fuzzed].map(s => runScenario(s, integrityReports));
 let opCount = 0;
 let tickCount = 0;
 let saves = 0;
@@ -328,7 +336,7 @@ const out = {
     upstreamIntegrityReports: integrityReports,
     scenarios,
 };
-const outPath = pathResolve(repoRoot, "tests/fixtures/save_oracle.json");
+const outPath = process.env.FIXTURE_OUT ?? pathResolve(repoRoot, "tests/fixtures/save_oracle.json");
 mkdirSync(dirname(outPath), { recursive: true });
 writeFileSync(outPath, JSON.stringify(out));
 console.log(

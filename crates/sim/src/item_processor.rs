@@ -447,15 +447,106 @@ impl ItemProcessor {
     }
 }
 
+/// The rows of a table (machines, storages) whose step would change
+/// nothing until something is done to them from outside: the step passes
+/// them by. A machine sleeps when it holds finished items its ejector has
+/// no free slot for, can't finish its charge (that waits for them), can't
+/// start another, and reads no wires; a storage when it has nothing to
+/// eject or no free slot to eject into, and its overlay and pins are as the
+/// step would leave them. Either wakes when its ejector frees a slot, when
+/// it is handed an item ([`World::wake_building`]), or when buildings are
+/// cleared; rows move only when the table's generation changes, which
+/// wakes them all. Bookkeeping: any two are equal.
+#[derive(Clone, Default)]
+pub struct Sleepers {
+    generation: u64,
+    asleep: Vec<bool>,
+}
+
+impl Sleepers {
+    /// Wakes every row.
+    pub(crate) fn clear(&mut self) {
+        self.asleep.clear();
+    }
+
+    /// Fits the list to a table of `len` rows at `generation` (all awake if
+    /// the rows moved).
+    pub(crate) fn fit(&mut self, generation: u64, len: usize) {
+        if self.generation != generation || self.asleep.len() != len {
+            self.generation = generation;
+            self.asleep.clear();
+            self.asleep.resize(len, false);
+        }
+    }
+
+    #[inline]
+    pub(crate) fn is_asleep(&self, row: usize) -> bool {
+        self.asleep[row]
+    }
+
+    #[inline]
+    pub(crate) fn put_to_sleep(&mut self, row: usize) {
+        self.asleep[row] = true;
+    }
+
+    #[inline]
+    fn wake<T>(&mut self, table: &crate::entity::Table<T>, uid: crate::entity::EntityId) {
+        if self.generation == table.generation()
+            && let Some(row) = table.row(uid)
+            && let Some(asleep) = self.asleep.get_mut(row)
+        {
+            *asleep = false;
+        }
+    }
+}
+
+impl std::fmt::Debug for Sleepers {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Sleepers")
+    }
+}
+
 impl World {
+    /// Wakes every machine and storage, so the next update runs them all:
+    /// what the tick did before they could sleep (tests compare the two).
+    /// The tick wakes them itself for everything the game does; call this
+    /// after changing a machine, a storage or an ejector by hand (through
+    /// `entities`) between ticks.
+    pub fn machine_wake_all(&mut self) {
+        self.processor_sleep.clear();
+        self.storage_sleep.clear();
+    }
+
+    /// How many machines and how many storages sleep (for tests and
+    /// profiling).
+    pub fn machine_sleep_counts(&self) -> (usize, usize) {
+        let count = |s: &Sleepers| s.asleep.iter().filter(|&&a| a).count();
+        (count(&self.processor_sleep), count(&self.storage_sleep))
+    }
+
+    /// Wakes building `uid`'s machine or storage if it sleeps (see
+    /// [`Sleepers`]).
+    #[inline]
+    pub(crate) fn wake_building(&mut self, uid: crate::entity::EntityId) {
+        self.processor_sleep.wake(&self.entities.processors, uid);
+        self.storage_sleep.wake(&self.entities.storages, uid);
+    }
+
     /// `ItemProcessorSystem.update()`.
     pub(crate) fn item_processor_update(&mut self) {
         let delta_seconds = self.tickrate.delta_seconds;
         let seed = self.map.seed;
         let now = self.time.now();
+        self.processor_sleep.fit(
+            self.entities.processors.generation(),
+            self.entities.processors.len(),
+        );
         // Entities only come and go through placement and removal, never
         // during an update, so the list holds still.
         for row in 0..self.entities.processors.len() {
+            if self.processor_sleep.is_asleep(row) {
+                continue;
+            }
             let crate::entity::SplitMut {
                 mut entities,
                 ejectors,
@@ -594,6 +685,15 @@ impl World {
                 } else {
                     j += 1;
                 }
+            }
+            // Asleep until something changes for it (see `ProcessorSleep`).
+            if !processor.queued_ejects.is_empty()
+                && processor.processing_requirement.is_none()
+                && (processor.ongoing_charges.is_empty() || processor.first_remaining <= 0.0)
+                && !(processor.ongoing_charges.len() < MAX_QUEUED_CHARGES
+                    && processor.can_process([false; 4]))
+            {
+                self.processor_sleep.put_to_sleep(row);
             }
         }
     }

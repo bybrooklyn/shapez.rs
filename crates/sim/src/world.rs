@@ -82,6 +82,9 @@ pub struct World {
     pub current_layer: Layer,
     /// The acceptors' consumption animations (render state, not saved).
     pub acceptor_animations: crate::acceptor_anim::AcceptorAnimations,
+    /// The machines and storages their steps pass by.
+    pub processor_sleep: crate::item_processor::Sleepers,
+    pub storage_sleep: crate::item_processor::Sleepers,
     /// The setting `simplifiedBelts`: no consumption animations.
     pub simplified_belts: bool,
     /// `camera.getIsMapOverlayActive()`, set by the app each frame: the
@@ -127,6 +130,8 @@ impl World {
             wires: WireSystem::default(),
             current_layer: Layer::Regular,
             acceptor_animations: Default::default(),
+            processor_sleep: Default::default(),
+            storage_sleep: Default::default(),
             simplified_belts: false,
             map_overview_active: false,
             mode: crate::puzzle::GameMode::regular(),
@@ -348,6 +353,8 @@ impl World {
             return;
         };
         let path = e.belt.as_ref().and_then(|b| b.assigned_path);
+        self.processor_sleep.clear();
+        self.storage_sleep.clear();
         if let Some(ej) = item_ejector {
             for slot in &mut ej.slots {
                 slot.item = None;

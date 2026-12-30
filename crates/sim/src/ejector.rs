@@ -82,11 +82,16 @@ impl World {
             if !processor.check_requirements(&item, slot_index, wire_inputs) {
                 return false;
             }
-            return processor.try_take_item(item, slot_index);
+            let taken = processor.try_take_item(item, slot_index);
+            if taken {
+                self.wake_building(receiver);
+            }
+            return taken;
         }
         if let Some(storage) = entities.storages.get_mut(receiver) {
             if storage.can_accept_item(&item) {
                 storage.take_item(item);
+                self.wake_building(receiver);
                 return true;
             }
             return false;
@@ -262,7 +267,9 @@ impl World {
                     false
                 };
                 if accepted {
-                    self.entities.ejectors.at_mut(row).1.slots[j].item = None;
+                    let (uid, ejector) = self.entities.ejectors.at_mut(row);
+                    ejector.slots[j].item = None;
+                    self.wake_building(uid);
                 }
             }
         }

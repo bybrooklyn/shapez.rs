@@ -162,7 +162,14 @@ impl World {
     pub(crate) fn storage_update(&mut self) {
         // Entities only come and go through placement and removal, never
         // during an update, so the list holds still.
+        self.storage_sleep.fit(
+            self.entities.storages.generation(),
+            self.entities.storages.len(),
+        );
         for row in 0..self.entities.storages.len() {
+            if self.storage_sleep.is_asleep(row) {
+                continue;
+            }
             let crate::entity::SplitMut {
                 mut entities,
                 ejectors,
@@ -170,6 +177,9 @@ impl World {
                 ..
             } = self.entities.split_mut();
             let (id, storage) = storages.at_mut(row);
+            // Whether the ejector has no free slot (when there is something
+            // to eject).
+            let mut blocked = false;
             if let Some(stored) = storage.stored_item
                 && storage.stored_count > 0
             {
@@ -178,13 +188,16 @@ impl World {
                     .get(ejectors.generation(), || ejectors.row(id))
                     .expect("storage has an ejector");
                 let ejector = ejectors.at_mut(erow).1;
-                if let Some(slot) = ejector.first_free_slot()
-                    && ejector.try_eject(slot, stored)
-                {
-                    storage.stored_count -= 1;
-                    if storage.stored_count == 0 {
-                        storage.stored_item = None;
+                match ejector.first_free_slot() {
+                    Some(slot) => {
+                        if ejector.try_eject(slot, stored) {
+                            storage.stored_count -= 1;
+                            if storage.stored_count == 0 {
+                                storage.stored_item = None;
+                            }
+                        }
                     }
+                    None => blocked = true,
                 }
             }
             // lerp(overlayOpacity, target, 0.05)
@@ -200,6 +213,13 @@ impl World {
                     wired.slots[0].value = pins.0;
                     wired.slots[1].value = Some(Item::Boolean(pins.1));
                 }
+            }
+            // Asleep until something changes for it (see `Sleepers`): the
+            // next step would eject nothing and leave the overlay as it is.
+            if (storage.stored_count == 0 || blocked)
+                && storage.overlay_opacity * (1.0 - 0.05) + target * 0.05 == storage.overlay_opacity
+            {
+                self.storage_sleep.put_to_sleep(row);
             }
         }
     }

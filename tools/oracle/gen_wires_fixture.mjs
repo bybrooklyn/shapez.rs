@@ -20,6 +20,14 @@ import { dirname, resolve as pathResolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { runScenario, mulberry32 } from "./scenario_runner.mjs";
 
+// Longer runs (not the committed fixture): FUZZ_COUNT scenarios of FUZZ_OPS
+// ops each, seeds offset by FUZZ_SEED_OFFSET, FUZZ_ONLY=1 to leave out the
+// scripted ones, FIXTURE_OUT for where to write.
+const FUZZ_COUNT = Number(process.env.FUZZ_COUNT ?? 40);
+const FUZZ_OPS = Number(process.env.FUZZ_OPS ?? 160);
+const FUZZ_SEED_OFFSET = Number(process.env.FUZZ_SEED_OFFSET ?? 0);
+const FUZZ_ONLY = process.env.FUZZ_ONLY === "1";
+
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = pathResolve(here, "..", "..");
 
@@ -370,7 +378,7 @@ const SIGNALS = [ON, OFF, null, CU, RU, "shape:Cu------", "shape:CuRu----:Sb----
 const ITEMS = [CU, RU, "shape:Cu------", "color:red", "color:blue"];
 
 function fuzzScenario(index) {
-    const rand = mulberry32(0x31e50000 + index);
+    const rand = mulberry32(0x31e50000 + FUZZ_SEED_OFFSET + index);
     const pick = arr => arr[Math.floor(rand() * arr.length)];
     const pickBuilding = () => {
         let r = rand() * BUILDING_WEIGHT;
@@ -385,7 +393,7 @@ function fuzzScenario(index) {
     const ops = [];
     const tile = () => [ox + Math.floor(rand() * size), oy + Math.floor(rand() * size)];
     let saved = false;
-    for (let i = 0; i < 160; ++i) {
+    for (let i = 0; i < FUZZ_OPS; ++i) {
         const [x, y] = tile();
         const r = rand();
         if (r < 0.5) {
@@ -413,14 +421,14 @@ function fuzzScenario(index) {
 }
 
 const fuzzed = [];
-for (let i = 0; i < 40; ++i) {
+for (let i = 0; i < FUZZ_COUNT; ++i) {
     fuzzed.push(fuzzScenario(i));
 }
 
 // ------------------------------------------------------------------- write
 
 const integrityReports = [];
-const scenarios = [...scripted, ...fuzzed].map(s => runScenario(s, integrityReports));
+const scenarios = [...(FUZZ_ONLY ? [] : scripted), ...fuzzed].map(s => runScenario(s, integrityReports));
 let opCount = 0;
 for (const s of scenarios) opCount += s.ops.length;
 
@@ -430,7 +438,7 @@ const out = {
     upstreamIntegrityReports: integrityReports,
     scenarios,
 };
-const outPath = pathResolve(repoRoot, "tests/fixtures/wires_oracle.json");
+const outPath = process.env.FIXTURE_OUT ?? pathResolve(repoRoot, "tests/fixtures/wires_oracle.json");
 mkdirSync(dirname(outPath), { recursive: true });
 writeFileSync(outPath, JSON.stringify(out));
 console.log(`wrote ${scenarios.length} scenarios, ${opCount} ops -> ${outPath}`);
