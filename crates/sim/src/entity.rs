@@ -553,8 +553,14 @@ pub struct Storage {
 /// Where a building's row in another table was last found: that table's
 /// [`Table::generation`] then, and the row. Bookkeeping, so equal to any
 /// other.
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct RowCache(u64, Option<u32>);
+
+impl std::fmt::Debug for RowCache {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("RowCache")
+    }
+}
 
 impl Default for RowCache {
     fn default() -> Self {
@@ -936,13 +942,24 @@ impl EntitiesMut<'_> {
 /// One component per entity that has it, in uid order: the values side by
 /// side in memory, found by uid through an index. Upstream's systems visit
 /// their entities in uid order, so a system walks its table front to back.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Table<T> {
     uids: Vec<EntityId>,
     rows: Vec<T>,
     row_of: UidIndex,
     /// Changes whenever rows come or go, to a number no table has had.
     generation: u64,
+}
+
+impl<T: std::fmt::Debug> std::fmt::Debug for Table<T> {
+    // (Without the generation, which says nothing of the contents.)
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Table")
+            .field("uids", &self.uids)
+            .field("rows", &self.rows)
+            .field("row_of", &self.row_of)
+            .finish()
+    }
 }
 
 /// A new [`Table::generation`].
