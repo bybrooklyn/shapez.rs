@@ -43,6 +43,10 @@ use shapez_render::translations::t;
 /// The simulation's tick rate (`globalConfig.defaultUpdateRate` at 60 Hz).
 pub const TICK_RATE: f64 = 60.0;
 
+/// How much of a frame the browser spends on writing a save (the desktop
+/// does that on another thread).
+const SAVE_WORK_PER_FRAME: std::time::Duration = std::time::Duration::from_millis(2);
+
 /// `autosaveInterval` "two_minutes" (the default), in seconds.
 pub const AUTOSAVE_SECONDS: f64 = 120.0;
 
@@ -513,6 +517,13 @@ impl Game {
     /// Ends the game, handing back what outlives it: the assets and where
     /// it was saved.
     pub fn into_parts(self) -> (Assets, Option<Savegame>) {
+        // Nothing gives the browser's writes their share of a frame once
+        // the game is gone.
+        if cfg!(target_arch = "wasm32")
+            && let Err(e) = self.flush_saves()
+        {
+            eprintln!("saving failed: {e}");
+        }
         (self.assets, self.savegame)
     }
 
@@ -1724,6 +1735,9 @@ impl Game {
             tile((self.camera.center[0], self.camera.center[1])),
         );
 
+        if let Some(sg) = &self.savegame {
+            sg.store.work(SAVE_WORK_PER_FRAME);
+        }
         if self.savegame.is_some()
             && let Some(interval) = self.prefs.autosave_seconds
             && self.realtime - self.last_save >= interval

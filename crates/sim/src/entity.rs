@@ -785,6 +785,18 @@ impl Building {
         }
     }
 
+    /// The building as a registered one is read.
+    pub fn as_parts(&self) -> BuildingRef<'_> {
+        BuildingRef {
+            entity: &self.entity,
+            item_ejector: self.item_ejector.as_ref(),
+            item_processor: self.item_processor.as_ref(),
+            storage: self.storage.as_ref(),
+            underground_belt: self.underground_belt.as_ref(),
+            miner: self.miner.as_ref(),
+        }
+    }
+
     /// Whether the building has the component.
     pub fn has(&self, c: Component) -> bool {
         match c {
@@ -995,6 +1007,25 @@ impl<T> Table<T> {
         let value = self.rows.remove(row);
         self.renumber_from(row);
         Some(value)
+    }
+
+    /// Makes room for `n` more rows.
+    fn reserve(&mut self, n: usize) {
+        self.uids.reserve_exact(n);
+        self.rows.reserve_exact(n);
+    }
+
+    /// Finds rows by uid for a walk over ascending uids beginning at
+    /// `first`, moving along the table with it.
+    fn walk_from<'a>(&'a self, first: Option<EntityId>) -> impl FnMut(EntityId) -> Option<&'a T> {
+        let mut at = first.map_or(0, |first| self.uids.partition_point(|&uid| uid < first));
+        move |uid| {
+            // (Every row is of an entity, so none is passed over.)
+            let found = self.uids.get(at) == Some(&uid);
+            let row = at;
+            at += usize::from(found);
+            found.then(|| &self.rows[row])
+        }
     }
 
     fn renumber_from(&mut self, row: usize) {
@@ -1525,6 +1556,55 @@ impl EntityManager {
     /// All entities in upstream iteration order.
     pub fn iter(&self) -> impl Iterator<Item = &Entity> {
         self.slots.iter().flatten()
+    }
+
+    /// How many slots there are: the entities and the holes between them.
+    pub(crate) fn slot_count(&self) -> usize {
+        self.slots.len()
+    }
+
+    /// The buildings in some of the slots ([`EntityManager::slot_count`]),
+    /// for a walk over all of them split between threads.
+    pub(crate) fn buildings_in(
+        &self,
+        slots: std::ops::Range<usize>,
+    ) -> impl Iterator<Item = BuildingRef<'_>> {
+        // The slots and the tables are in uid order, so the tables are
+        // walked alongside.
+        let from = self.slot_uids.get(slots.start).copied();
+        let mut ejectors = self.ejectors.walk_from(from);
+        let mut processors = self.processors.walk_from(from);
+        let mut storages = self.storages.walk_from(from);
+        let mut undergrounds = self.undergrounds.walk_from(from);
+        let mut miners = self.miners.walk_from(from);
+        self.slots[slots]
+            .iter()
+            .flatten()
+            .map(move |entity| BuildingRef {
+                entity,
+                item_ejector: ejectors(entity.uid),
+                item_processor: processors(entity.uid),
+                storage: storages(entity.uid),
+                underground_belt: undergrounds(entity.uid),
+                miner: miners(entity.uid),
+            })
+    }
+
+    /// Makes room for `n` more entities, of which so many have an ejector, a
+    /// processor, a storage, a tunnel and a miner.
+    pub(crate) fn reserve(
+        &mut self,
+        n: usize,
+        [ejectors, processors, storages, undergrounds, miners]: [usize; 5],
+    ) {
+        self.slots.reserve_exact(n);
+        self.slot_uids.reserve_exact(n);
+        self.slot_of.dense.reserve(n);
+        self.ejectors.reserve(ejectors);
+        self.processors.reserve(processors);
+        self.storages.reserve(storages);
+        self.undergrounds.reserve(undergrounds);
+        self.miners.reserve(miners);
     }
 
     /// All entities in upstream iteration order, mutably.

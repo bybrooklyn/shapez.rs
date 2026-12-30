@@ -208,6 +208,16 @@ continue. What upstream has that this build lacks is listed in `PARITY.md`.
     and Download still gives upstream's `.bin`, which CE imports.
     `shapez --repair FILE` repairs a file from the command line. Tests:
     `save_repair` (sim), `text` units and `files` (store).
+  - **Saves packed (2026-12-30):** `.shapez` files are compressed blocks
+    (`sim/save/compact.rs`, `save/packed.rs`), not text: a thousandth the
+    size on regular factories, a pause of milliseconds, loads straight into
+    the game. Older text files open and import; `shapez --text FILE` writes
+    one. A file that lost a block loads its newest whole backup, or without
+    one all but that block. The save before is copied to the backups, not
+    moved, so there is a save in place at every moment (killed 150 times
+    while saving non-stop, it always loaded its last save). Tests:
+    `save_compact` and the world fixtures (sim), `packed` and `store` units,
+    `files`. Figures in PERFORMANCE.md.
   - **Controllers (2026-12-07):** Xbox and PlayStation pads and the Steam
     Deck (through Steam Input), read with `gilrs`. Upstream has none, so
     `app/gamepad.rs` turns a pad into the keys and mouse the game already
@@ -339,8 +349,8 @@ continue. What upstream has that this build lacks is listed in `PARITY.md`.
    (median 13.7 ms, a few frames of 240 over). Untried on real low-end
    GPUs, Windows, macOS and ARM, which this cloud machine can't run.
 7. **Huge factories** — frames stay under budget at 100x100 (323,333
-   buildings); an autosave there holds a frame about 85 ms on 4 cores
-   (December 28), 180 ms in a browser page, which has no threads.
+   buildings); an autosave there holds a frame about 8 ms on 4 cores
+   (December 30), 15 ms in a browser page, which has no threads.
    A building takes about 800 bytes. Figures in PERFORMANCE.md.
    Drawing raced against the other Rust port (December 30,
    `tools/race/`); not yet on a real graphics card.

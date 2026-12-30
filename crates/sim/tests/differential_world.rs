@@ -30,7 +30,7 @@ use shapez_sim::geometry::{Rotation, TileRect, TileVec};
 use shapez_sim::item::Item;
 use shapez_sim::item_processor::OutItem;
 use shapez_sim::levels::{REGULAR_MODE_LEVELS, UpgradeId, upgrades};
-use shapez_sim::map::Layer;
+use shapez_sim::map::{Layer, MapChunk};
 use shapez_sim::save::{self, SaveExtras, msgpack};
 use shapez_sim::{Color, Improvements, MapResource, MetaBuilding, Shape, Variant, World};
 
@@ -535,6 +535,7 @@ struct Stats {
     chunks: usize,
     saves: usize,
     loads: usize,
+    snapshots: usize,
     save_bytes: usize,
 }
 
@@ -861,37 +862,53 @@ fn run_scenario(scenario: &Value, stats: &mut Stats) -> Result<(), String> {
         }
         stats.chunks += 1;
     }
-    // The save file's two long lists, written straight to text, are the
-    // dump's own values as JSON, line for line.
     let dump = world.to_dump(&SaveExtras::default());
-    for (list, write) in [
-        (
-            "entities",
-            World::write_entity_lines as fn(&World, &mut Vec<u8>),
-        ),
-        ("beltPaths", World::write_belt_path_lines),
-    ] {
-        let mut want = Vec::new();
-        if let save::Value::Object(o) = &dump
-            && let Some(save::Value::Array(values)) = o.get(list)
-        {
-            for v in values {
-                shapez_sim::save::json::stringify_onto(&mut want, v);
-                want.extend_from_slice(b",\n");
+    // The save file's blocks give the same dump, and load to the same game.
+    let snapshot = world.snapshot(&SaveExtras::default());
+    if let Some(diff) = dump_diff(&snapshot.to_dump().0, &dump, "snapshot") {
+        return Err(diff);
+    }
+    match (
+        World::from_dump(&dump, 60.0),
+        World::from_snapshot(&snapshot, 60.0),
+    ) {
+        (Ok((mut a, _)), Some((mut b, _))) => {
+            for ticks in [0, 300] {
+                for _ in 0..ticks {
+                    a.tick();
+                    b.tick();
+                }
+                let all = |w: &World| format!("{:?} {:?} {:?}", w.entities, w.belts, w.wires);
+                if all(&a) != all(&b) || !same_chunks(a.map.chunks(), b.map.chunks()) {
+                    return Err(format!("the snapshot's game differs after {ticks} ticks"));
+                }
             }
+            stats.snapshots += 1;
         }
-        let mut got = Vec::new();
-        write(&world, &mut got);
-        if got != want {
+        (Err(_), None) => {}
+        (a, b) => {
             return Err(format!(
-                "{list} lines differ from the dump:\n{}\n{}",
-                String::from_utf8_lossy(&got),
-                String::from_utf8_lossy(&want)
+                "from_dump: {:?}, from_snapshot loads: {}",
+                a.map(|_| "loads"),
+                b.is_some()
             ));
         }
     }
     stats.scenarios += 1;
     Ok(())
+}
+
+/// Whether two maps' chunks are the same in everything but their stamps,
+/// which no two chunks share.
+fn same_chunks(a: &[MapChunk], b: &[MapChunk]) -> bool {
+    let all = |chunk: &MapChunk| {
+        let text = format!("{chunk:?}");
+        let end = format!(", stamp: {} }}", chunk.stamp());
+        text.strip_suffix(&end)
+            .expect("stamp comes last")
+            .to_owned()
+    };
+    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| all(a) == all(b))
 }
 
 fn run_fixture(name: &str) -> Stats {

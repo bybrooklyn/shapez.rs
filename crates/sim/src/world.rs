@@ -402,6 +402,10 @@ impl World {
     /// `EntityManager.registerEntity` + the `entityAdded` signal.
     pub(crate) fn register_entity(&mut self, entity: Building, uid: EntityId) {
         self.entities.register(entity, uid);
+        if !self.game_initialized {
+            // Nothing below listens while a game is loading.
+            return;
+        }
         self.belt_on_entity_added(uid);
         let bounds = self
             .entities

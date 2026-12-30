@@ -57,8 +57,8 @@ mod web {
     /// `shapez --bench SIDE TICKS` in the page, for measuring the
     /// browser: call it from the console as
     /// `(await import("./shapez_web.js")).bench(30, 3000)`. It also times
-    /// what a save does inside the frame here (writing the savegame's text;
-    /// there are no threads in the page).
+    /// what a save does inside its frame, the rest of its work, which the
+    /// frames after it share, and loading that save.
     #[wasm_bindgen]
     pub fn bench(side: i32, ticks: u32) -> String {
         use shapez_sim::bench;
@@ -76,17 +76,35 @@ mod web {
         }
         let tick_ms = ms(t) / f64::from(ticks.max(1));
         let t = Instant::now();
-        let text = shapez_save::text::world_to_text(&world, &Default::default(), 0.0);
+        let snapshot = world.snapshot(&Default::default());
         let save_ms = ms(t);
+        let t = Instant::now();
+        let mut packer = shapez_save::packed::Packer::new(snapshot, 0.0, Vec::new());
+        let (mut steps, mut longest_ms) = (1, 0.0f64);
+        let mut step = Instant::now();
+        while packer.step() {
+            steps += 1;
+            longest_ms = longest_ms.max(ms(step));
+            step = Instant::now();
+        }
+        let file = packer.finish();
+        let pack_ms = ms(t);
+        let t = Instant::now();
+        let loaded = shapez_save::store::load_file("bench".as_ref(), &file, 60.0);
+        let load_ms = ms(t);
+        let same = loaded.is_ok_and(|l| l.world.entities.len() == world.entities.len());
         format!(
             "side {side}: {buildings} buildings\n\
              build and fill: {build_ms:.0} ms\n\
              {ticks} ticks: {tick_ms:.3} ms a tick\n\
              state hash: {hash:016x}\n\
-             save: {save_ms:.1} ms for {kb} kB of text",
+             save: {save_ms:.1} ms in its frame, then {pack_ms:.1} ms in {steps} steps \
+             (the longest {longest_ms:.1} ms), {kb:.1} kB\n\
+             load: {load_ms:.1} ms{note}",
             buildings = world.entities.len(),
             hash = bench::state_hash(&world),
-            kb = text.len() / 1000,
+            kb = file.len() as f64 / 1000.0,
+            note = if same { "" } else { " (FAILED)" },
         )
     }
 

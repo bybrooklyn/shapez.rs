@@ -3,38 +3,47 @@
 //! ```text
 //! saves/
 //!   savegames.json                  the list, a line per savegame
-//!   savegame-{id}.shapez            a game, readable text (see `text`)
+//!   savegame-{id}.shapez            a game (see `packed`)
 //!   backups/{id}/previous.shapez    the save before the last one
 //!   backups/{id}/{time}.shapez      a snapshot at most every 15 minutes
 //!                                   of play saved; the newest 5 are kept
 //!   backups/{id}/damaged-{time}.*   a file that had to be repaired, as it was
-//!   backups/{id}/original.bin       the game's file from before it moved
-//!                                   to the text format
+//!   backups/{id}/original.bin       the game's `.bin` from before it was
+//!                                   first saved here
 //! ```
 //!
 //! A folder written by shapez CE or an older shapez.rs (`savegames.bin`,
-//! `savegame-{id}.bin`) opens as it is; a game moves to the text format the
-//! first time it is saved, and its old file goes to its backups.
+//! `savegame-{id}.bin`) opens as it is, and so does a `.shapez` file from
+//! when those were readable text (see `text`); a game moves to today's file
+//! the next time it is saved, and its old file goes to its backups.
 //!
-//! Loading repairs what it can (a damaged line costs only that building;
-//! see `text::recover` and `World::from_dump_repairing`) and, when the file
-//! can't be read at all, falls back to the newest backup that can, saying
-//! what happened in [`Loaded::report`]. Writing happens on a background
-//! thread, through temporary files renamed into place, so a save never
-//! stalls the game and a crash mid-save never leaves a half-written file.
+//! Loading repairs what it can (see `Packed::into_data`, `text::recover` and
+//! `World::from_dump_repairing`) and, when the file can't be read, or has
+//! lost whole blocks of the game, falls back to the newest backup that can,
+//! saying what happened in [`Loaded::report`].
+//!
+//! A save copies what it keeps of the game (`World::snapshot`) and returns;
+//! compressing and writing it happen on a background thread. A page has no
+//! threads: there [`SaveStore::work`] does them, a little each frame, and
+//! [`SaveStore::flush`] all at once. Files are written under temporary names
+//! and renamed into place, so a crash mid-save never leaves half a file.
 //! Anything that reads waits for the writes before it.
 
+use std::collections::VecDeque;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, mpsc};
 use std::thread;
-use web_time::{SystemTime, UNIX_EPOCH};
+use std::time::Duration;
+use web_time::{Instant, SystemTime, UNIX_EPOCH};
 
 use shapez_sim::World;
+use shapez_sim::save::compact::Snapshot;
 use shapez_sim::save::{LoadError, SAVEGAME_VERSION, SaveExtras, Value};
 
 use crate::file::{FileError, SavegameData, SavegameList, SavegameMetadata};
 use crate::fs;
+use crate::packed::{self, Packer};
 use crate::text;
 
 /// The list's file name.
@@ -226,9 +235,13 @@ pub struct Loaded {
     pub report: Vec<String>,
 }
 
-/// Reads a savegame file, shapez.rs's text or upstream's gzip, keeping what
-/// can be read of a damaged text file; also returns what was left out.
+/// Reads a savegame file, shapez.rs's own (today's or the older text) or
+/// upstream's gzip, keeping what can be read of a damaged one of ours; also
+/// returns what was left out.
 pub fn read_file(bytes: &[u8]) -> std::result::Result<(SavegameData, Vec<String>), FileError> {
+    if packed::is_packed(bytes) {
+        return Ok(packed::read(bytes)?.into_data());
+    }
     if !text::is_text(bytes) {
         return Ok((SavegameData::from_bytes(bytes)?, Vec::new()));
     }
@@ -250,8 +263,29 @@ pub fn read_file(bytes: &[u8]) -> std::result::Result<(SavegameData, Vec<String>
     }
 }
 
+/// When the game in a savegame file was saved, and its level.
+fn peek(bytes: &[u8]) -> std::result::Result<(f64, u64), FileError> {
+    if packed::is_packed(bytes) {
+        return packed::peek(bytes);
+    }
+    let (data, _) = read_file(bytes)?;
+    Ok((data.last_update, data.dump.as_ref().map_or(0, level_of)))
+}
+
 /// Loads a savegame file, repairing what can be repaired.
 pub fn load_file(path: &Path, bytes: &[u8], tick_rate: f64) -> Result<Loaded> {
+    // Nearly always: a whole file of ours, read straight into a game.
+    if packed::is_packed(bytes)
+        && let Ok(file) = packed::read(bytes)
+        && file.is_whole()
+        && let Some((world, extras)) = World::from_snapshot(&file.snapshot, tick_rate)
+    {
+        return Ok(Loaded {
+            world,
+            extras,
+            report: Vec::new(),
+        });
+    }
     let (data, mut report) = read_file(bytes).map_err(|e| StoreError::File(path.to_owned(), e))?;
     let dump = data
         .dump
@@ -279,7 +313,15 @@ fn age(ms: f64) -> String {
 
 // -------------------------------------------------------- the writer thread
 
-type Job = Box<dyn FnOnce() -> Result<()> + Send>;
+/// A piece of work on the folder. Each call does some of it; it is done when
+/// one returns a result.
+type Job = Box<dyn FnMut() -> Option<Result<()>> + Send>;
+
+/// A [`Job`] of one step.
+fn at_once(f: impl FnOnce() -> Result<()> + Send + 'static) -> Job {
+    let mut f = Some(f);
+    Box::new(move || Some(f.take().map_or(Ok(()), |f| f())))
+}
 
 #[derive(Default)]
 struct WriterState {
@@ -289,6 +331,8 @@ struct WriterState {
 
 #[derive(Default)]
 struct Shared {
+    /// The jobs to do, where there is no thread to send them to.
+    queue: Mutex<VecDeque<Job>>,
     state: Mutex<WriterState>,
     idle: Condvar,
 }
@@ -309,8 +353,8 @@ impl Shared {
     }
 }
 
-/// Runs the folder's writes in order on a thread of their own (or right
-/// away where threads can't be made, like the browser).
+/// Runs the folder's writes in order, on a thread of their own or, where
+/// threads can't be made (the browser), when asked to ([`Writer::work`]).
 struct Writer {
     tx: Option<mpsc::Sender<Job>>,
     thread: Option<thread::JoinHandle<()>>,
@@ -325,8 +369,13 @@ impl Writer {
         let thread = thread::Builder::new()
             .name("savegame writer".into())
             .spawn(move || {
-                for job in rx {
-                    worker.finish(job());
+                for mut job in rx {
+                    let result = loop {
+                        if let Some(result) = job() {
+                            break result;
+                        }
+                    };
+                    worker.finish(result);
                 }
             })
             .ok();
@@ -334,6 +383,16 @@ impl Writer {
             tx: thread.as_ref().map(|_| tx),
             thread,
             shared,
+        }
+    }
+
+    /// A writer without a thread, as in the browser.
+    #[cfg(test)]
+    fn without_a_thread() -> Writer {
+        Writer {
+            tx: None,
+            thread: None,
+            shared: Arc::default(),
         }
     }
 
@@ -346,12 +405,36 @@ impl Writer {
             },
             None => job,
         };
-        self.shared.finish(job());
+        self.queue().push_back(job);
+    }
+
+    fn queue(&self) -> MutexGuard<'_, VecDeque<Job>> {
+        self.shared.queue.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Does what waits for this thread: a step at least, then as many as
+    /// start within `budget`.
+    fn work(&self, budget: Duration) {
+        let mut queue = self.queue();
+        if queue.is_empty() {
+            return;
+        }
+        let start = Instant::now();
+        while let Some(job) = queue.front_mut() {
+            if let Some(result) = job() {
+                queue.pop_front();
+                self.shared.finish(result);
+            }
+            if start.elapsed() >= budget {
+                return;
+            }
+        }
     }
 
     /// Waits for every write so far; the first that failed since the last
     /// flush, if any.
     fn flush(&self) -> Result<()> {
+        self.work(Duration::MAX);
         let mut state = self.shared.lock();
         while state.pending > 0 {
             state = self
@@ -371,6 +454,7 @@ impl Writer {
 
 impl Drop for Writer {
     fn drop(&mut self) {
+        self.work(Duration::MAX);
         drop(self.tx.take());
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
@@ -406,20 +490,29 @@ fn snapshots(backups: &Path) -> Vec<(u64, PathBuf)> {
 }
 
 /// Writes a game's file, keeping the last one as `previous.shapez`, a
-/// timed snapshot when the newest is old enough, and a pre-text file as
+/// timed snapshot when the newest is old enough, and a `.bin` it replaces as
 /// `original.bin`.
-fn write_game_file(path: &Path, legacy: &Path, backups: &Path, text: &str, now: f64) -> Result<()> {
+fn write_game_file(
+    path: &Path,
+    legacy: &Path,
+    backups: &Path,
+    bytes: &[u8],
+    now: f64,
+) -> Result<()> {
     fs::create_dir_all(backups).map_err(io_err(backups))?;
     let dir = path.parent().unwrap_or(Path::new("."));
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let tmp = dir.join(format!(".{name}.{}.tmp", fs::tmp_tag()));
-    if let Err(e) = fs::write_synced(&tmp, text.as_bytes()) {
+    if let Err(e) = fs::write_synced(&tmp, bytes) {
         let _ = fs::remove_file(&tmp);
         return Err(StoreError::Io(tmp, e));
     }
     if fs::exists(path) {
+        // A copy, so that the save is there at every moment until the new
+        // one takes its place.
         let previous = backups.join("previous.shapez");
-        fs::rename(path, &previous).map_err(io_err(&previous))?;
+        let last = fs::read(path).map_err(io_err(path))?;
+        write_atomically(&previous, &last).map_err(io_err(&previous))?;
     } else if fs::exists(legacy) {
         let original = backups.join("original.bin");
         if fs::exists(&original) {
@@ -504,14 +597,15 @@ impl SaveStore {
             if savegames.iter().any(|g| g.internal_id == id) {
                 continue;
             }
-            let Some((data, _)) = fs::read(&path).ok().and_then(|b| read_file(&b).ok()) else {
+            let Some((last_update, level)) = fs::read(&path).ok().and_then(|b| peek(&b).ok())
+            else {
                 continue;
             };
             savegames.push(SavegameMetadata {
                 internal_id: id.to_owned(),
-                last_update: data.last_update,
+                last_update,
                 version: u64::from(SAVEGAME_VERSION),
-                level: data.dump.as_ref().map_or(0, level_of),
+                level,
                 name: None,
             });
         }
@@ -565,7 +659,7 @@ impl SaveStore {
         }
         let path = self.dir.join(LIST_FILE);
         let text = text::list_to_text(&self.list);
-        self.writer.submit(Box::new(move || {
+        self.writer.submit(at_once(move || {
             write_atomically(&path, text.as_bytes()).map_err(io_err(&path))
         }));
     }
@@ -573,7 +667,7 @@ impl SaveStore {
     fn remove_files(&self, internal_id: &str) {
         let files = [self.path_of(internal_id), self.legacy_path_of(internal_id)];
         let backups = self.backups_of(internal_id);
-        self.writer.submit(Box::new(move || {
+        self.writer.submit(at_once(move || {
             for file in &files {
                 remove_if_there(file)?;
             }
@@ -594,24 +688,15 @@ impl SaveStore {
     }
 
     /// Writes a game to its file (in the background) and updates the list
-    /// (`Savegame.updateData` + `writeSavegameAndMetadata`).
-    fn write_game(&mut self, internal_id: &str, data: SavegameData) -> Result<()> {
-        let level = data.dump.as_ref().map_or(0, level_of);
-        self.write_game_with(internal_id, level, move || text::to_text(&data))
-    }
-
-    /// [`SaveStore::write_game`] for a game's text made already.
-    fn write_game_text(&mut self, internal_id: &str, text: String, level: u64) -> Result<()> {
-        self.write_game_with(internal_id, level, move || text)
-    }
-
-    fn write_game_with(
+    /// (`Savegame.updateData` + `writeSavegameAndMetadata`). `file` makes the
+    /// file's bytes, a step a call.
+    fn write_game(
         &mut self,
         internal_id: &str,
+        now: f64,
         level: u64,
-        text: impl FnOnce() -> String + Send + 'static,
+        mut file: impl FnMut() -> Option<Vec<u8>> + Send + 'static,
     ) -> Result<()> {
-        let now = now_ms();
         let entry = self.entry_mut(internal_id)?;
         entry.last_update = now;
         entry.version = u64::from(SAVEGAME_VERSION);
@@ -620,12 +705,30 @@ impl SaveStore {
         let legacy = self.legacy_path_of(internal_id);
         let backups = self.backups_of(internal_id);
         self.writer.submit(Box::new(move || {
-            let text = text();
-            write_game_file(&path, &legacy, &backups, &text, now)
+            let bytes = file()?;
+            Some(write_game_file(&path, &legacy, &backups, &bytes, now))
         }));
         self.write_list();
         // An earlier write that failed is reported now.
         self.writer.take_error()
+    }
+
+    /// [`SaveStore::write_game`] of a snapshot.
+    fn write_snapshot(
+        &mut self,
+        internal_id: &str,
+        snapshot: Snapshot,
+        level: u64,
+        mods: Vec<Value>,
+    ) -> Result<()> {
+        let now = now_ms();
+        let mut packer = Some(Packer::new(snapshot, now, mods));
+        self.write_game(internal_id, now, level, move || {
+            if packer.as_mut()?.step() {
+                return None;
+            }
+            packer.take().map(Packer::finish)
+        })
     }
 
     /// Saves a new game; returns its id.
@@ -647,15 +750,19 @@ impl SaveStore {
     /// [`SaveStore::flush`] waits for the writes.
     pub fn save(&mut self, internal_id: &str, world: &World, extras: &SaveExtras) -> Result<()> {
         self.entry_mut(internal_id)?;
-        // The text is made here, from the game as it is now; the file is
-        // written in the background.
-        let text = text::world_to_text(world, extras, now_ms());
+        let snapshot = world.snapshot(extras);
         let level = if world.entities.is_empty() {
             0
         } else {
             world.hub_goals.level
         };
-        self.write_game_text(internal_id, text, level)
+        self.write_snapshot(internal_id, snapshot, level, Vec::new())
+    }
+
+    /// Where there are no threads (the browser), does some of the writing
+    /// that waits, for about `budget`; to be called every frame.
+    pub fn work(&self, budget: Duration) {
+        self.writer.work(budget);
     }
 
     /// Waits until everything saved so far is on disk.
@@ -686,17 +793,24 @@ impl SaveStore {
     pub fn load(&self, internal_id: &str, tick_rate: f64) -> Result<Loaded> {
         self.flush()?;
         let path = self.current_file(internal_id);
-        let loaded = fs::read(&path)
-            .map_err(io_err(&path))
-            .and_then(|bytes| load_file(&path, &bytes, tick_rate));
-        let error = match loaded {
-            Ok(loaded) => {
+        let loaded = fs::read(&path).map_err(io_err(&path)).and_then(|bytes| {
+            let loaded = load_file(&path, &bytes, tick_rate)?;
+            // A block lost from a packed file is thousands of buildings:
+            // more than the minutes since a whole backup.
+            let lost_blocks = !loaded.report.is_empty()
+                && packed::is_packed(&bytes)
+                && packed::read(&bytes).is_ok_and(|p| !p.is_whole());
+            Ok((loaded, lost_blocks))
+        });
+        let (partly, error) = match loaded {
+            Ok((loaded, true)) => (Some(loaded), None),
+            Ok((loaded, false)) => {
                 if !loaded.report.is_empty() {
                     self.keep_damaged(internal_id, &path);
                 }
                 return Ok(loaded);
             }
-            Err(e) => e,
+            Err(e) => (None, Some(e)),
         };
         let saved_at = self
             .list
@@ -711,13 +825,19 @@ impl SaveStore {
             let Ok(mut loaded) = load_file(&backup, &bytes, tick_rate) else {
                 continue;
             };
-            let backup_time = read_file(&bytes).map_or(0.0, |(d, _)| d.last_update);
+            if partly.is_some() && !loaded.report.is_empty() {
+                continue;
+            }
+            let backup_time = peek(&bytes).map_or(0.0, |(at, _)| at);
             let why = match &error {
-                StoreError::Io(_, e) if e.kind() == io::ErrorKind::NotFound => {
+                None => "part of the save file was lost".to_owned(),
+                Some(StoreError::Io(_, e)) if e.kind() == io::ErrorKind::NotFound => {
                     "the save file is missing".to_owned()
                 }
-                StoreError::Load(_, e) => format!("the save could not be repaired ({})", e.message),
-                _ => "the save file could not be read".to_owned(),
+                Some(StoreError::Load(_, e)) => {
+                    format!("the save could not be repaired ({})", e.message)
+                }
+                Some(_) => "the save file could not be read".to_owned(),
             };
             loaded.report.insert(
                 0,
@@ -731,11 +851,18 @@ impl SaveStore {
             }
             return Ok(loaded);
         }
-        Err(error)
+        match (partly, error) {
+            (Some(loaded), _) => {
+                self.keep_damaged(internal_id, &path);
+                Ok(loaded)
+            }
+            (None, Some(error)) => Err(error),
+            (None, None) => unreachable!("one or the other"),
+        }
     }
 
     /// The backups to fall back on, best first: the save before the last,
-    /// the timed snapshots newest first, then the pre-text file.
+    /// the timed snapshots newest first, then the `.bin` it came from.
     fn backups(&self, internal_id: &str) -> Vec<PathBuf> {
         let dir = self.backups_of(internal_id);
         let mut out = vec![dir.join("previous.shapez")];
@@ -782,9 +909,20 @@ impl SaveStore {
     pub fn import(&mut self, file: &[u8]) -> Result<String> {
         let source = PathBuf::from("(imported file)");
         let (data, _) = read_file(file).map_err(|e| StoreError::File(source.clone(), e))?;
+        // A sound game is written as one saved here is; one that needs
+        // repair, or without a game in it, as the text that keeps it as it
+        // came.
+        let mut snapshot = None;
         if let Some(dump) = &data.dump {
-            World::from_dump_repairing(dump, 60.0).map_err(|e| StoreError::Load(source, e))?;
+            match World::from_dump(dump, 60.0) {
+                Ok((world, _)) => snapshot = Some(Snapshot::of_loaded_dump(dump, &world)),
+                Err(_) => {
+                    World::from_dump_repairing(dump, 60.0)
+                        .map_err(|e| StoreError::Load(source, e))?;
+                }
+            }
         }
+        let level = data.dump.as_ref().map_or(0, level_of);
         let id = random_uuid();
         self.list.savegames.push(SavegameMetadata {
             internal_id: id.clone(),
@@ -793,8 +931,54 @@ impl SaveStore {
             level: 0,
             name: None,
         });
-        self.write_game(&id, data)?;
+        match snapshot {
+            Some(snapshot) => self.write_snapshot(&id, snapshot, level, data.mods)?,
+            None => self.write_game(&id, now_ms(), level, move || {
+                Some(text::to_text(&data).into_bytes())
+            })?,
+        }
         self.flush()?;
         Ok(id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// As in the browser: nothing is written until the store is told to
+    /// work, and then a step at a time.
+    #[test]
+    fn without_threads_a_save_waits_for_work() {
+        let dir = std::env::temp_dir().join(format!("shapez-save-work-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let mut store = SaveStore::open(&dir).unwrap();
+        store.writer = Writer::without_a_thread();
+        let world = World::new_game(1, 60.0, Default::default());
+        let extras = SaveExtras::default();
+        let id = store.create(&world, &extras).unwrap();
+        let path = store.path_of(&id);
+        assert!(!fs::exists(&path));
+        let mut steps = 0;
+        while !store.writer.queue().is_empty() {
+            store.work(Duration::ZERO);
+            steps += 1;
+        }
+        assert!(steps >= 2, "the game and the list: {steps}");
+        assert!(fs::exists(&path) && fs::exists(&dir.join(LIST_FILE)));
+
+        // Reading, flushing and closing the folder do all of it.
+        store.save(&id, &world, &extras).unwrap();
+        assert!(store.load(&id, 60.0).unwrap().report.is_empty());
+        assert!(store.writer.queue().is_empty());
+        fs::remove_file(&path).unwrap();
+        store.save(&id, &world, &extras).unwrap();
+        store.flush().unwrap();
+        assert!(fs::exists(&path));
+        fs::remove_file(&path).unwrap();
+        store.save(&id, &world, &extras).unwrap();
+        drop(store);
+        assert!(fs::exists(&path));
+        fs::remove_dir_all(&dir).unwrap();
     }
 }
