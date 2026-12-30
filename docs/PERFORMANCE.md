@@ -345,24 +345,24 @@ game and makes the map's chunks on every core (that was most of what was
 left of loading). See ARCHITECTURE.md, "Save pipeline".
 
 `examples/race` on 4 cores, medians of eighteen saves and thirty loads,
-six runs each (100x100: nine and fifteen, three runs), on top of the ring
-buffer commit 5d57083. "Before" is commit 98f20c7. The rival is Flyns157/Shapez.rust
-0.8.0, measured the same day with the same harness on another machine of
+six runs each (100x100: six and ten), on top of the round's tick and
+drawing work up to d0164fe. "Before" is commit 98f20c7. The rival is
+Flyns157/Shapez.rust 0.8.0, measured the same day with the same harness on another machine of
 the same kind (where "before" came out within 15% of here).
 
 | Their 99,936-building factory | Before | After | Rival |
 |---|---|---|---|
-| Pause (the frame that saves) | 19.6 ms | 2.6 ms | 8 ms |
-| All of a save's work | 37 ms | 10 ms | 93 ms |
-| Loading its own file | 314 ms | 44 ms | 153 ms |
+| Pause (the frame that saves) | 19.6 ms | 3.4 ms | 8 ms |
+| All of a save's work | 37 ms | 12 ms | 93 ms |
+| Loading its own file | 314 ms | 50 ms | 153 ms |
 | File | 17.8 MB | 13 kB | 0.5 MB |
 
 | Other factories | Buildings | Pause | All its work | Loading | File |
 |---|---|---|---|---|---|
-| Theirs, small | 9,936 | 2.8 to 0.8 ms | 5.7 to 3.3 ms | 34 to 5 ms | 1.7 MB to 2.6 kB |
-| Everything at random | 91,701 | 22.9 to 3.5 ms | 39 to 52 ms | 335 to 54 ms | 17.7 MB to 382 kB |
-| Every belt moving (`busy100000`) | 99,960 | 24 to 2.5 ms | 43 to 6 ms | 306 to 33 ms | 19.5 MB to 7.9 kB |
-| Ours, 100x100 | 323,333 | 67 to 5.6 ms | 112 to 13 ms | 941 to 116 ms | 53 MB to 31 kB |
+| Theirs, small | 9,936 | 2.8 to 1.0 ms | 5.7 to 4.5 ms | 34 to 6 ms | 1.7 MB to 2.6 kB |
+| Everything at random | 91,701 | 22.9 to 4.2 ms | 39 to 54 ms | 335 to 63 ms | 17.7 MB to 382 kB |
+| Every belt moving (`busy100000`) | 99,960 | 24 to 3.3 ms | 43 to 8 ms | 306 to 38 ms | 19.5 MB to 7.9 kB |
+| Ours, 100x100 | 323,333 | 67 to 6.6 ms | 112 to 15 ms | 941 to 132 ms | 53 MB to 31 kB |
 
 "Everything at random" (`messy` in `tests/save_compact.rs`: every kind of
 building anywhere, wandering belts, 60 sorts of items) is as hard to
@@ -370,22 +370,20 @@ compress as a factory gets; the neat ones are nearly all repetition. Its
 save is the one case that does more work than before, off the frame.
 
 In a page (Chrome 161, `bench`), which has no threads, a save's pause and
-the rest of its work, done in steps of at most 0.2 ms over the next frames:
+the rest of its work, done in steps of about 0.2 ms over the next frames:
 
 | Side | Buildings | Pause, before | After | The rest | Loading |
 |---|---|---|---|---|---|
 | 30 | 29,100 | 17 ms | 2 to 4 ms | 1 to 3 ms | 15 to 27 ms |
-| 60 | 116,400 | 64 ms | 6 ms (the first 14) | 3 ms | 61 ms |
-| 100 | 323,333 | 180 ms | 15 ms | 8 ms | 164 ms |
+| 60 | 116,400 | 64 ms | 6 ms (the first 11 to 14) | 3 ms | 60 ms |
+| 100 | 323,333 | 180 ms | 15 ms | 8 ms | 170 ms |
 
 Where the time goes now: the pause is mostly walking the entities in
 memory (80 ns each on one core), and a load is mostly first touches of new
-memory, so both shrink with `Entity` and `MapChunk`. The ring buffer
-commit, which keeps ejector slots and charges in place, made loads 7 to 30%
-slower (39 to 44 ms on their factory, side by side) and left the pause as
-it was. fc10a35 changed neither. Another go an hour later, on a busier
-machine, gave 3.4 ms and 47 ms for their factory; the machine varies by
-about that much.
+memory, so both shrink with `Entity` and `MapChunk`. The tick work of
+the same day keeps more of a machine in its table rows, which costs loads:
+alone, the saves loaded their factory in 39 ms. The machine also varies by
+up to a quarter from one hour to the next.
 
 ## December 30: drawing, raced against the other Rust port
 
