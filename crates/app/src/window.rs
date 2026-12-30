@@ -713,8 +713,9 @@ impl App {
     /// The browser page is going away: the game is saved unless it just
     /// was, and what the browser's database hasn't finished writing is
     /// copied where it writes at once, for the next visit to put back.
+    /// `kept`: the page is put away whole and may be shown again.
     #[cfg(target_arch = "wasm32")]
-    fn page_leaving(&mut self) {
+    fn page_leaving(&mut self, kept: bool) {
         if let Some(r) = &mut self.running {
             let just_saved = r
                 .saved_hidden
@@ -723,7 +724,7 @@ impl App {
                 r.save_quietly();
             }
         }
-        let copied = shapez_save::fs::rescue_unfinished();
+        let copied = shapez_save::fs::rescue_unfinished(kept);
         if copied > 0 {
             platform::log(&format!(
                 "page closing: {copied} file(s) still being written kept for the next visit"
@@ -737,18 +738,21 @@ impl ApplicationHandler for App {
     /// this on a `pagehide` that keeps the page): see [`App::page_leaving`].
     #[cfg(target_arch = "wasm32")]
     fn suspended(&mut self, _event_loop: &ActiveEventLoop) {
-        self.page_leaving();
+        self.page_leaving(true);
     }
 
     /// The page is unloading (closed, reloaded or navigated from; winit
     /// sends this on any other `pagehide`): see [`App::page_leaving`].
     #[cfg(target_arch = "wasm32")]
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
-        self.page_leaving();
+        self.page_leaving(false);
     }
 
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.running.is_some() || self.starting {
+            // A page put away whole is shown again.
+            #[cfg(target_arch = "wasm32")]
+            shapez_save::fs::write_rescued();
             return;
         }
         self.starting = true;
@@ -855,6 +859,8 @@ impl ApplicationHandler for App {
                     // commented out); a desktop window gets `CloseRequested`.
                     if cfg!(target_arch = "wasm32") {
                         r.save_quietly();
+                        #[cfg(target_arch = "wasm32")]
+                        shapez_save::fs::write_now();
                         r.saved_hidden = Some(Instant::now());
                     }
                     r.last_background = Instant::now();
