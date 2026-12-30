@@ -1955,6 +1955,32 @@ mod tests {
     }
 
     #[test]
+    fn the_menu_says_it_is_an_unofficial_port_and_links_to_its_source() {
+        use shapez_render::canvas::{log_text, take_text_log};
+        let dir = temp_saves("port-note");
+        let assets = Assets::load_default().unwrap();
+        let mut shell = Shell::menu(dir.clone(), assets, [1280.0, 720.0], 1.0, 7).unwrap();
+        run(&mut shell, 300.0);
+        log_text();
+        shell.draw();
+        let text = take_text_log();
+        assert!(
+            text.iter().any(|t| t == crate::main_menu::PORT_NOTE),
+            "{text:?}"
+        );
+        shell.requests.clear();
+        click(&mut shell, "port_note");
+        run(&mut shell, 100.0);
+        assert_eq!(
+            shell.requests,
+            vec![ShellRequest::OpenUrl(
+                crate::main_menu::URL_PORT_SOURCE.to_string()
+            )]
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn the_menus_changelog_lists_every_version_and_opens_its_links() {
         use shapez_render::canvas::{log_text, take_text_log};
         let dir = temp_saves("changelog");

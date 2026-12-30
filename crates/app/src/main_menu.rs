@@ -60,6 +60,10 @@ pub const URL_REDDIT: &str = "https://www.reddit.com/r/shapezio";
 pub const URL_TRANSLATE: &str =
     "https://github.com/tobspr-games/shapez.io/blob/master/translations";
 pub const URL_TOBSPR: &str = "https://tobspr.io";
+/// This port's own source, linked from the footer's unofficial-port note.
+pub const URL_PORT_SOURCE: &str = "https://github.com/bybrooklyn/shapez.rs";
+/// The footer note that says this isn't the official game (not translated).
+pub const PORT_NOTE: &str = "Unofficial Rust port - Source code";
 
 /// The social links, left to right: label, logo, `background-size`, the
 /// logo's vertical `background-position` (%), link.
@@ -245,6 +249,7 @@ enum Target {
     Puzzle,
     Changelog,
     HelpTranslate,
+    PortNote,
     Tobspr,
 }
 
@@ -289,6 +294,8 @@ struct Layout {
     puzzle_play: Rect,
     changelog: Rect,
     help_translate: Rect,
+    /// The unofficial-port note, a link to this port's source.
+    port_note: Rect,
     tobspr: Rect,
 }
 
@@ -413,6 +420,8 @@ impl MainMenu {
         let changelog = link(x, &t::changelog());
         x = changelog.x + changelog.w + r(1.5);
         let help_translate = link(x, &t::help_translate());
+        x = help_translate.x + help_translate.w + r(1.5);
+        let port_note = link(x, PORT_NOTE);
         // `.author img`: 6rem wide, 82 x 25 at 0.8 (2rem tall as laid out).
         let tobspr = Rect::new(w - r(2.5) - r(6.0), footer_mid - r(1.0), r(6.0), r(2.0));
 
@@ -522,6 +531,7 @@ impl MainMenu {
             puzzle_play,
             changelog,
             help_translate,
+            port_note,
             tobspr,
         }
     }
@@ -653,6 +663,9 @@ impl MainMenu {
         }
         if hit(&l.help_translate) {
             return Some(Target::HelpTranslate);
+        }
+        if hit(&l.port_note) {
+            return Some(Target::PortNote);
         }
         if hit(&l.tobspr) {
             return Some(Target::Tobspr);
@@ -857,6 +870,7 @@ impl MainMenu {
                 Some(MenuAction::Puzzle)
             }
             Target::HelpTranslate => Some(MenuAction::OpenUrl(URL_TRANSLATE)),
+            Target::PortNote => Some(MenuAction::OpenUrl(URL_PORT_SOURCE)),
             Target::Tobspr => Some(MenuAction::OpenUrl(URL_TOBSPR)),
             Target::Language => {
                 // `onLanguageChooseClicked`.
@@ -1433,6 +1447,7 @@ impl MainMenu {
         for (t, rect, label) in [
             (Target::Changelog, l.changelog, t::changelog()),
             (Target::HelpTranslate, l.help_translate, t::help_translate()),
+            (Target::PortNote, l.port_note, PORT_NOTE.to_string()),
         ] {
             let a = 0.6 + 0.4 * hover(t);
             let start = canvas.list.len();
@@ -1497,6 +1512,7 @@ impl MainMenu {
             "language" => l.language,
             "puzzle" => l.puzzle_play,
             "changelog" => l.changelog,
+            "port_note" => l.port_note,
             "resume" | "delete" | "rename" | "download" => {
                 if index >= self.games().len() {
                     return None;

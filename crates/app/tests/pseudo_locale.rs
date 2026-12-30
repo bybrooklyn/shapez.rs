@@ -38,12 +38,19 @@ fn key(shell: &mut Shell, k: Key) {
 /// Text upstream writes in English whatever the language (its markup).
 const UPSTREAM_ENGLISH: [&str; 1] = ["No mods are currently installed."];
 
+/// The port's own English text, which the original's translations have no
+/// entry for: the menu footer's unofficial-port note.
+const PORT_ENGLISH: [&str; 1] = [shapez_app::main_menu::PORT_NOTE];
+
 /// Whether `s` has no English word that should have been translated:
 /// single letters and `F1`-style keys, Roman numbers and the build's
 /// commit hash are not words.
 fn allowed(s: &str) -> bool {
     // Language names are each in their own language.
-    if UPSTREAM_ENGLISH.contains(&s) || translations::LANGUAGES.iter().any(|l| l.1 == s) {
+    if UPSTREAM_ENGLISH.contains(&s)
+        || PORT_ENGLISH.contains(&s)
+        || translations::LANGUAGES.iter().any(|l| l.1 == s)
+    {
         return true;
     }
     s.split(|c: char| !c.is_ascii_alphanumeric())
