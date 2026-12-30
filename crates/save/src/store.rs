@@ -508,8 +508,11 @@ fn write_game_file(
         return Err(StoreError::Io(tmp, e));
     }
     if fs::exists(path) {
+        // A copy, so that the save is there at every moment until the new
+        // one takes its place.
         let previous = backups.join("previous.shapez");
-        fs::rename(path, &previous).map_err(io_err(&previous))?;
+        let last = fs::read(path).map_err(io_err(path))?;
+        write_atomically(&previous, &last).map_err(io_err(&previous))?;
     } else if fs::exists(legacy) {
         let original = backups.join("original.bin");
         if fs::exists(&original) {

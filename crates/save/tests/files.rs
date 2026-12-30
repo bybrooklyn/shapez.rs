@@ -422,8 +422,8 @@ fn a_save_that_lost_a_block_falls_back_to_a_whole_backup() {
 }
 
 /// Where a crash can stop a save: with the new file half written under its
-/// temporary name, and between the old file moving to the backups and the
-/// new one taking its place.
+/// temporary name, or (in versions up to December 2026) between the old file
+/// moving to the backups and the new one taking its place.
 #[test]
 fn a_crash_while_saving_never_loses_the_old_save() {
     let dir = temp_dir("crash");

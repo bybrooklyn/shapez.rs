@@ -39,8 +39,8 @@ const CONTAINER: u32 = 2;
 const MARK: &[u8] = b"SAV";
 /// The bytes of a section before its data.
 const SECTION_HEAD: usize = 20;
-/// DEFLATE effort, 0-10. Beyond this, files get no smaller to speak of.
-const LEVEL: u8 = 7;
+/// DEFLATE effort, 0-10. More makes files no smaller to speak of.
+const LEVEL: u8 = 6;
 
 /// Whether `file` is one of these (with a bad spot in its first line, by
 /// the section after it).

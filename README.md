@@ -21,8 +21,11 @@ Tests below). Anything that still differs from CE is listed in
 ## Saves
 
 shapez.rs reads and writes CE's save version 1010. Its own games are stored
-as text, `savegame-{id}.shapez` in `~/.config/shapez.rs/saves` on Linux, with
-backups. CE's `.bin` saves open, import and export.
+as `savegame-{id}.shapez` in `~/.config/shapez.rs/saves` on Linux, with
+backups: compressed files (3 to 400 kB for the biggest factories tried), in
+blocks that each carry a checksum. Files from before December 30, 2026 were
+readable text; they still open, and `--text` (below) writes any save that
+way, which the game imports. CE's `.bin` saves open, import and export.
 
 ## Building
 
@@ -35,6 +38,9 @@ cargo run --release -p shapez-app -- --bench 30
 
 # repair a damaged save (writes NAME-repaired.shapez next to it)
 cargo run --release -p shapez-app -- --repair path/to/savegame.shapez
+
+# write a save out as readable text (NAME-text.shapez next to it)
+cargo run --release -p shapez-app -- --text path/to/savegame.shapez
 ```
 
 On Linux, controller support needs libudev's headers to build

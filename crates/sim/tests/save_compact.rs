@@ -2,9 +2,12 @@
 //! gives the dump back value for value, loading one gives the very world
 //! that loading the dump gives, and it is refused exactly when the dump is.
 
+use shapez_sim::building::{BuildingCode, try_building_data};
+use shapez_sim::color::Color;
+use shapez_sim::geometry::{Direction, Rotation, TileVec};
 use shapez_sim::save::compact::{Snapshot, Unread};
 use shapez_sim::save::{SaveExtras, Value};
-use shapez_sim::{World, bench};
+use shapez_sim::{Item, MetaBuilding, Shape, Variant, World, bench};
 
 /// Everything in a world, as text (the chunk index, a hash map, aside).
 pub fn everything(world: &World) -> String {
@@ -97,6 +100,108 @@ fn factories_load_the_same_either_way() {
         assert!(check(&factory(3, ticks), &SaveExtras::default()));
     }
     assert!(check(&factory(17, 650), &SaveExtras::default()));
+}
+
+/// Every kind of building at random, with belts wandering between them,
+/// items of many shapes and colors, signals, levers, and holes where
+/// buildings were removed: nothing like the benchmark's neat rows. The items
+/// are of `sorts` sorts.
+fn messy(buildings: usize, sorts: usize, seed: u64) -> World {
+    let mut random = Random(seed);
+    let mut world = World::new_game(seed as i64, 60.0, Default::default());
+    let side = ((buildings * 4) as f64).sqrt() as usize;
+    let codes: Vec<_> = (1..=64)
+        .filter(|&c| c != 26)
+        .filter_map(|c| try_building_data(BuildingCode(c)))
+        .collect();
+    let colors = ["u", "r", "g", "b", "y", "p", "c", "w"];
+    let part = |r: &mut Random| {
+        let shape = ["R", "C", "S", "W"][r.below(4)];
+        format!("{shape}{}", colors[r.below(8)])
+    };
+    let any_item = |r: &mut Random| {
+        if r.below(4) == 0 {
+            return Item::Color(Color::from_shortcode(b"rgbypcwu"[r.below(8)] as char).unwrap());
+        }
+        let layers: Vec<String> = (0..=r.below(4))
+            .map(|_| (0..4).map(|_| part(r)).collect())
+            .collect();
+        Item::Shape(Shape::parse(&layers.join(":")).unwrap())
+    };
+    let items: Vec<Item> = (0..sorts).map(|_| any_item(&mut random)).collect();
+    let item = |r: &mut Random| items[r.below(sorts)];
+    let rotations = [Rotation::R0, Rotation::R90, Rotation::R180, Rotation::R270];
+    while world.entities.len() < buildings {
+        let mut at = TileVec::new(
+            random.below(side) as i32 - side as i32 / 2,
+            random.below(side) as i32 - side as i32 / 2,
+        );
+        if random.below(3) == 0 {
+            // A belt that turns now and then.
+            let mut rotation = rotations[random.below(4)];
+            for _ in 0..random.below(60) {
+                world.place_building_like_player(
+                    MetaBuilding::Belt,
+                    at,
+                    rotation,
+                    Variant::Default,
+                );
+                at = at + Direction::Top.rotated(rotation).to_vector();
+                if random.below(6) == 0 {
+                    rotation = rotations[random.below(4)];
+                }
+            }
+        } else {
+            let data = codes[random.below(codes.len())];
+            let rotation = rotations[random.below(4)];
+            world.place_building_like_player(data.meta, at, rotation, data.variant);
+        }
+    }
+    let ids: Vec<_> = world.entities.iter().map(|e| e.uid).collect();
+    for &id in &ids {
+        if random.below(12) == 0 {
+            world.try_delete_building(id);
+        }
+    }
+    let speed = world.belt_progress_per_tick();
+    for round in 0..240 {
+        for &id in &ids {
+            if random.below(if round == 0 { 1 } else { 40 }) != 0 {
+                continue;
+            }
+            let it = item(&mut random);
+            if let Some(path) = world.belt_path_of_mut(id) {
+                path.try_accept_item(it, speed);
+            }
+            let Some(e) = world.entities.get_mut(id) else {
+                continue;
+            };
+            if let Some(signal) = &mut e.constant_signal {
+                *signal = Some(it);
+            }
+            if let Some(on) = &mut e.lever {
+                *on = !*on;
+            }
+            if let Some(storage) = &mut e.storage
+                && storage.can_accept_item(&it)
+            {
+                storage.take_item(it);
+            }
+        }
+        world.tick();
+    }
+    world
+}
+
+#[test]
+fn messy_factories_load_the_same_either_way() {
+    let mut seen = std::collections::BTreeSet::new();
+    for (n, sorts, seed) in [(300, 5, 1), (900, 30, 2), (900, 5000, 3), (9000, 100, 4)] {
+        let world = messy(n, sorts, seed);
+        seen.extend(world.entities.iter().map(|e| e.static_map.code.0));
+        assert!(check(&world, &SaveExtras::default()), "seed {seed}");
+    }
+    assert!(seen.len() > 45, "only {} kinds of buildings", seen.len());
 }
 
 /// A game with something wrong in it: both loaders take it or both refuse.
