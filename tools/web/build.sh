@@ -31,7 +31,9 @@ cp -r crates/render/assets/res_raw/sounds/music "$out/music"
 # crates/render/build.rs, which lists the files), fetched by the page once
 # the game has started or when it's needed.
 rm -rf "$out/res" "$out/res_raw" "$out/translations"
-list=$(ls -t target/wasm32-unknown-unknown/browser/build/shapez-render-*/out/web_files.txt | head -n 1)
+# (In `shapez-render-HASH/out`, or `shapez-render/HASH/out` with newer Cargos.)
+list=$(find target/wasm32-unknown-unknown/browser/build -path '*/shapez-render*/out/web_files.txt' \
+  -exec ls -t {} + | head -n 1)
 while IFS=$'\t' read -r name file; do
   mkdir -p "$out/$(dirname "$name")"
   cp "$file" "$out/$name"
