@@ -12,6 +12,7 @@ pub mod image;
 pub mod resources;
 pub mod scene;
 pub mod shapes;
+pub mod sprite_pack;
 pub mod strings;
 pub mod text;
 pub mod translations;

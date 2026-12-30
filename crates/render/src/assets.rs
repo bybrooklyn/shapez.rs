@@ -2,9 +2,9 @@
 //! items and glyphs added to it as they are first drawn.
 //!
 //! Sprites come from upstream's `res_raw/sprites` and `res/ui` (GPL-3.0
-//! like this project), built into the binary ([`crate::resources`]).
-//! They're drawn at 192 pixels per tile upstream and packed here at half
-//! that, with mipmaps.
+//! like this project). They're drawn at 192 pixels per tile upstream and
+//! packed here at half that, with mipmaps; the binary holds them shrunk
+//! already ([`crate::sprite_pack`]).
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -16,6 +16,7 @@ use crate::bg_video::BgVideo;
 use crate::image::{GifFrame, Image, ImageError};
 use crate::resources::Resources;
 use crate::shapes::{ItemTheme, rasterize_shape_themed};
+use crate::sprite_pack::Sprite;
 use crate::text::Font;
 
 /// Atlas size and mip levels.
@@ -220,7 +221,8 @@ pub struct Assets {
     resources: Resources,
     /// The sprites from upstream's atlas, with how much smaller its 0.25
     /// atlas has them and their packed size. Their pixels are read again
-    /// from `resources` when the setting changes rather than kept (8 MB).
+    /// (from the pack or `resources`) when the setting changes rather than
+    /// kept (8 MB).
     lq_scales: Vec<(String, u32, u32, u32)>,
     /// Whether they are drawn at that resolution now.
     low_quality: bool,
@@ -304,105 +306,126 @@ fn load(res: &Resources, rel: &str, scale_to: Option<(u32, u32)>) -> Result<Imag
     })
 }
 
+/// Every static sprite made from CE's files in `res`, at the size and in
+/// the order the atlas packs them (what `res/sprites.pack` holds ready).
+pub fn static_sprites(res: &Resources) -> Result<Vec<Sprite>, ImageError> {
+    let sprite = |rel: String, scale_to| load(res, &format!("res_raw/sprites/{rel}"), scale_to);
+    // Largest first packs best.
+    let mut images = Vec::new();
+    // `atlas0_lq`: upstream's sprites at 0.25 of their 192 px per tile,
+    // as a fraction of the size packed here (the res/ui icons are not
+    // in its atlas).
+    let mut lq_scales: Vec<(String, u32)> = Vec::new();
+    for name in BUILDING_SPRITES {
+        let image = sprite(format!("buildings/{name}.png"), None)?;
+        // 192 px per tile upstream.
+        let w = image.width * SPRITE_TILE_PX / 192;
+        let h = image.height * SPRITE_TILE_PX / 192;
+        images.push((format!("buildings/{name}"), image.resized(w, h)));
+        lq_scales.push((format!("buildings/{name}"), 2));
+    }
+    // Placement previews (`sprites/blueprints/*.png`), same names.
+    for name in BUILDING_SPRITES.iter().filter(|n| **n != "hub") {
+        let image = sprite(format!("blueprints/{name}.png"), None)?;
+        let w = image.width * SPRITE_TILE_PX / 192;
+        let h = image.height * SPRITE_TILE_PX / 192;
+        images.push((format!("blueprints/{name}"), image.resized(w, h)));
+        lq_scales.push((format!("blueprints/{name}"), 2));
+    }
+    for dir in ["forward", "left", "right"] {
+        for i in 0..BELT_ANIM_COUNT {
+            images.push((
+                format!("belt/{dir}_{i}"),
+                sprite(
+                    format!("belt/built/{dir}_{i}.png"),
+                    Some((SPRITE_TILE_PX, SPRITE_TILE_PX)),
+                )?,
+            ));
+            lq_scales.push((format!("belt/{dir}_{i}"), 2));
+        }
+    }
+    for color in Color::ALL {
+        let image = sprite(format!("colors/{}.png", color.name()), None)?;
+        images.push((format!("colors/{}", color.name()), image));
+        lq_scales.push((format!("colors/{}", color.name()), 4));
+    }
+    for name in MISC_SPRITES {
+        let image = sprite(format!("misc/{name}.png"), None)?;
+        let (w, h) = (image.width / 2, image.height / 2);
+        images.push((format!("misc/{name}"), image.resized(w.max(1), h.max(1))));
+        lq_scales.push((format!("misc/{name}"), 2));
+    }
+    for name in WIRE_TILE_SPRITES {
+        let image = sprite(
+            format!("wires/{name}.png"),
+            Some((SPRITE_TILE_PX, SPRITE_TILE_PX)),
+        )?;
+        images.push((format!("wires/{name}"), image));
+        lq_scales.push((format!("wires/{name}"), 2));
+    }
+    for name in WIRE_SMALL_SPRITES {
+        let image = sprite(format!("wires/{name}.png"), None)?;
+        images.push((format!("wires/{name}"), image));
+    }
+    for name in BUILDING_ICONS {
+        let rel = format!("res/ui/building_icons/{name}.png");
+        images.push((format!("icons/{name}"), load(res, &rel, Some((64, 64)))?));
+    }
+    for name in UI_ICONS {
+        let rel = format!("res/ui/icons/{name}.png");
+        images.push((format!("ui/{name}"), load(res, &rel, Some((64, 64)))?));
+    }
+    let locked = load(res, "res/ui/locked_building.png", Some((64, 64)))?;
+    images.push(("icons/locked".into(), locked));
+    images.push(("ui/dot".into(), dot_image(64)));
+    images.push(("ui/lock_arrow".into(), lock_arrow_image(48)));
+    images.sort_by_key(|(_, i)| std::cmp::Reverse((i.height, i.width)));
+    Ok(images
+        .into_iter()
+        .map(|(key, image)| Sprite {
+            lq: lq_scales
+                .iter()
+                .find(|(k, _)| *k == key)
+                .map_or(0, |(_, scale)| *scale),
+            key,
+            image,
+        })
+        .collect())
+}
+
 impl Assets {
     /// Loads every sprite from a shapez CE checkout at `upstream`.
     pub fn load(upstream: &Path) -> Result<Assets, ImageError> {
         Assets::load_from(Resources::Dir(upstream.to_path_buf()))
     }
 
-    /// Loads every sprite from `res`.
+    /// Loads every sprite from `res`: the built-in ones come packed and
+    /// shrunk already ([`crate::sprite_pack`]).
     pub fn load_from(res: Resources) -> Result<Assets, ImageError> {
+        let sprites = match &res {
+            Resources::Embedded => {
+                crate::sprite_pack::built_in().map_err(|message| ImageError {
+                    path: "res/sprites.pack".into(),
+                    message,
+                })?
+            }
+            Resources::Dir(_) => static_sprites(&res)?,
+        };
         let mut atlas = Atlas::new(ATLAS_SIZE, ATLAS_MIPS);
-        let sprite =
-            |rel: String, scale_to| load(&res, &format!("res_raw/sprites/{rel}"), scale_to);
         let white = atlas
             .insert("white", &Image::filled(8, 8, [255; 4]))
             .expect("atlas room");
-        let add = |atlas: &mut Atlas, key: String, image: Image| {
-            atlas
-                .insert(&key, &image)
-                .expect("the atlas holds every sprite");
-        };
-        // Largest first packs best.
-        let mut images = Vec::new();
-        // `atlas0_lq`: upstream's sprites at 0.25 of their 192 px per tile,
-        // as a fraction of the size packed here (the res/ui icons are not
-        // in its atlas).
-        let mut lq_scales: Vec<(String, u32)> = Vec::new();
-        let mut lq_sources = Vec::new();
-        for name in BUILDING_SPRITES {
-            let image = sprite(format!("buildings/{name}.png"), None)?;
-            // 192 px per tile upstream.
-            let w = image.width * SPRITE_TILE_PX / 192;
-            let h = image.height * SPRITE_TILE_PX / 192;
-            images.push((format!("buildings/{name}"), image.resized(w, h)));
-            lq_scales.push((format!("buildings/{name}"), 2));
-        }
-        // Placement previews (`sprites/blueprints/*.png`), same names.
-        for name in BUILDING_SPRITES.iter().filter(|n| **n != "hub") {
-            let image = sprite(format!("blueprints/{name}.png"), None)?;
-            let w = image.width * SPRITE_TILE_PX / 192;
-            let h = image.height * SPRITE_TILE_PX / 192;
-            images.push((format!("blueprints/{name}"), image.resized(w, h)));
-            lq_scales.push((format!("blueprints/{name}"), 2));
-        }
-        for dir in ["forward", "left", "right"] {
-            for i in 0..BELT_ANIM_COUNT {
-                images.push((
-                    format!("belt/{dir}_{i}"),
-                    sprite(
-                        format!("belt/built/{dir}_{i}.png"),
-                        Some((SPRITE_TILE_PX, SPRITE_TILE_PX)),
-                    )?,
-                ));
-                lq_scales.push((format!("belt/{dir}_{i}"), 2));
-            }
-        }
-        for color in Color::ALL {
-            let image = sprite(format!("colors/{}.png", color.name()), None)?;
-            images.push((format!("colors/{}", color.name()), image));
-            lq_scales.push((format!("colors/{}", color.name()), 4));
-        }
-        for name in MISC_SPRITES {
-            let image = sprite(format!("misc/{name}.png"), None)?;
-            let (w, h) = (image.width / 2, image.height / 2);
-            images.push((format!("misc/{name}"), image.resized(w.max(1), h.max(1))));
-            lq_scales.push((format!("misc/{name}"), 2));
-        }
-        for name in WIRE_TILE_SPRITES {
-            let image = sprite(
-                format!("wires/{name}.png"),
-                Some((SPRITE_TILE_PX, SPRITE_TILE_PX)),
-            )?;
-            images.push((format!("wires/{name}"), image));
-            lq_scales.push((format!("wires/{name}"), 2));
-        }
         let mut wires_preview_mask = Image::new(1, 1);
-        for name in WIRE_SMALL_SPRITES {
-            let image = sprite(format!("wires/{name}.png"), None)?;
-            if *name == "wires_preview" {
-                wires_preview_mask = image.clone();
+        let mut lq_scales = Vec::new();
+        for s in sprites {
+            atlas
+                .insert(&s.key, &s.image)
+                .expect("the atlas holds every sprite");
+            if s.lq > 0 {
+                lq_scales.push((s.key, s.lq, s.image.width, s.image.height));
+            } else if s.key == "wires/wires_preview" {
+                wires_preview_mask = s.image;
             }
-            images.push((format!("wires/{name}"), image));
-        }
-        for name in BUILDING_ICONS {
-            let rel = format!("res/ui/building_icons/{name}.png");
-            images.push((format!("icons/{name}"), load(&res, &rel, Some((64, 64)))?));
-        }
-        for name in UI_ICONS {
-            let rel = format!("res/ui/icons/{name}.png");
-            images.push((format!("ui/{name}"), load(&res, &rel, Some((64, 64)))?));
-        }
-        let locked = load(&res, "res/ui/locked_building.png", Some((64, 64)))?;
-        images.push(("icons/locked".into(), locked));
-        images.push(("ui/dot".into(), dot_image(64)));
-        images.push(("ui/lock_arrow".into(), lock_arrow_image(48)));
-        images.sort_by_key(|(_, i)| std::cmp::Reverse((i.height, i.width)));
-        for (key, image) in images {
-            if let Some((_, scale)) = lq_scales.iter().find(|(k, _)| *k == key) {
-                lq_sources.push((key.clone(), *scale, image.width, image.height));
-            }
-            add(&mut atlas, key, image);
         }
         atlas.seal_static();
         Ok(Assets {
@@ -420,7 +443,7 @@ impl Assets {
             indexed_glyphs: HashMap::new(),
             gif: None,
             blocking_loads: cfg!(target_arch = "wasm32"),
-            lq_scales: lq_sources,
+            lq_scales,
             low_quality: false,
             wires_preview_mask,
         })
@@ -434,10 +457,20 @@ impl Assets {
             return;
         }
         self.low_quality = on;
+        let built_in = match self.resources {
+            Resources::Embedded => crate::sprite_pack::built_in().unwrap_or_default(),
+            Resources::Dir(_) => Vec::new(),
+        };
+        let mut built_in: HashMap<String, Image> =
+            built_in.into_iter().map(|s| (s.key, s.image)).collect();
         for (key, scale, w, h) in &self.lq_scales {
             let (w, h, scale) = (*w, *h, *scale);
-            let Ok(image) = load(&self.resources, &lq_source(key), Some((w, h))) else {
-                continue;
+            let image = match built_in.remove(key) {
+                Some(image) => image,
+                None => match load(&self.resources, &lq_source(key), Some((w, h))) {
+                    Ok(image) => image,
+                    Err(_) => continue,
+                },
             };
             if on {
                 // Level 0 becomes the 0.25 atlas's sprite drawn larger;
@@ -1001,6 +1034,20 @@ fn lock_arrow_image(dims: u32) -> Image {
 mod tests {
     use super::*;
 
+    /// `res/sprites.pack` is what CE's files give today, pixel for pixel.
+    /// If this fails after a change to a sprite or to how they're shrunk,
+    /// run `tools/assets/sprites.sh`.
+    #[test]
+    fn the_sprite_pack_holds_upstreams_files() {
+        let fresh = static_sprites(&Resources::Dir(resource_dir())).expect("CE's files");
+        let pack = crate::sprite_pack::built_in().expect("the pack");
+        assert_eq!(pack.len(), fresh.len());
+        for (p, f) in pack.iter().zip(&fresh) {
+            assert_eq!((&p.key, p.lq), (&f.key, f.lq));
+            assert!(p.image == f.image, "{} differs", p.key);
+        }
+    }
+
     #[test]
     fn low_quality_sprites_read_back_the_pixels_that_were_packed() {
         let mut assets = Assets::load_default().expect("sprites load");
@@ -1008,7 +1055,8 @@ mod tests {
         assert!(!assets.lq_scales.is_empty());
         for (key, _, w, h) in &assets.lq_scales {
             let region = assets.atlas.get(key).expect("packed");
-            let image = load(&assets.resources, &lq_source(key), Some((*w, *h)))
+            let files = Resources::Dir(resource_dir());
+            let image = load(&files, &lq_source(key), Some((*w, *h)))
                 .unwrap_or_else(|e| panic!("{key}: {e:?}"));
             assert_eq!((image.width, image.height), (region.w, region.h), "{key}");
             // The upload whose padded image holds the region.
