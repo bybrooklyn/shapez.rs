@@ -15,6 +15,8 @@
 //! insertion order (`chunksById` is a JS `Map`).
 
 use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hasher};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::entity::EntityId;
 use crate::geometry::TileRect;
@@ -39,6 +41,33 @@ impl Layer {
     }
 }
 
+/// A number no other change of any map has had, larger than all before it.
+fn next_stamp() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Hashes chunk coordinates by multiplying them (they are small integers
+/// close together, looked up many times a frame).
+#[derive(Default, Clone, Copy)]
+struct ChunkHasher(u64);
+
+impl Hasher for ChunkHasher {
+    fn finish(&self) -> u64 {
+        self.0.rotate_left(26)
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.write_i32(i32::from(b));
+        }
+    }
+    fn write_i32(&mut self, n: i32) {
+        self.0 = (self.0 ^ u64::from(n as u32))
+            .wrapping_mul(0x9e37_79b9_7f4a_7c15)
+            .rotate_left(5);
+    }
+}
+
 type Grid = [[Option<EntityId>; MAP_CHUNK_SIZE]; MAP_CHUNK_SIZE];
 
 /// One 16x16 chunk (`MapChunk`).
@@ -60,6 +89,7 @@ pub struct MapChunk {
     pub contained_regular: Vec<EntityId>,
     /// `containedEntitiesByLayer.wires`.
     pub contained_wires: Vec<EntityId>,
+    stamp: u64,
 }
 
 impl MapChunk {
@@ -77,7 +107,15 @@ impl MapChunk {
             contained_entities: Vec::new(),
             contained_regular: Vec::new(),
             contained_wires: Vec::new(),
+            stamp: next_stamp(),
         }
+    }
+
+    /// Changes whenever a building in the chunk is placed, removed, turned
+    /// or takes another variant, to a number no chunk of any map has had
+    /// before: what was drawn for one stamp needn't be worked out again.
+    pub fn stamp(&self) -> u64 {
+        self.stamp
     }
 
     fn local(&self, world_x: i32, world_y: i32) -> (usize, usize) {
@@ -114,7 +152,7 @@ impl MapChunk {
 
     /// `setLayerContentFromWorldCords`. Panics like upstream's assertion when
     /// writing an entity onto an occupied tile.
-    pub fn set_layer_content(
+    fn set_layer_content(
         &mut self,
         world_x: i32,
         world_y: i32,
@@ -165,7 +203,9 @@ pub(crate) fn fast_array_delete_value_if_contained<T: PartialEq>(array: &mut Vec
 pub struct BaseMap {
     pub seed: i64,
     chunks: Vec<MapChunk>,
-    chunk_index: HashMap<(i32, i32), usize>,
+    chunk_index: HashMap<(i32, i32), usize, BuildHasherDefault<ChunkHasher>>,
+    chunks_stamp: u64,
+    buildings_stamp: u64,
 }
 
 impl BaseMap {
@@ -173,8 +213,30 @@ impl BaseMap {
         BaseMap {
             seed,
             chunks: Vec::new(),
-            chunk_index: HashMap::new(),
+            chunk_index: HashMap::default(),
+            chunks_stamp: next_stamp(),
+            buildings_stamp: next_stamp(),
         }
+    }
+
+    /// The largest [`MapChunk::stamp`] so far or more: while it stays, no
+    /// chunk was made and none changed.
+    pub fn stamp(&self) -> u64 {
+        self.chunks_stamp.max(self.buildings_stamp)
+    }
+
+    /// Like [`BaseMap::stamp`], but making a chunk leaves it: while it
+    /// stays, the buildings and so the belt paths are the same ones.
+    pub fn buildings_stamp(&self) -> u64 {
+        self.buildings_stamp
+    }
+
+    /// Tells the chunk at a tile that the building there was turned or
+    /// took another variant in place.
+    pub(crate) fn building_changed(&mut self, tile_x: i32, tile_y: i32) {
+        let stamp = next_stamp();
+        self.buildings_stamp = stamp;
+        self.chunk_at_tile_or_create(tile_x, tile_y).stamp = stamp;
     }
 
     /// All chunks, in creation order (upstream `chunksById` iteration order).
@@ -194,7 +256,9 @@ impl BaseMap {
         let index = match self.chunk_index.get(&(chunk_x, chunk_y)) {
             Some(&i) => i,
             None => {
-                self.chunks.push(MapChunk::new(self.seed, chunk_x, chunk_y));
+                let chunk = MapChunk::new(self.seed, chunk_x, chunk_y);
+                self.chunks_stamp = chunk.stamp;
+                self.chunks.push(chunk);
                 let i = self.chunks.len() - 1;
                 self.chunk_index.insert((chunk_x, chunk_y), i);
                 i
@@ -251,10 +315,12 @@ impl BaseMap {
         for dx in 0..bounds.w {
             for dy in 0..bounds.h {
                 let (x, y) = (bounds.x + dx, bounds.y + dy);
-                self.chunk_at_tile_or_create(x, y)
-                    .set_layer_content(x, y, Some(entity), layer);
+                let chunk = self.chunk_at_tile_or_create(x, y);
+                chunk.set_layer_content(x, y, Some(entity), layer);
+                chunk.stamp = next_stamp();
             }
         }
+        self.buildings_stamp = next_stamp();
     }
 
     /// `removeStaticEntity`: clears every tile of the entity's bounds.
@@ -262,10 +328,12 @@ impl BaseMap {
         for dx in 0..bounds.w {
             for dy in 0..bounds.h {
                 let (x, y) = (bounds.x + dx, bounds.y + dy);
-                self.chunk_at_tile_or_create(x, y)
-                    .set_layer_content(x, y, None, layer);
+                let chunk = self.chunk_at_tile_or_create(x, y);
+                chunk.set_layer_content(x, y, None, layer);
+                chunk.stamp = next_stamp();
             }
         }
+        self.buildings_stamp = next_stamp();
     }
 }
 
@@ -297,6 +365,41 @@ mod tests {
         }
         assert!(map.chunks().iter().all(|c| c.contained_entities.is_empty()));
         assert_eq!(map.layer_content_xy(1000, 1000, Layer::Regular), None);
+    }
+
+    #[test]
+    fn stamps_change_with_the_buildings_and_only_where_they_are() {
+        let mut map = BaseMap::new(1);
+        map.chunk_or_create(0, 0);
+        map.chunk_or_create(1, 0);
+        let stamps = |m: &BaseMap| [0, 1].map(|x| m.chunk(x, 0).unwrap().stamp());
+        let (before, all, buildings) = (stamps(&map), map.stamp(), map.buildings_stamp());
+        // Another chunk made: neither these nor the buildings change.
+        map.chunk_or_create(5, 5);
+        assert_eq!((stamps(&map), map.buildings_stamp()), (before, buildings));
+        assert_ne!(map.stamp(), all);
+        // A building placed, turned and removed: a new stamp each time, in
+        // its chunk only.
+        let tile = TileRect::new(3, 3, 1, 1);
+        let mut seen = vec![before[0]];
+        let steps: [fn(&mut BaseMap, TileRect); 3] = [
+            |m, t| m.place_static_entity(EntityId(1), t, Layer::Regular),
+            |m, t| m.building_changed(t.x, t.y),
+            |m, t| m.remove_static_entity(t, Layer::Regular),
+        ];
+        for step in steps {
+            let buildings = map.buildings_stamp();
+            step(&mut map, tile);
+            let now = stamps(&map);
+            assert!(!seen.contains(&now[0]));
+            assert_eq!(now[1], before[1]);
+            assert_ne!(map.buildings_stamp(), buildings);
+            assert!(map.stamp() >= now[0]);
+            seen.push(now[0]);
+        }
+        // Another map never repeats one.
+        let mut other = BaseMap::new(1);
+        assert!(!seen.contains(&other.chunk_or_create(0, 0).stamp()));
     }
 
     #[test]

@@ -7,6 +7,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
+use crate::hash::FastMap;
 use crate::image::Image;
 
 /// The game font: upstream's `GameFont.woff2` is Barlow Regular (SIL Open
@@ -104,6 +105,35 @@ pub struct Font {
     /// Lines laid out by [`Font::layout`], by text and pixel size, and the
     /// [`crate::fallback::generation`] they were laid out with.
     layouts: Mutex<(u64, Layouts)>,
+    /// Kerning by pair and size, and advances by character and size: asked
+    /// for with every line of text of every frame, and read out of the
+    /// font's tables each time otherwise.
+    kerns: Mutex<FastMap<(char, char, u32), f32>>,
+    advances: Mutex<FastMap<(char, u32), f32>>,
+    /// The ASCII characters [`Font::needs_layout`] needn't look up.
+    plain: [bool; 128],
+}
+
+/// The most of either kept (world text takes a new size with every step of
+/// the zoom).
+const MAX_KEPT_METRICS: usize = 1 << 14;
+
+/// What `map` holds for `key`, worked out by `make` the first time.
+fn kept<K: std::hash::Hash + Eq>(
+    map: &Mutex<FastMap<K, f32>>,
+    key: K,
+    make: impl FnOnce() -> f32,
+) -> f32 {
+    let mut map = map.lock().unwrap();
+    if let Some(&v) = map.get(&key) {
+        return v;
+    }
+    if map.len() >= MAX_KEPT_METRICS {
+        map.clear();
+    }
+    let v = make();
+    map.insert(key, v);
+    v
 }
 
 /// Laid-out lines by text and pixel size (`f32::to_bits`).
@@ -267,14 +297,19 @@ impl Default for Font {
 
 impl Font {
     pub fn new() -> Font {
-        Font {
+        let mut font = Font {
             font: fontdue::Font::from_bytes(GAME_FONT, fontdue::FontSettings::default())
                 .expect("game font"),
             fallback: fontdue::Font::from_bytes(FALLBACK_FONT, fontdue::FontSettings::default())
                 .expect("fallback font"),
             kerning: GposKerning::new(GAME_FONT),
             layouts: Mutex::new((0, HashMap::new())),
-        }
+            kerns: Mutex::default(),
+            advances: Mutex::default(),
+            plain: [false; 128],
+        };
+        font.plain = std::array::from_fn(|c| !font.char_needs_layout(c as u8 as char));
+        font
     }
 
     /// The face (as in [`Placed::face`]) that draws `c`: the game font,
@@ -306,12 +341,17 @@ impl Font {
     /// Whether `text` needs [`Font::layout`]: it has characters the game
     /// font and the arrows lack, or right-to-left ones.
     pub fn needs_layout(&self, text: &str) -> bool {
-        text.chars().any(|c| {
-            is_rtl(c)
-                || (!c.is_control()
-                    && self.font.lookup_glyph_index(c) == 0
-                    && self.fallback.lookup_glyph_index(c) == 0)
+        text.chars().any(|c| match self.plain.get(c as usize) {
+            Some(true) => false,
+            _ => self.char_needs_layout(c),
         })
+    }
+
+    fn char_needs_layout(&self, c: char) -> bool {
+        is_rtl(c)
+            || (!c.is_control()
+                && self.font.lookup_glyph_index(c) == 0
+                && self.fallback.lookup_glyph_index(c) == 0)
     }
 
     /// `text` at `px` as a browser lays out a line of `dir="ltr"` text: the
@@ -476,6 +516,12 @@ impl Font {
 
     /// Kerning between two characters at `px`.
     pub fn kern(&self, a: char, b: char, px: f32) -> f32 {
+        kept(&self.kerns, (a, b, px.to_bits()), || {
+            self.read_kern(a, b, px)
+        })
+    }
+
+    fn read_kern(&self, a: char, b: char, px: f32) -> f32 {
         if !std::ptr::eq(self.face(a), &self.font) || !std::ptr::eq(self.face(b), &self.font) {
             return 0.0;
         }
@@ -486,7 +532,9 @@ impl Font {
     pub fn advance(&self, c: char, px: f32, _bold: bool) -> f32 {
         // Fake bold keeps the advance (canvas text upstream measures the
         // same bold or not).
-        self.face(c).metrics(c, px).advance_width
+        kept(&self.advances, (c, px.to_bits()), || {
+            self.face(c).metrics(c, px).advance_width
+        })
     }
 
     /// The width of `text` at `px`.

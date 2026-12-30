@@ -185,23 +185,49 @@ impl Image {
         let w = self.width.div_ceil(2).max(1);
         let h = self.height.div_ceil(2).max(1);
         let mut out = Image::new(w, h);
-        for y in 0..h {
-            for x in 0..w {
+        let (sw, sh) = (self.width as usize, self.height as usize);
+        if sw == 0 || sh == 0 {
+            return out;
+        }
+        let row = |y: usize| &self.data[y * sw * 4..][..sw * 4];
+        for (y, to) in out.data.chunks_exact_mut(w as usize * 4).enumerate() {
+            let top = row(2 * y);
+            // Pixels with four under them, a row at a time (the compiler
+            // does several at once).
+            let whole = if 2 * y + 1 < sh {
+                let bottom = row(2 * y + 1);
+                for ((o, t), b) in to
+                    .chunks_exact_mut(4)
+                    .zip(top.chunks_exact(8))
+                    .zip(bottom.chunks_exact(8))
+                {
+                    for c in 0..4 {
+                        let sum = u16::from(t[c])
+                            + u16::from(t[c + 4])
+                            + u16::from(b[c])
+                            + u16::from(b[c + 4]);
+                        o[c] = ((sum + 2) / 4) as u8;
+                    }
+                }
+                sw / 2
+            } else {
+                0
+            };
+            // The last column or row of an odd size: two, or one.
+            for x in whole..w as usize {
                 let mut sum = [0u32; 4];
                 let mut n = 0;
                 for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
                     let (sx, sy) = (x * 2 + dx, y * 2 + dy);
-                    if sx < self.width && sy < self.height {
-                        let i = ((sy * self.width + sx) * 4) as usize;
-                        for c in 0..4 {
-                            sum[c] += self.data[i + c] as u32;
+                    if sx < sw && sy < sh {
+                        for (s, v) in sum.iter_mut().zip(&row(sy)[sx * 4..][..4]) {
+                            *s += u32::from(*v);
                         }
                         n += 1;
                     }
                 }
-                let o = ((y * w + x) * 4) as usize;
                 for c in 0..4 {
-                    out.data[o + c] = ((sum[c] + n / 2) / n) as u8;
+                    to[x * 4 + c] = ((sum[c] + n / 2) / n) as u8;
                 }
             }
         }
@@ -571,6 +597,33 @@ pub fn premultiply(r: u8, g: u8, b: u8, a: u8) -> [u8; 4] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn half_is_the_mean_of_the_pixels_under_each() {
+        for (w, h) in [(1, 1), (1, 6), (7, 1), (8, 8), (9, 6), (6, 9), (33, 17)] {
+            let mut image = Image::new(w, h);
+            for (i, v) in image.data.iter_mut().enumerate() {
+                *v = (i * 7919 % 251) as u8;
+            }
+            let half = image.half();
+            assert_eq!((half.width, half.height), (w.div_ceil(2), h.div_ceil(2)));
+            for y in 0..half.height {
+                for x in 0..half.width {
+                    let under: Vec<_> = [(0, 0), (1, 0), (0, 1), (1, 1)]
+                        .into_iter()
+                        .map(|(dx, dy)| (2 * x + dx, 2 * y + dy))
+                        .filter(|&(sx, sy)| sx < w && sy < h)
+                        .map(|(sx, sy)| image.pixel(sx, sy))
+                        .collect();
+                    let n = under.len() as u32;
+                    let mean = std::array::from_fn(|c| {
+                        ((under.iter().map(|p| u32::from(p[c])).sum::<u32>() + n / 2) / n) as u8
+                    });
+                    assert_eq!(half.pixel(x, y), mean, "{w}x{h} at {x},{y}");
+                }
+            }
+        }
+    }
 
     #[test]
     fn cover_fills_the_box_and_cuts_the_overflow_evenly() {

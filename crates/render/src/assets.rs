@@ -13,6 +13,7 @@ use shapez_sim::{Color, Shape};
 
 use crate::atlas::{Atlas, Region};
 use crate::bg_video::BgVideo;
+use crate::hash::FastMap;
 use crate::image::{GifFrame, Image, ImageError};
 use crate::resources::Resources;
 use crate::shapes::{ItemTheme, rasterize_shape_themed};
@@ -201,14 +202,23 @@ pub struct Assets {
     pub atlas: Atlas,
     pub font: Font,
     white: Region,
-    shapes: HashMap<(Shape, u32, ItemTheme), Region>,
+    /// The belts' animation: `belt/forward_N`, `belt/left_N`,
+    /// `belt/right_N`.
+    pub belts: [[Region; BELT_ANIM_COUNT]; 3],
+    /// `colors/NAME`, in [`Color::ALL`]'s order.
+    colors: [Region; Color::ALL.len()],
+    /// `wires/boolean_false` and `wires/boolean_true`.
+    booleans: [Region; 2],
+    shapes: FastMap<(Shape, u32, ItemTheme), Region>,
+    /// The shape last asked for: a belt's items are mostly the same one.
+    last_shape: Option<(Shape, u32, ItemTheme, Region)>,
     /// `THEME.items`, which shapes are drawn with.
     pub item_theme: ItemTheme,
     /// What [`Assets::versioned`] last drew under each key, and when.
     versions: HashMap<String, (u64, u64)>,
-    glyphs: HashMap<GlyphKey<char>, Option<Glyph>>,
+    glyphs: FastMap<GlyphKey<char>, Option<Glyph>>,
     /// Laid-out glyphs: face, glyph id, size, bold, luminance.
-    indexed_glyphs: HashMap<GlyphKey<(u16, u16)>, Option<Glyph>>,
+    indexed_glyphs: FastMap<GlyphKey<(u16, u16)>, Option<Glyph>>,
     /// The animated GIF last asked for, its frames already scaled and
     /// clipped: `(key, frames, frame in the atlas slot, atlas generation)`.
     /// The animated GIF last asked for: its path, its frames as decoded,
@@ -405,19 +415,28 @@ impl Assets {
             add(&mut atlas, key, image);
         }
         atlas.seal_static();
+        let packed = |key: String| atlas.get(&key).expect("a sprite just packed");
+        let belts = ["forward", "left", "right"]
+            .map(|dir| std::array::from_fn(|i| packed(format!("belt/{dir}_{i}"))));
+        let colors = Color::ALL.map(|c| packed(format!("colors/{}", c.name())));
+        let booleans = ["false", "true"].map(|b| packed(format!("wires/boolean_{b}")));
         Ok(Assets {
             atlas,
             font: Font::new(),
             white,
-            shapes: HashMap::new(),
+            belts,
+            colors,
+            booleans,
+            shapes: FastMap::default(),
+            last_shape: None,
             item_theme: ItemTheme::LIGHT,
             versions: HashMap::new(),
             pool: HashMap::new(),
             pool_frame: 0,
             pool_generation: 0,
             resources: res,
-            glyphs: HashMap::new(),
-            indexed_glyphs: HashMap::new(),
+            glyphs: FastMap::default(),
+            indexed_glyphs: FastMap::default(),
             gif: None,
             blocking_loads: cfg!(target_arch = "wasm32"),
             lq_scales: lq_sources,
@@ -475,6 +494,16 @@ impl Assets {
             .unwrap_or_else(|| panic!("no sprite {key:?}"))
     }
 
+    /// `colors/NAME`.
+    pub fn color(&self, color: Color) -> Region {
+        self.colors[color as usize]
+    }
+
+    /// `wires/boolean_true` or `wires/boolean_false`.
+    pub fn boolean(&self, value: bool) -> Region {
+        self.booleans[usize::from(value)]
+    }
+
     /// Call once per frame before drawing: makes room when the dynamic part
     /// of the atlas is nearly full, so no region in use goes stale mid-frame.
     pub fn begin_frame(&mut self) {
@@ -487,8 +516,14 @@ impl Assets {
     pub fn shape(&mut self, shape: &Shape, px: f32) -> Region {
         let size = (px.ceil() as u32).clamp(16, 512).next_power_of_two();
         let theme = self.item_theme;
-        if let Some(r) = self.shapes.get(&(*shape, size, theme)) {
+        if let Some((s, z, t, r)) = &self.last_shape
+            && (*z, s, t) == (size, shape, &theme)
+        {
             return *r;
+        }
+        if let Some(&r) = self.shapes.get(&(*shape, size, theme)) {
+            self.last_shape = Some((*shape, size, theme, r));
+            return r;
         }
         let image = rasterize_shape_themed(shape, size, &theme);
         let key = format!(
@@ -732,6 +767,7 @@ impl Assets {
     fn reset_dynamic(&mut self) {
         self.atlas.reset_dynamic();
         self.shapes.clear();
+        self.last_shape = None;
         self.glyphs.clear();
         self.indexed_glyphs.clear();
     }

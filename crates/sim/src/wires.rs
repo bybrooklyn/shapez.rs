@@ -541,6 +541,7 @@ impl World {
                         MetaBuilding::Wire.update_variants(entity, rotation_variant, variant);
                         entity.static_map.code =
                             code_from_building_data(MetaBuilding::Wire, variant, rotation_variant);
+                        self.map.building_changed(x, y);
                         self.on_entity_changed(id);
                     }
                 }
