@@ -206,21 +206,32 @@ impl World {
                 if slot.progress < 1.0 {
                     continue;
                 }
-                let (belt_path, dest_slot, target) = (
+                let (belt_path, dest_slot, target, refused_in) = (
                     slot.cached_belt_path,
                     slot.cached_dest_slot.map(usize::from),
                     slot.cached_target_entity,
+                    slot.refused_in_sleep.0,
                 );
 
                 let accepted = if let Some(path) = belt_path {
                     // Always ends this slot's turn, accepted or not. A
-                    // refusal leaves the path as it was, asleep or not.
+                    // refusal leaves the path as it was, asleep or not, so a
+                    // path that refused and has slept untouched since would
+                    // refuse again.
+                    let sleep = self.belts.sleep_of(path);
+                    if sleep != 0 && sleep == refused_in {
+                        continue;
+                    }
                     let accepted = self
                         .belts
                         .get_mut_quiet(path)
                         .try_accept_item(item, belt_progress_per_tick);
                     if accepted {
                         self.belts.wake(path);
+                    } else {
+                        self.entities.ejectors.at_mut(row).1.slots[j]
+                            .refused_in_sleep
+                            .0 = sleep;
                     }
                     accepted
                 } else if let Some(dest_slot) = dest_slot {

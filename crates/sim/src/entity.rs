@@ -211,11 +211,25 @@ pub struct EjectorSlot {
     pub cached_belt_path: Option<PathId>,
     /// The entity the slot ejects into (`cachedTargetEntity`).
     pub cached_target_entity: Option<EntityId>,
+    /// The sleep of `cached_belt_path` in which it refused this slot's
+    /// item: while that path sleeps on untouched, it would refuse again.
+    pub refused_in_sleep: RefusedInSleep,
     pub pos: TileVec,
     pub direction: Direction,
     /// What the slot ejected last (`lastItem`), for the shape tooltip.
     /// Not saved.
     pub last_item: Option<Item>,
+}
+
+/// [`EjectorSlot::refused_in_sleep`] (0: none). Bookkeeping that two
+/// equal slots may differ in, so it never makes them unequal.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RefusedInSleep(pub u64);
+
+impl PartialEq for RefusedInSleep {
+    fn eq(&self, _: &RefusedInSleep) -> bool {
+        true
+    }
 }
 
 /// `ItemEjectorComponent`.
@@ -243,6 +257,7 @@ impl EjectorSlots {
         cached_dest_slot: None,
         cached_target_entity: None,
         cached_belt_path: None,
+        refused_in_sleep: RefusedInSleep(0),
         last_item: None,
     };
 }
@@ -346,6 +361,7 @@ impl ItemEjector {
                 cached_dest_slot: None,
                 cached_target_entity: None,
                 cached_belt_path: None,
+                refused_in_sleep: RefusedInSleep(0),
                 last_item: None,
             })
             .collect();
