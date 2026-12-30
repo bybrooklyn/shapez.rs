@@ -15,6 +15,8 @@
 //! off the next charge, so throughput doesn't depend on the tick rate.
 
 use crate::color::Color;
+use crate::entity::PathId;
+use crate::inline_vec::InlineVec;
 use crate::item::Item;
 use crate::world::World;
 
@@ -84,11 +86,20 @@ impl ProcessingRequirement {
 pub struct OutItem {
     pub item: Item,
     /// Must go to exactly this ejector slot.
-    pub required_slot: Option<usize>,
+    pub required_slot: Option<u8>,
     /// Should go to this slot, or else to the first free one.
-    pub preferred_slot: Option<usize>,
+    pub preferred_slot: Option<u8>,
     /// Not counted in production statistics.
     pub do_not_track: bool,
+}
+
+impl crate::inline_vec::Blank for OutItem {
+    const BLANK: OutItem = OutItem {
+        item: Item::Boolean(false),
+        required_slot: None,
+        preferred_slot: None,
+        do_not_track: false,
+    };
 }
 
 impl OutItem {
@@ -102,10 +113,16 @@ impl OutItem {
     }
 }
 
+/// The most items one charge puts out (the quad cutter's four).
+pub const MAX_CHARGE_OUTPUTS: usize = 4;
+
+/// A charge's output items, in place.
+pub type Outputs = InlineVec<OutItem, MAX_CHARGE_OUTPUTS>;
+
 /// An ongoing charge.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Charge {
-    pub items: Vec<OutItem>,
+    pub items: Outputs,
     pub remaining_time: f64,
 }
 
@@ -120,12 +137,91 @@ pub struct ItemProcessor {
     /// `inputSlots`: a JS `Map<slotIndex, item>`, kept in insertion order.
     pub input_slots: Vec<(usize, Item)>,
     pub input_count: usize,
-    pub ongoing_charges: Vec<Charge>,
+    /// The charges, first the one being worked on; its time left is
+    /// [`ItemProcessor::first_remaining`] (see [`ItemProcessor::charges`]).
+    ongoing_charges: Vec<Charge>,
+    /// The first charge's remaining time, kept in the processor itself so
+    /// the update reads the charge list only when a charge ends.
+    first_remaining: f64,
     pub bonus_time: f64,
     pub queued_ejects: Vec<OutItem>,
+    /// The belt paths asleep until this processor empties its inputs: the
+    /// only change that can make it take an item it refused (see
+    /// [`ItemProcessor::accepts_by_slot_alone`]). Not game state.
+    pub waiting: Waiting,
+}
+
+/// [`ItemProcessor::waiting`]: bookkeeping that two equal processors may
+/// differ in, so it never makes them unequal.
+#[derive(Debug, Clone, Default)]
+pub struct Waiting(pub Vec<PathId>);
+
+impl PartialEq for Waiting {
+    fn eq(&self, _: &Waiting) -> bool {
+        true
+    }
 }
 
 impl ItemProcessor {
+    /// Whether this processor takes or refuses an item from its slot alone,
+    /// whatever the item and the wires: so a refusal holds until
+    /// [`ItemProcessor::clear_inputs`] runs.
+    pub fn accepts_by_slot_alone(&self) -> bool {
+        self.processing_requirement.is_none()
+    }
+
+    /// Empties the inputs (a charge started, or the building was reset),
+    /// handing each belt path that waited for it to `wake`.
+    pub fn clear_inputs(&mut self, mut wake: impl FnMut(PathId)) {
+        self.input_slots.clear();
+        self.input_count = 0;
+        for id in self.waiting.0.drain(..) {
+            wake(id);
+        }
+    }
+
+    /// The ongoing charges, first the one being worked on, each with its
+    /// remaining time.
+    pub fn charges(&self) -> impl Iterator<Item = Charge> + '_ {
+        self.ongoing_charges
+            .iter()
+            .enumerate()
+            .map(|(i, c)| Charge {
+                remaining_time: if i == 0 {
+                    self.first_remaining
+                } else {
+                    c.remaining_time
+                },
+                ..*c
+            })
+    }
+
+    /// How many charges are queued, the one being worked on included.
+    pub fn charge_count(&self) -> usize {
+        self.ongoing_charges.len()
+    }
+
+    /// Drops every charge (the building was reset).
+    pub fn clear_charges(&mut self) {
+        self.ongoing_charges.clear();
+        self.first_remaining = 0.0;
+    }
+
+    /// Queues a charge (`ongoingCharges.push`).
+    fn push_charge(&mut self, charge: Charge) {
+        if self.ongoing_charges.is_empty() {
+            self.first_remaining = charge.remaining_time;
+        }
+        self.ongoing_charges.push(charge);
+    }
+
+    /// Belt path `id` sleeps until the inputs are emptied.
+    pub fn wait_for_inputs(&mut self, id: PathId) {
+        if !self.waiting.0.contains(&id) {
+            self.waiting.0.push(id);
+        }
+    }
+
     /// `new ItemProcessorComponent({ processorType, processingRequirement, inputsPerCharge })`.
     pub fn new(
         processor_type: ProcessorType,
@@ -140,8 +236,10 @@ impl ItemProcessor {
             input_slots: Vec::new(),
             input_count: 0,
             ongoing_charges: Vec::new(),
+            first_remaining: 0.0,
             bonus_time: 0.0,
             queued_ejects: Vec::new(),
+            waiting: Waiting::default(),
         }
     }
 
@@ -226,7 +324,7 @@ impl ItemProcessor {
         ejector_slots: usize,
         delivered: &mut Vec<crate::shape::Shape>,
         cleared_last_items: &mut Vec<usize>,
-    ) -> Vec<OutItem> {
+    ) -> Outputs {
         let shape = |slot: usize| match self.input(slot) {
             Some(Item::Shape(s)) => s,
             other => panic!(
@@ -241,7 +339,7 @@ impl ItemProcessor {
                 self.processor_type.name()
             ),
         };
-        let mut out = Vec::new();
+        let mut out = Outputs::new();
         match self.processor_type {
             ProcessorType::Cutter | ProcessorType::CutterQuad => {
                 let input = shape(0);
@@ -262,7 +360,7 @@ impl ItemProcessor {
                         continue;
                     }
                     out.push(OutItem {
-                        required_slot: Some(i),
+                        required_slot: Some(i as u8),
                         ..OutItem::plain(Item::Shape(part))
                     });
                 }
@@ -321,7 +419,7 @@ impl ItemProcessor {
                     out.push(OutItem {
                         item,
                         required_slot: None,
-                        preferred_slot: Some(preferred as usize),
+                        preferred_slot: Some(preferred as u8),
                         do_not_track: true,
                     });
                 }
@@ -358,34 +456,56 @@ impl World {
         let now = self.time.now();
         // Entities only come and go through placement and removal, never
         // during an update, so the list holds still.
-        for i in 0..self
-            .entities
-            .with(crate::entity::Component::ItemProcessor)
-            .len()
-        {
-            let id = self.entities.with(crate::entity::Component::ItemProcessor)[i];
-            let entity = self.entities.get_mut(id).expect("listed above");
-            let processor = entity.item_processor.as_mut().expect("listed above");
+        let mut ejector_cursor = 0;
+        for row in 0..self.entities.processors.len() {
+            let crate::entity::SplitMut {
+                mut entities,
+                ejectors,
+                processors,
+                ..
+            } = self.entities.split_mut();
+            let (id, processor) = processors.at_mut(row);
+            let ejector_row = ejectors.row_after(id, &mut ejector_cursor);
+            // Nothing charging, nothing to eject, nothing in: nothing to do
+            // (`can_process` needs an input either way).
+            if processor.ongoing_charges.is_empty()
+                && processor.queued_ejects.is_empty()
+                && processor.input_count == 0
+                && processor.inputs_per_charge > 0
+            {
+                continue;
+            }
 
-            if let Some(current) = processor.ongoing_charges.first_mut() {
-                if current.remaining_time > 0.0 {
-                    current.remaining_time -= delta_seconds;
-                    if current.remaining_time < 0.0 {
-                        processor.bonus_time += -current.remaining_time;
+            if !processor.ongoing_charges.is_empty() {
+                let remaining = &mut processor.first_remaining;
+                if *remaining > 0.0 {
+                    *remaining -= delta_seconds;
+                    if *remaining < 0.0 {
+                        processor.bonus_time += -*remaining;
                     }
                 }
-                if current.remaining_time <= 0.0 && processor.queued_ejects.is_empty() {
+                if *remaining <= 0.0 && processor.queued_ejects.is_empty() {
                     let charge = processor.ongoing_charges.remove(0);
                     processor.queued_ejects.extend(charge.items);
+                    processor.first_remaining = processor
+                        .ongoing_charges
+                        .first()
+                        .map_or(0.0, |next| next.remaining_time);
                 }
             }
 
-            let wire_inputs = self.wires.truthy_inputs(entity.wired_pins.as_ref());
+            // Only the quad painter reads its wires (`can_process`).
+            let wire_inputs = if processor.processing_requirement.is_some() {
+                let entity = entities.get(id).expect("listed above");
+                self.wires.truthy_inputs(entity.wired_pins.as_ref())
+            } else {
+                [false; 4]
+            };
             if processor.ongoing_charges.len() < MAX_QUEUED_CHARGES
                 && processor.can_process(wire_inputs)
             {
                 // startNewCharge
-                let ejector_slots = entity.item_ejector.as_ref().map_or(0, |e| e.slots.len());
+                let ejector_slots = ejector_row.map_or(0, |r| ejectors.at(r).1.slots.len());
                 let mut delivered = Vec::new();
                 let mut cleared = Vec::new();
                 let goal_item = (processor.processor_type == ProcessorType::Goal)
@@ -395,7 +515,9 @@ impl World {
                 if let Some(item) = goal_item {
                     // process_GOAL
                     let editor = self.mode.is_editor();
-                    entity
+                    entities
+                        .get_mut(id)
+                        .expect("listed above")
                         .goal_acceptor
                         .as_mut()
                         .expect("goal component")
@@ -403,11 +525,16 @@ impl World {
                 }
                 if processor.processor_type == ProcessorType::Reader {
                     // process_READER: track the item.
-                    let reader = entity.belt_reader.as_mut().expect("reader component");
+                    let reader = entities
+                        .get_mut(id)
+                        .expect("listed above")
+                        .belt_reader
+                        .as_mut()
+                        .expect("reader component");
                     reader.last_item_times.push(now);
                     reader.last_item = Some(items[0].item);
                 }
-                if let Some(ejector) = entity.item_ejector.as_mut() {
+                if let Some(ejector) = ejector_row.map(|r| ejectors.at_mut(r).1) {
                     for i in cleared {
                         ejector.slots[i].last_item = None;
                     }
@@ -429,21 +556,19 @@ impl World {
                 let bonus_time_to_apply = f64::min(original_time, processor.bonus_time);
                 let time_to_process = original_time - bonus_time_to_apply;
                 processor.bonus_time -= bonus_time_to_apply;
-                processor.ongoing_charges.push(Charge {
+                processor.push_charge(Charge {
                     items,
                     remaining_time: time_to_process,
                 });
-                processor.input_slots.clear();
-                processor.input_count = 0;
+                processor.clear_inputs(|id| self.belts.wake(id));
             }
 
             if processor.queued_ejects.is_empty() {
                 continue;
             }
-            let ejector = entity
-                .item_ejector
-                .as_mut()
-                .expect("To eject items, the building needs to have an ejector");
+            let ejector = ejectors
+                .at_mut(ejector_row.expect("To eject items, the building needs to have an ejector"))
+                .1;
             let mut j = 0;
             while j < processor.queued_ejects.len() {
                 let OutItem {
@@ -452,6 +577,8 @@ impl World {
                     preferred_slot,
                     ..
                 } = processor.queued_ejects[j];
+                let required_slot = required_slot.map(usize::from);
+                let preferred_slot = preferred_slot.map(usize::from);
                 let slot = if let Some(required) = required_slot {
                     ejector.can_eject_on_slot(required).then_some(required)
                 } else if let Some(preferred) = preferred_slot {

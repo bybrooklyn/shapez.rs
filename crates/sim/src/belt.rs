@@ -23,6 +23,8 @@
 //!   Filters arrive with the filter building.
 
 use crate::building::{BELT_VARIANT_TO_DIRECTION, MetaBuilding, Variant, code_from_building_data};
+use std::collections::VecDeque;
+
 use crate::entity::{Entity, EntityId, EntityManager, PathId};
 use crate::geometry::{Direction, TileRect, TileVec, Vec2};
 use crate::item::{Item, ItemType};
@@ -70,12 +72,29 @@ pub struct BeltPath {
     /// `[nextDistance, item]`: the first entry is nearest the path's start;
     /// `nextDistance` is the gap to the next item (or, for the last item, to
     /// the end of the path).
-    pub items: Vec<(f64, Item)>,
+    pub items: VecDeque<(f64, Item)>,
     /// Distance from the path's start to the first item.
     pub spacing_to_first_item: f64,
     pub total_length: f64,
     pub num_compressed_items_after_first_item: i64,
     pub bound_acceptor: BoundAcceptor,
+}
+
+/// `BeltPath.tryAcceptItem` on a path's items and its spacing to the first.
+fn accept_into(
+    items: &mut VecDeque<(f64, Item)>,
+    spacing_to_first_item: &mut f64,
+    item: Item,
+    belt_progress_per_tick: f64,
+) -> bool {
+    if *spacing_to_first_item >= ITEM_SPACING_ON_BELTS {
+        let max_progress = js_max(0.0, *spacing_to_first_item - ITEM_SPACING_ON_BELTS);
+        let initial_progress = js_min(max_progress, belt_progress_per_tick);
+        items.push_front((*spacing_to_first_item - initial_progress, item));
+        *spacing_to_first_item = initial_progress;
+        return true;
+    }
+    false
 }
 
 /// Computes the belt length of every entity in `ids`.
@@ -130,7 +149,7 @@ fn compute_accepting_entity_and_slot(
     // computePassOverFunctionWithoutBelts: ItemProcessor, UndergroundBelt,
     // Storage, Filter (in that order). The components can't change without
     // this binding being recomputed, so the dispatch happens at call time.
-    if World::has_pass_over(target) {
+    if World::has_pass_over(entities, target_id) {
         return BoundAcceptor::Building {
             target: target_id,
             slot_index,
@@ -153,7 +172,7 @@ impl BeltPath {
         assert!(!entity_path.is_empty(), "invalid entity path");
         let mut path = BeltPath {
             entity_path,
-            items: Vec::new(),
+            items: VecDeque::new(),
             spacing_to_first_item: 0.0,
             total_length: 0.0,
             num_compressed_items_after_first_item: 0,
@@ -181,15 +200,12 @@ impl BeltPath {
     /// `tryAcceptItem(item)`. `belt_progress_per_tick` is
     /// `beltBaseSpeed * deltaSeconds * itemSpacingOnBelts`.
     pub fn try_accept_item(&mut self, item: Item, belt_progress_per_tick: f64) -> bool {
-        if self.spacing_to_first_item >= ITEM_SPACING_ON_BELTS {
-            let max_progress = js_max(0.0, self.spacing_to_first_item - ITEM_SPACING_ON_BELTS);
-            let initial_progress = js_min(max_progress, belt_progress_per_tick);
-            self.items
-                .insert(0, (self.spacing_to_first_item - initial_progress, item));
-            self.spacing_to_first_item = initial_progress;
-            return true;
-        }
-        false
+        accept_into(
+            &mut self.items,
+            &mut self.spacing_to_first_item,
+            item,
+            belt_progress_per_tick,
+        )
     }
 
     /// `onPathChanged()` / `onSurroundingsChanged()`.
@@ -328,7 +344,7 @@ impl BeltPath {
         // loop that stops at the first kept item, so always index 0).
         let mut item_offset = self.spacing_to_first_item;
         while !self.items.is_empty() && item_offset <= belt_length {
-            let (distance, _) = self.items.remove(0);
+            let (distance, _) = self.items.pop_front().expect("not empty");
             item_offset += distance;
         }
         if !self.items.is_empty() {
@@ -358,13 +374,13 @@ impl BeltPath {
             belt.assigned_path = Some(self_id);
             self.total_length += belt.effective_length_tiles();
         }
-        if let Some(last) = self.items.last_mut() {
+        if let Some(last) = self.items.back_mut() {
             last.0 += other.spacing_to_first_item;
         } else {
             self.spacing_to_first_item = old_length + other.spacing_to_first_item;
         }
         for &(distance, item) in &other.items {
-            self.items.push((distance, item));
+            self.items.push_back((distance, item));
         }
         self.on_path_changed(map, entities);
     }
@@ -410,6 +426,15 @@ pub struct BeltSystem {
     slab: Vec<(u32, Option<BeltPath>)>,
     free: Vec<u32>,
     order: Vec<PathId>,
+    /// Per slab entry: whether the path sleeps. A path sleeps when its
+    /// update changed nothing because the processor it hands to refused
+    /// the item (by its slot alone), or nothing takes from it: the next
+    /// update would change nothing either, until the processor empties its
+    /// inputs (it wakes the paths waiting on it, see
+    /// [`ItemProcessor::waiting`](crate::item_processor::ItemProcessor::waiting))
+    /// or the path itself changes (any mutable access wakes it). Skipping
+    /// its updates changes nothing upstream would see.
+    asleep: Vec<bool>,
 }
 
 impl BeltSystem {
@@ -452,9 +477,27 @@ impl BeltSystem {
     }
 
     pub fn get_mut(&mut self, id: PathId) -> &mut BeltPath {
+        self.wake(id);
+        self.get_mut_quiet(id)
+    }
+
+    /// [`BeltSystem::get_mut`] without waking the path: for a change the
+    /// caller makes only if it wakes the path itself.
+    pub(crate) fn get_mut_quiet(&mut self, id: PathId) -> &mut BeltPath {
         self.slot_mut(id)
             .as_mut()
             .expect("belt path is checked out")
+    }
+
+    /// The path's next update can't be skipped.
+    #[inline]
+    pub fn wake(&mut self, id: PathId) {
+        self.asleep[id.index as usize] = false;
+    }
+
+    #[inline]
+    fn is_asleep(&self, id: PathId) -> bool {
+        self.asleep[id.index as usize]
     }
 
     /// Whether `id` names a live path (checked out or not).
@@ -473,6 +516,7 @@ impl BeltSystem {
             }
         } else {
             self.slab.push((0, None));
+            self.asleep.push(false);
             PathId {
                 index: self.slab.len() as u32 - 1,
                 generation: 0,
@@ -481,6 +525,7 @@ impl BeltSystem {
     }
 
     fn take(&mut self, id: PathId) -> BeltPath {
+        self.wake(id);
         self.slot_mut(id).take().expect("belt path is checked out")
     }
 
@@ -501,6 +546,7 @@ impl BeltSystem {
         let entry = &mut self.slab[id.index as usize];
         entry.0 = entry.0.wrapping_add(1);
         entry.1 = None;
+        self.asleep[id.index as usize] = false;
         self.free.push(id.index);
     }
 }
@@ -530,7 +576,7 @@ impl World {
     pub(crate) fn belt_restore_path(
         &mut self,
         entity_path: Vec<EntityId>,
-        items: Vec<(f64, Item)>,
+        items: VecDeque<(f64, Item)>,
         spacing_to_first_item: f64,
     ) {
         let id = self.belt_create_path(entity_path);
@@ -678,7 +724,7 @@ impl World {
                 if item_pos >= first_path_length {
                     path.items.remove(i);
                     if item_pos >= second_path_start {
-                        second.items.push((distance_to_next, item));
+                        second.items.push_back((distance_to_next, item));
                         if second.items.len() == 1 {
                             second.spacing_to_first_item = item_pos - second_path_start;
                         }
@@ -783,6 +829,8 @@ impl World {
                             e.static_map.rotation = rotation;
                             MetaBuilding::Belt.update_variants(
                                 e,
+                                None,
+                                None,
                                 rotation_variant,
                                 Variant::Default,
                             );
@@ -792,6 +840,7 @@ impl World {
                                 rotation_variant,
                             );
                         }
+                        self.map.building_changed(x, y);
                         // originalPath.onPathChanged(): a path removed because it
                         // only held this belt is detached and nothing observes it.
                         if self.belts.exists(original_path) {
@@ -866,16 +915,42 @@ impl World {
         // during an update, so the order holds still.
         for i in 0..self.belts.order.len() {
             let id = self.belts.order[i];
+            if self.belts.is_asleep(id) {
+                continue;
+            }
             self.belt_update_path(id, speed);
         }
     }
 
-    /// Offers `item` to a bound acceptor. `current` is the path being updated
-    /// (checked out of the slab), so a loop accepting into itself mutates it
-    /// in place exactly like upstream.
+    /// Puts path `id`, whose update changed nothing, to sleep when nothing
+    /// can change until its acceptor does: it hands to nothing, or to a
+    /// processor that refuses by slot alone (which then wakes it when it
+    /// empties its inputs).
+    fn belt_sleep_if_stuck(&mut self, id: PathId, acceptor: BoundAcceptor) {
+        match acceptor {
+            BoundAcceptor::None => {}
+            BoundAcceptor::Belt { .. } => return,
+            BoundAcceptor::Building { target, .. } => {
+                let Some(processor) = self.entities.processor_mut(target) else {
+                    return;
+                };
+                if !processor.accepts_by_slot_alone() {
+                    return;
+                }
+                processor.wait_for_inputs(id);
+            }
+        }
+        self.belts.asleep[id.index as usize] = true;
+    }
+
+    /// Offers `item` to a bound acceptor. The path being updated (`current`)
+    /// lends its items and spacing, so a loop accepting into itself changes
+    /// them in place exactly like upstream.
+    #[allow(clippy::too_many_arguments)]
     fn belt_call_acceptor(
         &mut self,
-        current: &mut BeltPath,
+        current_items: &mut VecDeque<(f64, Item)>,
+        current_spacing: &mut f64,
         current_id: PathId,
         acceptor: BoundAcceptor,
         item: Item,
@@ -894,11 +969,16 @@ impl World {
                     panic!("belt has no path");
                 };
                 if path == current_id {
-                    current.try_accept_item(item, belt_progress_per_tick)
+                    accept_into(current_items, current_spacing, item, belt_progress_per_tick)
                 } else {
-                    self.belts
-                        .get_mut(path)
-                        .try_accept_item(item, belt_progress_per_tick)
+                    let accepted = self
+                        .belts
+                        .get_mut_quiet(path)
+                        .try_accept_item(item, belt_progress_per_tick);
+                    if accepted {
+                        self.belts.wake(path);
+                    }
+                    accepted
                 }
             }
             BoundAcceptor::Building {
@@ -921,27 +1001,47 @@ impl World {
         }
     }
 
-    /// `BeltPath.update()` for one path.
+    /// `BeltPath.update()` for one path. Its items are lent out of the slab
+    /// for the update rather than the whole path moved out and back.
     fn belt_update_path(&mut self, id: PathId, belt_speed: f64) {
-        if self.belts.get(id).items.is_empty() {
+        self.belts.wake(id);
+        let path = self.belts.get_mut_quiet(id);
+        let Some(last) = path.items.back_mut() else {
+            return;
+        };
+        // Most often the item at the end moves a whole step and is still
+        // short of the end: the loop below would do just this (the step
+        // used up at once, nothing handed on, the compressed count as it
+        // was), with the same arithmetic.
+        if belt_speed > 0.0
+            && belt_speed < last.0
+            && last.0 - belt_speed >= 1e-7
+            && path.num_compressed_items_after_first_item >= 0
+        {
+            last.0 -= belt_speed;
+            path.spacing_to_first_item += belt_speed;
             return;
         }
-        let mut path = self.belts.take(id);
+        let mut items = std::mem::take(&mut path.items);
+        let mut spacing = path.spacing_to_first_item;
+        let mut compressed = path.num_compressed_items_after_first_item;
         let acceptor = path.bound_acceptor;
+        // Whether this update changes the path at all (see `asleep`).
+        let compressed_before = compressed;
+        let mut changed = false;
 
         let mut is_first_item_processed = true;
         let mut remaining_velocity = belt_speed;
-        let mut last_item_processed: i64 = path.items.len() as i64 - 1;
+        let mut last_item_processed: i64 = items.len() as i64 - 1;
 
         while last_item_processed >= 0 {
             let idx = last_item_processed as usize;
-            let minimum_spacing = if last_item_processed == path.items.len() as i64 - 1 {
+            let minimum_spacing = if last_item_processed == items.len() as i64 - 1 {
                 0.0
             } else {
                 ITEM_SPACING_ON_BELTS
             };
-
-            let mut clamped_progress = path.items[idx].0 - minimum_spacing;
+            let mut clamped_progress = items[idx].0 - minimum_spacing;
             if remaining_velocity < clamped_progress {
                 clamped_progress = remaining_velocity;
             }
@@ -949,17 +1049,19 @@ impl World {
                 clamped_progress = 0.0;
             }
             remaining_velocity -= clamped_progress;
-            path.items[idx].0 -= clamped_progress;
-            path.spacing_to_first_item += clamped_progress;
+            items[idx].0 -= clamped_progress;
+            spacing += clamped_progress;
+            changed |= clamped_progress != 0.0;
 
-            if is_first_item_processed && path.items[idx].0 < 1e-7 {
+            if is_first_item_processed && items[idx].0 < 1e-7 {
                 // The velocity lost at the end: the acceptor's animation
                 // starts that much later.
                 let excess_velocity = belt_speed - clamped_progress;
-                let item = path.items[idx].1;
+                let item = items[idx].1;
                 if acceptor != BoundAcceptor::None
                     && self.belt_call_acceptor(
-                        &mut path,
+                        &mut items,
+                        &mut spacing,
                         id,
                         acceptor,
                         item,
@@ -967,26 +1069,22 @@ impl World {
                         excess_velocity,
                     )
                 {
-                    path.items.pop();
+                    changed = true;
+                    items.pop_back();
                     let behind = last_item_processed - 1;
-                    if behind >= 0
-                        && (behind as usize) < path.items.len()
-                        && path.num_compressed_items_after_first_item > 0
-                    {
+                    if behind >= 0 && (behind as usize) < items.len() && compressed > 0 {
                         let b = behind as usize;
-                        let fixup_progress =
-                            js_max(0.0, js_min(remaining_velocity, path.items[b].0));
-                        path.items[b].0 -= fixup_progress;
+                        let fixup_progress = js_max(0.0, js_min(remaining_velocity, items[b].0));
+                        items[b].0 -= fixup_progress;
                         remaining_velocity -= fixup_progress;
-                        path.spacing_to_first_item += fixup_progress;
+                        spacing += fixup_progress;
                     }
-                    path.num_compressed_items_after_first_item =
-                        (path.num_compressed_items_after_first_item - 1).max(0);
+                    compressed = (compressed - 1).max(0);
                 }
             }
 
             if is_first_item_processed {
-                last_item_processed -= path.num_compressed_items_after_first_item;
+                last_item_processed -= compressed;
             }
             is_first_item_processed = false;
             if remaining_velocity < 1e-7 {
@@ -995,22 +1093,58 @@ impl World {
             last_item_processed -= 1;
         }
 
-        path.num_compressed_items_after_first_item = path
-            .num_compressed_items_after_first_item
-            .max(path.items.len() as i64 - 2 - last_item_processed)
+        compressed = compressed
+            .max(items.len() as i64 - 2 - last_item_processed)
             .max(0);
 
-        if let Some(&(distance, item)) = path.items.last() {
+        if let Some(&(distance, item)) = items.back() {
             if distance == 0.0
                 && acceptor != BoundAcceptor::None
-                && self.belt_call_acceptor(&mut path, id, acceptor, item, belt_speed, 0.0)
+                && self.belt_call_acceptor(
+                    &mut items,
+                    &mut spacing,
+                    id,
+                    acceptor,
+                    item,
+                    belt_speed,
+                    0.0,
+                )
             {
-                path.items.pop();
-                path.num_compressed_items_after_first_item =
-                    (path.num_compressed_items_after_first_item - 1).max(0);
+                changed = true;
+                items.pop_back();
+                compressed = (compressed - 1).max(0);
             }
         }
-        self.belts.put(id, path);
+        changed |= compressed != compressed_before;
+        let path = self.belts.get_mut_quiet(id);
+        path.items = items;
+        path.spacing_to_first_item = spacing;
+        path.num_compressed_items_after_first_item = compressed;
+        if !changed {
+            self.belt_sleep_if_stuck(id, acceptor);
+        }
+    }
+
+    /// Wakes every belt path, so the next update runs them all: what the
+    /// tick did before paths could sleep (tests compare the two).
+    pub fn belt_wake_all(&mut self) {
+        self.belts.asleep.fill(false);
+    }
+
+    /// How many belt paths there are, how many carry items, and how many of
+    /// those sleep (for profiling).
+    pub fn belt_path_counts(&self) -> (usize, usize, usize) {
+        let mut with_items = 0;
+        let mut asleep = 0;
+        for &id in &self.belts.order {
+            if !self.belts.get(id).items.is_empty() {
+                with_items += 1;
+                if self.belts.is_asleep(id) {
+                    asleep += 1;
+                }
+            }
+        }
+        (self.belts.order.len(), with_items, asleep)
     }
 
     /// Debug helper: the path a belt entity belongs to.

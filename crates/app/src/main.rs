@@ -46,6 +46,8 @@ fn options() -> Result<WindowOptions, String> {
         new_game,
         continue_game,
         frames,
+        each_frame: None,
+        size: None,
     })
 }
 /// `shapez --repair FILE`: loads a savegame file (shapez.rs's text or

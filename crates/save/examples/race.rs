@@ -28,13 +28,64 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     match args.get(1).map(String::as_str) {
         Some("export") => {
-            let side: i32 = args[2].parse().expect("side");
             let mut world = World::with_defaults(1);
-            for op in shapez_sim::bench::build(side) {
-                shapez_sim::bench::apply(&mut world, &op);
-            }
-            for _ in 0..shapez_sim::bench::FILL_TICKS {
-                world.tick();
+            if let Some(n) = args[2].strip_prefix("busy") {
+                // `busyN`: about N buildings of storages feeding belts 40
+                // long into trashes, every belt moving, nothing idle; away
+                // from the hub, which another port adds on import.
+                use shapez_sim::geometry::{Rotation, TileVec};
+                use shapez_sim::{MetaBuilding, Variant};
+                // `busyNg`: the storages and trashes placed first, then the
+                // belts, so they sit together in memory.
+                let (n, grouped) = match n.strip_suffix('g') {
+                    Some(n) => (n, true),
+                    None => (n, false),
+                };
+                let n: i32 = n.parse().expect("busyN");
+                const LEN: i32 = 40;
+                let lines = (n / (LEN + 2)).max(1);
+                let per_row = (f64::from(lines).sqrt() as i32).max(1);
+                let item =
+                    shapez_sim::Item::Shape(shapez_sim::Shape::parse("CuRuSuWu").expect("shape"));
+                for grouped_pass in if grouped { 0..2 } else { 2..3 } {
+                    for l in 0..lines {
+                        let x = 100 + (l % per_row) * 2;
+                        let y = (l / per_row) * (LEN + 4);
+                        let place = |world: &mut World, m, y| {
+                            world
+                                .place_building_like_player(
+                                    m,
+                                    TileVec::new(x, y),
+                                    Rotation::R0,
+                                    Variant::Default,
+                                )
+                                .expect("free tile")
+                        };
+                        if grouped_pass != 1 {
+                            let storage = place(&mut world, MetaBuilding::Storage, y + LEN + 1);
+                            place(&mut world, MetaBuilding::Trash, y);
+                            let s = world.entities.storage_mut(storage).unwrap();
+                            s.stored_item = Some(item);
+                            s.stored_count = u64::from(u32::MAX);
+                        }
+                        if grouped_pass != 0 {
+                            for dy in 1..=LEN {
+                                place(&mut world, MetaBuilding::Belt, y + dy);
+                            }
+                        }
+                    }
+                }
+                for _ in 0..600 {
+                    world.tick();
+                }
+            } else {
+                let side: i32 = args[2].parse().expect("side");
+                for op in shapez_sim::bench::build(side) {
+                    shapez_sim::bench::apply(&mut world, &op);
+                }
+                for _ in 0..shapez_sim::bench::FILL_TICKS {
+                    world.tick();
+                }
             }
             let data = shapez_save::file::SavegameData {
                 dump: Some(world.to_dump(&SaveExtras::default())),
@@ -121,6 +172,8 @@ fn run(file: &str, ticks: usize) {
     for _ in 0..3600 {
         world.tick();
     }
+    let (paths, with_items, asleep) = world.belt_path_counts();
+    println!("belt paths: {paths}, {with_items} carrying items, {asleep} of those asleep");
     let mut times = Vec::with_capacity(ticks);
     let all = Instant::now();
     for _ in 0..ticks {
@@ -129,6 +182,15 @@ fn run(file: &str, ticks: usize) {
         times.push(ms(t));
     }
     let total = ms(all);
+    if std::env::var_os("RACE_SPIKES").is_some() {
+        let mut idx: Vec<usize> = (0..ticks).collect();
+        idx.sort_by(|&a, &b| times[b].total_cmp(&times[a]));
+        let top: Vec<String> = idx[..20.min(ticks)]
+            .iter()
+            .map(|&i| format!("{i}:{:.2}", times[i]))
+            .collect();
+        println!("slowest: {}", top.join(" "));
+    }
     times.sort_by(f64::total_cmp);
     println!(
         "ticks: {ticks} in {total:.1} ms, mean {:.3} ms, median {:.3}, p99 {:.3}, max {:.3}",

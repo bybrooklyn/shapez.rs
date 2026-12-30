@@ -343,8 +343,7 @@ impl World {
                     .and_then(|n| n.current_value)
             };
             let Some(item) = value else { continue };
-            let e = self.entities.get_mut(id).expect("listed above");
-            if let Some(ejector) = e.item_ejector.as_mut() {
+            if let Some(ejector) = self.entities.ejector_mut(id) {
                 ejector.try_eject(0, item);
             }
         }
@@ -354,17 +353,27 @@ impl World {
     /// puts its signal on its ejector (`tryEject(0, signal)`, which with no
     /// signal just clears the free slot's last item).
     pub(crate) fn constant_producer_update(&mut self) {
-        for e in self
+        for i in 0..self
             .entities
-            .iter_mut_with(crate::entity::Component::ItemProducer)
+            .with(crate::entity::Component::ItemProducer)
+            .len()
         {
+            let id = self.entities.with(crate::entity::Component::ItemProducer)[i];
+            let Some(crate::entity::PartsMut {
+                entity: e,
+                item_ejector,
+                ..
+            }) = self.entities.parts_mut(id)
+            else {
+                continue;
+            };
             if !e.item_producer {
                 continue;
             }
             let Some(signal) = e.constant_signal else {
                 continue;
             };
-            let Some(ejector) = e.item_ejector.as_mut() else {
+            let Some(ejector) = item_ejector else {
                 continue;
             };
             match signal {

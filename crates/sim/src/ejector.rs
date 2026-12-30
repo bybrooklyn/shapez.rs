@@ -8,7 +8,7 @@
 //! ejector in that rectangle at the start of its next update.
 
 use crate::belt::ITEM_SPACING_ON_BELTS;
-use crate::entity::{Entity, EntityId};
+use crate::entity::{Entity, EntityId, EntityManager};
 use crate::geometry::{Direction, TileRect};
 use crate::item::Item;
 use crate::world::World;
@@ -61,26 +61,41 @@ impl World {
         slot_index: usize,
         item: Item,
     ) -> bool {
-        let entity = self
-            .entities
-            .get_mut(receiver)
-            .expect("pass-over target is not registered");
-        if let Some(processor) = entity.item_processor.as_mut() {
-            let wire_inputs = self.wires.truthy_inputs(entity.wired_pins.as_ref());
+        let entities = &mut self.entities;
+        if let Some(row) = entities.processors.row(receiver) {
+            // Only the quad painter reads its wires (`check_requirements`).
+            let wire_inputs = if entities
+                .processors
+                .at(row)
+                .1
+                .processing_requirement
+                .is_some()
+            {
+                let entity = entities
+                    .get(receiver)
+                    .expect("pass-over target is not registered");
+                self.wires.truthy_inputs(entity.wired_pins.as_ref())
+            } else {
+                [false; 4]
+            };
+            let processor = entities.processors.at_mut(row).1;
             if !processor.check_requirements(&item, slot_index, wire_inputs) {
                 return false;
             }
             return processor.try_take_item(item, slot_index);
         }
-        if let Some(underground) = entity.underground_belt.as_mut() {
-            return underground.try_accept_external_item(item);
-        }
-        if let Some(storage) = entity.storage.as_mut() {
+        if let Some(storage) = entities.storages.get_mut(receiver) {
             if storage.can_accept_item(&item) {
                 storage.take_item(item);
                 return true;
             }
             return false;
+        }
+        let entity = entities
+            .get_mut(receiver)
+            .expect("pass-over target is not registered");
+        if let Some(underground) = entity.underground_belt.as_mut() {
+            return underground.try_accept_external_item(item);
         }
         if entity.filter.is_some() {
             return self.filter_try_accept(receiver, item);
@@ -90,10 +105,11 @@ impl World {
 
     /// Whether a building can be handed items by pass-over at all (the
     /// `passOver` function upstream builds is not undefined).
-    pub(crate) fn has_pass_over(entity: &Entity) -> bool {
-        entity.item_processor.is_some()
+    pub(crate) fn has_pass_over(entities: &EntityManager, id: EntityId) -> bool {
+        let entity = entities.get(id).expect("registered");
+        entities.processors.row(id).is_some()
             || entity.underground_belt.is_some()
-            || entity.storage.is_some()
+            || entities.storages.row(id).is_some()
             || entity.filter.is_some()
     }
 
@@ -108,10 +124,7 @@ impl World {
                 else {
                     continue;
                 };
-                let has_ejector = self
-                    .entities
-                    .get(id)
-                    .is_some_and(|e| e.item_ejector.is_some());
+                let has_ejector = self.entities.ejectors.row(id).is_some();
                 if has_ejector && !seen.contains(&id) {
                     seen.push(id);
                     self.ejector_recompute_single_entity_cache(id);
@@ -124,16 +137,9 @@ impl World {
     pub(crate) fn ejector_recompute_single_entity_cache(&mut self, id: EntityId) {
         let entity = self.entities.get(id).expect("listed");
         let static_comp = entity.static_map;
-        let num_slots = entity.item_ejector.as_ref().expect("ejector").slots.len();
+        let num_slots = self.entities.ejector(id).expect("ejector").slots.len();
         for slot_index in 0..num_slots {
-            let slot = self
-                .entities
-                .get(id)
-                .expect("listed")
-                .item_ejector
-                .as_ref()
-                .expect("ejector")
-                .slots[slot_index];
+            let slot = self.entities.ejector(id).expect("ejector").slots[slot_index];
             let ws_tile = static_comp.local_tile_to_world(slot.pos);
             let ws_direction = static_comp.local_direction_to_world(slot.direction);
             let target_tile = ws_tile + ws_direction.to_vector();
@@ -172,17 +178,10 @@ impl World {
                 dest_slot = Some(matching);
                 break;
             }
-            let slot = &mut self
-                .entities
-                .get_mut(id)
-                .expect("listed")
-                .item_ejector
-                .as_mut()
-                .expect("ejector")
-                .slots[slot_index];
+            let slot = &mut self.entities.ejector_mut(id).expect("ejector").slots[slot_index];
             slot.cached_target_entity = target_entity;
             slot.cached_belt_path = belt_path;
-            slot.cached_dest_slot = dest_slot;
+            slot.cached_dest_slot = dest_slot.map(|s| u8::try_from(s).expect("few acceptor slots"));
         }
     }
 
@@ -195,56 +194,37 @@ impl World {
         let belt_base_speed = self.improvements.belt_base_speed();
         let belt_progress_per_tick = self.belt_progress_per_tick();
 
-        // Entities only come and go through placement and removal, never
-        // during an update, so the list holds still.
-        for i in 0..self
-            .entities
-            .with(crate::entity::Component::ItemEjector)
-            .len()
-        {
-            let id = self.entities.with(crate::entity::Component::ItemEjector)[i];
-            let num_slots = self
-                .entities
-                .get(id)
-                .expect("listed")
-                .item_ejector
-                .as_ref()
-                .expect("listed")
-                .slots
-                .len();
+        // Rows don't move during the update: entities only come and go
+        // through placement and removal.
+        let step = progress_growth * belt_base_speed * ITEM_SPACING_ON_BELTS;
+        for row in 0..self.entities.ejectors.len() {
+            let num_slots = self.entities.ejectors.at(row).1.slots.len();
             for j in 0..num_slots {
-                let slot = {
-                    let slot = &mut self
-                        .entities
-                        .get_mut(id)
-                        .expect("listed")
-                        .item_ejector
-                        .as_mut()
-                        .expect("listed")
-                        .slots[j];
-                    if slot.item.is_none() {
-                        continue;
-                    }
-                    slot.progress = f64::min(
-                        1.0,
-                        slot.progress + progress_growth * belt_base_speed * ITEM_SPACING_ON_BELTS,
-                    );
-                    if slot.progress < 1.0 {
-                        continue;
-                    }
-                    *slot
-                };
-                let item = slot.item.expect("checked above");
+                let slot = &mut self.entities.ejectors.at_mut(row).1.slots[j];
+                let Some(item) = slot.item else { continue };
+                slot.progress = f64::min(1.0, slot.progress + step);
+                if slot.progress < 1.0 {
+                    continue;
+                }
+                let (belt_path, dest_slot, target) = (
+                    slot.cached_belt_path,
+                    slot.cached_dest_slot.map(usize::from),
+                    slot.cached_target_entity,
+                );
 
-                let accepted = if let Some(path) = slot.cached_belt_path {
-                    // Always ends this slot's turn, accepted or not.
-                    self.belts
-                        .get_mut(path)
-                        .try_accept_item(item, belt_progress_per_tick)
-                } else if let Some(dest_slot) = slot.cached_dest_slot {
-                    let dest = slot
-                        .cached_target_entity
-                        .expect("dest slot without target entity");
+                let accepted = if let Some(path) = belt_path {
+                    // Always ends this slot's turn, accepted or not. A
+                    // refusal leaves the path as it was, asleep or not.
+                    let accepted = self
+                        .belts
+                        .get_mut_quiet(path)
+                        .try_accept_item(item, belt_progress_per_tick);
+                    if accepted {
+                        self.belts.wake(path);
+                    }
+                    accepted
+                } else if let Some(dest_slot) = dest_slot {
+                    let dest = target.expect("dest slot without target entity");
                     let target = self.entities.get(dest).expect("stale ejector target");
                     let can_accept = target
                         .item_acceptor
@@ -271,14 +251,7 @@ impl World {
                     false
                 };
                 if accepted {
-                    self.entities
-                        .get_mut(id)
-                        .expect("listed")
-                        .item_ejector
-                        .as_mut()
-                        .expect("listed")
-                        .slots[j]
-                        .item = None;
+                    self.entities.ejectors.at_mut(row).1.slots[j].item = None;
                 }
             }
         }

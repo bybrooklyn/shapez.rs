@@ -316,7 +316,7 @@ fn snapshot(world: &World, goals: bool, wires: bool) -> BTreeMap<String, Value> 
 }
 
 fn entity_rows(
-    _world: &World,
+    world: &World,
     e: &Entity,
     path_ids: &[shapez_sim::PathId],
     out: &mut BTreeMap<String, Value>,
@@ -334,7 +334,7 @@ fn entity_rows(
             opt_num(e.belt.map(|b| b.direction.name()))
         ]),
     );
-    if let Some(ej) = &e.item_ejector {
+    if let Some(ej) = world.entities.ejector(e.uid) {
         let rows: Vec<Value> = ej
             .slots
             .iter()
@@ -372,7 +372,7 @@ fn entity_rows(
             .collect();
         out.insert(format!("ac:{uid}"), Value::Array(rows));
     }
-    if let Some(st) = &e.storage {
+    if let Some(st) = world.entities.storage(e.uid) {
         out.insert(
             format!("st:{uid}"),
             json!([opt_item(&st.stored_item), st.stored_count]),
@@ -409,7 +409,7 @@ fn entity_rows(
             ]),
         );
     }
-    if let Some(p) = &e.item_processor {
+    if let Some(p) = world.entities.processor(e.uid) {
         out.insert(
             format!("ip:{uid}"),
             json!([
@@ -422,8 +422,7 @@ fn entity_rows(
                     .iter()
                     .map(|(slot, item)| json!([slot, item_key(item)]))
                     .collect::<Vec<_>>(),
-                p.ongoing_charges
-                    .iter()
+                p.charges()
                     .map(|c| json!([
                         c.remaining_time,
                         c.items.iter().map(out_item_row).collect::<Vec<_>>()

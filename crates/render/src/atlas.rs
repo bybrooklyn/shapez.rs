@@ -289,32 +289,20 @@ fn pad(image: &Image, gutter: u32, pw: u32, ph: u32) -> Image {
     if image.width == 0 || image.height == 0 {
         return out;
     }
-    let (stride, from_stride) = (pw as usize * 4, image.width as usize * 4);
-    let left = gutter as usize * 4;
-    // The sprite's rows, each end's pixel repeated to the sides, then the
-    // first and last row repeated above and below.
-    let first = gutter as usize;
-    for (row, from) in image.data.chunks_exact(from_stride).enumerate() {
-        let at = (first + row) * stride;
-        let to = &mut out.data[at..at + stride];
-        let (before, rest) = to.split_at_mut(left);
-        let (middle, after) = rest.split_at_mut(from_stride);
-        middle.copy_from_slice(from);
-        for px in before.as_chunks_mut::<4>().0 {
+    let (w, h) = (image.width as usize, image.height as usize);
+    let (g, stride) = (gutter as usize, pw as usize * 4);
+    for (y, to) in out.data.chunks_exact_mut(stride).enumerate() {
+        let sy = y.saturating_sub(g).min(h - 1);
+        let from = &image.data[sy * w * 4..][..w * 4];
+        let (left, rest) = to.split_at_mut(g * 4);
+        let (middle, right) = rest.split_at_mut(w * 4);
+        for px in left.as_chunks_mut::<4>().0 {
             px.copy_from_slice(&from[..4]);
         }
-        for px in after.as_chunks_mut::<4>().0 {
-            px.copy_from_slice(&from[from_stride - 4..]);
+        middle.copy_from_slice(from);
+        for px in right.as_chunks_mut::<4>().0 {
+            px.copy_from_slice(&from[(w - 1) * 4..]);
         }
-    }
-    let last = first + image.height as usize - 1;
-    for row in 0..first {
-        out.data
-            .copy_within(first * stride..(first + 1) * stride, row * stride);
-    }
-    for row in last + 1..ph as usize {
-        out.data
-            .copy_within(last * stride..(last + 1) * stride, row * stride);
     }
     out
 }
@@ -412,6 +400,21 @@ mod tests {
         assert_eq!(mid(&up.levels[0]), [10, 10, 10, 255]);
         assert_eq!(mid(&up.levels[1]), [200, 200, 200, 255]);
         assert_eq!(mid(&up.levels[2]), [200, 200, 200, 255]);
+    }
+
+    #[test]
+    fn the_gutter_repeats_the_nearest_pixel() {
+        let mut image = Image::new(5, 3);
+        for (i, v) in image.data.iter_mut().enumerate() {
+            *v = i as u8;
+        }
+        let padded = pad(&image, 4, 16, 12);
+        for y in 0..12i32 {
+            for x in 0..16i32 {
+                let near = image.pixel((x - 4).clamp(0, 4) as u32, (y - 4).clamp(0, 2) as u32);
+                assert_eq!(padded.pixel(x as u32, y as u32), near, "{x},{y}");
+            }
+        }
     }
 
     #[test]

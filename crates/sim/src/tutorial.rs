@@ -21,12 +21,8 @@ pub fn current_hint(world: &World) -> Option<&'static str> {
             .entities
             .with(Component::ItemProcessor)
             .iter()
-            .filter_map(|&id| world.entities.get(id))
-            .filter(|e| {
-                e.item_processor
-                    .as_ref()
-                    .is_some_and(|p| p.processor_type == ty)
-            })
+            .filter_map(|&id| world.entities.processor(id))
+            .filter(|p| p.processor_type == ty)
             .count()
     };
     let miners = || {
@@ -90,8 +86,9 @@ fn miner_feeds_hub(world: &World) -> bool {
         to_hub
             && world.entities.iter().any(|e| {
                 e.miner.is_some()
-                    && e.item_ejector
-                        .as_ref()
+                    && world
+                        .entities
+                        .ejector(e.uid)
                         .and_then(|ej| ej.slots.first())
                         .is_some_and(|s| s.cached_belt_path == Some(id))
             })

@@ -30,6 +30,44 @@ pub struct Instance {
     pub flags: u32,
 }
 
+impl Instance {
+    /// A sprite filling `rect`.
+    pub fn sprite(space: Space, region: &Region, rect: Rect, tint: Rgba) -> Instance {
+        let (cx, cy) = rect.center();
+        Instance {
+            center: [cx, cy],
+            half_size: [rect.w / 2.0, rect.h / 2.0],
+            rotation: [1.0, 0.0],
+            uv: region.uv,
+            color: tint.premultiplied(),
+            flags: space as u32,
+        }
+    }
+
+    /// A sprite filling `rect`, rotated by `angle` radians about
+    /// `(pivot_x, pivot_y)`.
+    pub fn sprite_rotated(
+        space: Space,
+        region: &Region,
+        rect: Rect,
+        pivot: (f32, f32),
+        angle: f32,
+        tint: Rgba,
+    ) -> Instance {
+        let (s, c) = angle.sin_cos();
+        let (cx, cy) = rect.center();
+        let (dx, dy) = (cx - pivot.0, cy - pivot.1);
+        Instance {
+            center: [pivot.0 + dx * c - dy * s, pivot.1 + dx * s + dy * c],
+            half_size: [rect.w / 2.0, rect.h / 2.0],
+            rotation: [c, s],
+            uv: region.uv,
+            color: tint.premultiplied(),
+            flags: space as u32,
+        }
+    }
+}
+
 /// A straight (not premultiplied) RGBA color, 0..1.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Rgba(pub [f32; 4]);
@@ -246,18 +284,9 @@ impl DrawList {
         angle: f32,
         tint: Rgba,
     ) {
-        let (s, c) = angle.sin_cos();
-        let (cx, cy) = rect.center();
-        let (dx, dy) = (cx - pivot.0, cy - pivot.1);
-        let center = [pivot.0 + dx * c - dy * s, pivot.1 + dx * s + dy * c];
-        self.instances.push(Instance {
-            center,
-            half_size: [rect.w / 2.0, rect.h / 2.0],
-            rotation: [c, s],
-            uv: region.uv,
-            color: tint.premultiplied(),
-            flags: space as u32,
-        });
+        self.instances.push(Instance::sprite_rotated(
+            space, region, rect, pivot, angle, tint,
+        ));
     }
 
     /// A sprite filling `rect`.
