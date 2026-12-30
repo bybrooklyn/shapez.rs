@@ -344,24 +344,25 @@ thread compresses and writes them; a load reads them straight into the
 game and makes the map's chunks on every core (that was most of what was
 left of loading). See ARCHITECTURE.md, "Save pipeline".
 
-`examples/race` on 4 cores, medians of nine saves and fifteen loads, three
-runs each. "Before" is commit 98f20c7. The rival is Flyns157/Shapez.rust
+`examples/race` on 4 cores, medians of eighteen saves and thirty loads,
+six runs each (100x100: nine and fifteen, three runs), on top of the ring
+buffer commit 5d57083. "Before" is commit 98f20c7. The rival is Flyns157/Shapez.rust
 0.8.0, measured the same day with the same harness on another machine of
 the same kind (where "before" came out within 15% of here).
 
 | Their 99,936-building factory | Before | After | Rival |
 |---|---|---|---|
-| Pause (the frame that saves) | 19.6 ms | 2.7 ms | 8 ms |
+| Pause (the frame that saves) | 19.6 ms | 2.6 ms | 8 ms |
 | All of a save's work | 37 ms | 10 ms | 93 ms |
-| Loading its own file | 314 ms | 39 ms | 153 ms |
+| Loading its own file | 314 ms | 44 ms | 153 ms |
 | File | 17.8 MB | 13 kB | 0.5 MB |
 
 | Other factories | Buildings | Pause | All its work | Loading | File |
 |---|---|---|---|---|---|
-| Theirs, small | 9,936 | 2.8 to 1.0 ms | 5.7 to 3.8 ms | 34 to 4 ms | 1.7 MB to 2.6 kB |
-| Everything at random | 91,701 | 22.9 to 4.0 ms | 39 to 52 ms | 335 to 49 ms | 17.7 MB to 382 kB |
-| Every belt moving (`busy100000`) | 99,960 | 24 to 3.1 ms | 43 to 7 ms | 306 to 29 ms | 19.5 MB to 7.9 kB |
-| Ours, 100x100 | 323,333 | 67 to 7.9 ms | 112 to 17 ms | 941 to 108 ms | 53 MB to 35 kB |
+| Theirs, small | 9,936 | 2.8 to 0.8 ms | 5.7 to 3.3 ms | 34 to 5 ms | 1.7 MB to 2.6 kB |
+| Everything at random | 91,701 | 22.9 to 3.5 ms | 39 to 52 ms | 335 to 54 ms | 17.7 MB to 382 kB |
+| Every belt moving (`busy100000`) | 99,960 | 24 to 2.5 ms | 43 to 6 ms | 306 to 33 ms | 19.5 MB to 7.9 kB |
+| Ours, 100x100 | 323,333 | 67 to 5.6 ms | 112 to 13 ms | 941 to 116 ms | 53 MB to 31 kB |
 
 "Everything at random" (`messy` in `tests/save_compact.rs`: every kind of
 building anywhere, wandering belts, 60 sorts of items) is as hard to
@@ -379,7 +380,10 @@ the rest of its work, done in steps of at most 0.2 ms over the next frames:
 
 Where the time goes now: the pause is mostly walking the entities in
 memory (80 ns each on one core), and a load is mostly first touches of new
-memory, so both shrink with `Entity` and `MapChunk`.
+memory, so both shrink with `Entity` and `MapChunk`. The ring buffer
+commit, which keeps ejector slots and charges in place, made loads 7 to 30%
+slower (39 to 44 ms on their factory, side by side) and left the pause as
+it was; the browser figures are from just before it.
 
 ## Smoothness: why upstream felt more fluid
 
