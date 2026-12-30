@@ -149,6 +149,8 @@ pub struct ItemProcessor {
     /// only change that can make it take an item it refused (see
     /// [`ItemProcessor::accepts_by_slot_alone`]). Not game state.
     pub waiting: Waiting,
+    /// Where its ejector's row was last found.
+    pub ejector_row: crate::entity::RowCache,
 }
 
 /// [`ItemProcessor::waiting`]: bookkeeping that two equal processors may
@@ -240,6 +242,7 @@ impl ItemProcessor {
             bonus_time: 0.0,
             queued_ejects: Vec::new(),
             waiting: Waiting::default(),
+            ejector_row: crate::entity::RowCache::default(),
         }
     }
 
@@ -452,7 +455,6 @@ impl World {
         let now = self.time.now();
         // Entities only come and go through placement and removal, never
         // during an update, so the list holds still.
-        let mut ejector_cursor = 0;
         for row in 0..self.entities.processors.len() {
             let crate::entity::SplitMut {
                 mut entities,
@@ -461,7 +463,9 @@ impl World {
                 ..
             } = self.entities.split_mut();
             let (id, processor) = processors.at_mut(row);
-            let ejector_row = ejectors.row_after(id, &mut ejector_cursor);
+            let ejector_row = processor
+                .ejector_row
+                .get(ejectors.generation(), || ejectors.row(id));
             // Nothing charging, nothing to eject, nothing in: nothing to do
             // (`can_process` needs an input either way).
             if processor.ongoing_charges.is_empty()

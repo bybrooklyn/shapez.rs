@@ -546,6 +546,38 @@ pub struct Storage {
     /// What the storage step last wrote to the wired pins (stored item,
     /// full), so it writes only changes. Not state: unknown when made.
     pub pins_written: PinsWritten,
+    /// Where its ejector's row was last found.
+    pub ejector_row: RowCache,
+}
+
+/// Where a building's row in another table was last found: that table's
+/// [`Table::generation`] then, and the row. Bookkeeping, so equal to any
+/// other.
+#[derive(Debug, Clone, Copy)]
+pub struct RowCache(u64, Option<u32>);
+
+impl Default for RowCache {
+    fn default() -> Self {
+        RowCache(u64::MAX, None)
+    }
+}
+
+impl PartialEq for RowCache {
+    fn eq(&self, _: &RowCache) -> bool {
+        true
+    }
+}
+
+impl RowCache {
+    /// The row, found again with `find` once the table has changed.
+    #[inline]
+    pub fn get(&mut self, generation: u64, find: impl FnOnce() -> Option<usize>) -> Option<usize> {
+        if self.0 != generation {
+            self.1 = find().map(|r| r as u32);
+            self.0 = generation;
+        }
+        self.1.map(|r| r as usize)
+    }
 }
 
 /// The pin values a storage last wrote; equal to any other, since it only
@@ -567,6 +599,7 @@ impl Storage {
             stored_count: 0,
             overlay_opacity: 0.0,
             pins_written: PinsWritten(None),
+            ejector_row: RowCache::default(),
         }
     }
 
@@ -908,6 +941,15 @@ pub struct Table<T> {
     uids: Vec<EntityId>,
     rows: Vec<T>,
     row_of: UidIndex,
+    /// Changes whenever rows come or go, to a number no table has had.
+    generation: u64,
+}
+
+/// A new [`Table::generation`].
+fn next_generation() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
 impl<T> Default for Table<T> {
@@ -916,11 +958,19 @@ impl<T> Default for Table<T> {
             uids: Vec::new(),
             rows: Vec::new(),
             row_of: UidIndex::default(),
+            generation: next_generation(),
         }
     }
 }
 
 impl<T> Table<T> {
+    /// Changes whenever rows come or go: a row found at one generation is
+    /// at the same place while it holds.
+    #[inline]
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
     /// The uids, ascending.
     #[inline]
     pub fn uids(&self) -> &[EntityId] {
@@ -986,6 +1036,7 @@ impl<T> Table<T> {
     }
 
     fn insert(&mut self, uid: EntityId, value: T) {
+        self.generation = next_generation();
         if self.uids.last().is_none_or(|&last| last < uid) {
             self.row_of.insert(uid, self.rows.len() as u32);
             self.uids.push(uid);
@@ -1003,6 +1054,7 @@ impl<T> Table<T> {
 
     fn remove(&mut self, uid: EntityId) -> Option<T> {
         let row = self.row_of.remove(uid)? as usize;
+        self.generation = next_generation();
         self.uids.remove(row);
         let value = self.rows.remove(row);
         self.renumber_from(row);

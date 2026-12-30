@@ -162,7 +162,6 @@ impl World {
     pub(crate) fn storage_update(&mut self) {
         // Entities only come and go through placement and removal, never
         // during an update, so the list holds still.
-        let mut ejector_cursor = 0;
         for row in 0..self.entities.storages.len() {
             let crate::entity::SplitMut {
                 mut entities,
@@ -174,8 +173,9 @@ impl World {
             if let Some(stored) = storage.stored_item
                 && storage.stored_count > 0
             {
-                let erow = ejectors
-                    .row_after(id, &mut ejector_cursor)
+                let erow = storage
+                    .ejector_row
+                    .get(ejectors.generation(), || ejectors.row(id))
                     .expect("storage has an ejector");
                 let ejector = ejectors.at_mut(erow).1;
                 if let Some(slot) = ejector.first_free_slot()
