@@ -391,9 +391,9 @@ pub(super) fn saved_belt_path_value(
     belt_path_value_with(belts, items, spacing, |n| n)
 }
 
-fn belt_path_value_with(
+fn belt_path_value_with<'a>(
     belts: &[EntityId],
-    items: &[(f64, Item)],
+    items: impl IntoIterator<Item = &'a (f64, Item)>,
     spacing: f64,
     number: fn(f64) -> f64,
 ) -> Value {
@@ -406,7 +406,7 @@ fn belt_path_value_with(
             "items",
             Value::Array(
                 items
-                    .iter()
+                    .into_iter()
                     .map(|(distance, item)| {
                         Value::Array(vec![number(*distance).into(), item_value(item)])
                     })

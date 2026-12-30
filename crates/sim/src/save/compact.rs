@@ -1111,7 +1111,7 @@ impl World {
                 }
                 belts += path.belts.len();
                 any = true;
-                world.belt_restore_path(path.belts, path.items, path.spacing);
+                world.belt_restore_path(path.belts, path.items.into(), path.spacing);
             }
         }
         if !any {
