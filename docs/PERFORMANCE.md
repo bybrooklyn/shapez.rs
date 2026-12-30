@@ -611,6 +611,64 @@ What changed:
 
 `examples/load_time.rs` in `crates/render` times the pictures alone.
 
+## December 30: round four, the combined build against Shapez.rust
+
+Everything of round four together (ticks, saves, memory, drawing, the
+browser build; commit d0a33ba), raced against Flyns157/Shapez.rust 0.8.0
+(e142bbf) on one 4-core cloud machine, one measurement at a time, the two
+taking turns. Medians of three runs of `race run FILE 600` on each side
+(`/mnt/project-files/shapez-rs/race`): a minute of game to fill the
+factory, 600 timed ticks, three saves and the loads of what was saved.
+
+| Simulation and saves | shapez.rs | Shapez.rust |
+|---|---|---|
+| Tick, their factory (99,936) | 0.31 ms | 0.30 ms |
+| Tick, their factory (9,936) | 0.021 ms | 0.020 ms |
+| Tick, busy factory (99,960) | **0.10 ms** | 0.12 ms |
+| Save: the game held, their factory / busy / messy | **2.5 / 2.3 / 3.3 ms** | 7.2 / 4.9 / 6.4 ms |
+| Save: all the work | **11 / 6 / 52 ms** | 95 / 82 / 110 ms |
+| Save's size | **13 kB / 8 kB / 382 kB** | 0.5 / 0.3 / 1.1 MB |
+| Load of that save | **34 / 30 / 49 ms** | 150 / 133 / 177 ms |
+| Memory of the run (RSS, no drawing) | **271 / 350 / 352 MB** | 320 / 384 / 408 MB |
+
+"Messy" is 91,701 buildings of every kind placed at random with 60 sorts of
+items (`messy100000.json`); Shapez.rust drops three of its building kinds
+and the items in transit when it imports it, so its ticks there aren't
+comparable and are left out. On the small busy factory the rival holds the
+game 0.5 ms to our 0.8 for a save.
+
+The simulation alone compiled to WebAssembly and run by V8 (the engine of
+Chrome), each side's factory built into the module, 1,200 ticks timed after
+the minute (`wb3.sh`, medians of four):
+
+| WebAssembly | shapez.rs | Shapez.rust |
+|---|---|---|
+| Tick, their factory | 0.34 ms | **0.30 ms** |
+| Tick, busy factory | 0.12 ms | 0.12 ms |
+| Live heap after the minute, their factory / busy | 38 / 24 MB | 36 / 26 MB |
+
+The rest, from the sections above on the same build's parts: the whole
+desktop process at 99,936 buildings 235 MB to 694, the browser module with
+that factory from its own save 76 MB to 181, the download 3.4 MB to 13.3,
+the menu in Chrome 0.63 s to 1.44, a frame of the factory drawn in software
+16 ms to 67.
+
+What round four changed in the simulation:
+
+- **Entities are 80 bytes**, not 304: miners and underground belts live in
+  dense tables like ejectors, and the wire layer's components in one box
+  that belts never have. A 100k factory's live heap went from 113 to 85 MB
+  before the map's own diet (see above) and to 38 with it; loading went
+  from 50 to 34 ms.
+- **No allocation per item made**: the statistics' shape keys are written
+  on the stack, and cutting and stacking build their layers in place.
+- Belt paths sleep and are woken by the machine they wait on, belt items
+  are a ring buffer, ejector slots and charge outputs are kept in place,
+  and an ejector skips a sleeping belt that already refused it.
+
+Where we are still behind: V8 runs the rival's ticks on its own factory
+about a tenth faster than ours. Natively the two are level there.
+
 ## Smoothness: why upstream felt more fluid
 
 Upstream advances the game by the time `requestAnimationFrame` hands it,
