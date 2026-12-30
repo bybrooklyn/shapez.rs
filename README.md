@@ -63,7 +63,8 @@ tools/web/build.sh
 ```
 
 The script tells you which `wasm-bindgen-cli` version to install if you
-don't have it. It builds into `target/web`; serve that folder over HTTP and
+don't have it, and needs Python 3. It builds with the `browser` profile
+(`Cargo.toml`), which keeps the module small, into `target/web`; serve that folder over HTTP and
 open it. It uses WebGPU where the browser has it and WebGL 2 otherwise.
 Saves and settings go in the page's IndexedDB, and saves from older builds
 that used `localStorage` are moved over on first start. Sound starts after
@@ -76,15 +77,17 @@ may cut off a save that is still being written as the page closes, so
 whatever hasn't finished is also copied into `localStorage` at that moment
 and put back on the next visit.
 
-The tutorial animations and the buildings' pictures are copied next to the
-page too (`target/web/res`) and fetched once the game has started, which
-keeps the module the browser must download first at 17.6 MB (9.3 MB
-compressed).
+Only what the first screen needs is in the module: 8.7 MB, 3.4 MB
+compressed. The menu's video, the sound effects, the other languages, the
+tutorial animations and the buildings' pictures are copied next to the page
+(`target/web/res`) and fetched once the game has started, so a first visit
+downloads about 8.4 MB in all before any music.
 
-It has been played in Chrome 153 on both WebGPU and WebGL 2 and in
+It has been played in Chrome 161 on both WebGPU and WebGL 2 and in
 WebKitGTK 2.52 (Safari's engine, WebGL 2): level 1 played through to
 level 2, belts, saving on hide, reload and close, resizing, music, sound
-effects, WASD and the wheel (December 28). Touch was tried in Chrome on a
+effects, WASD and the wheel (December 28; starting, belts, sound, saving
+and coming back again on December 30). Touch was tried in Chrome on a
 landscape window at 2x: taps press buttons, a finger lays belts or pans,
 and two pinch to zoom. Firefox hasn't been tried. A browser with neither
 WebGPU nor WebGL 2 gets a page saying so and what to try.
@@ -92,13 +95,13 @@ WebGPU nor WebGL 2 gets a page saying so and what to try.
 A page can't use the computer's fonts, so Russian, Greek, Arabic, Hebrew,
 Chinese, Japanese and Korean text is drawn with cut-down Noto fonts: the
 small ones are in the module, and the Chinese, Japanese and Korean ones
-(about 630 kB each, in `target/web/fonts`) are fetched once the game has
-started, the current language's first.
+(about 630 kB each, in `target/web/fonts`) are fetched only when a text
+needs one.
 
 Hosting it takes only static files (about 150 MB with the music; the
 largest is 79 MB). Serve `.wasm` as `application/wasm` (otherwise it still
-loads, a little slower) and compress it (gzip or brotli: 17.6 MB to
-9.3 MB). WebGPU needs HTTPS (or localhost); over plain HTTP the game uses
+loads, a little slower) and compress it (gzip: 8.7 MB to
+3.4 MB). WebGPU needs HTTPS (or localhost); over plain HTTP the game uses
 WebGL 2. No special headers are needed, and the paths are relative, so it
 works from any folder of a site.
 

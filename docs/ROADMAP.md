@@ -244,6 +244,15 @@ continue. What upstream has that this build lacks is listed in `PARITY.md`.
     (9.3 MB compressed, was 22.3) by fetching the tutorial animations and
     the buildings' pictures after the start (`FETCHED_ON_THE_WEB` in
     `render/build.rs`). Figures in PERFORMANCE.md.
+  - **Start-up and the browser build (2026-12-30):** the module is 8.7 MB
+    (3.4 compressed, was 9.4) and a first visit 8.4 MB (was 24.9); the
+    menu shows in about half the time on the desktop and in a page. Safari's
+    engine hung on the visit after a game (an open IndexedDB write kept
+    with the put-away page): fixed, and looked at again in WebKitGTK,
+    going back to the page included. Raced against Shapez.rust in
+    PERFORMANCE.md: ahead on download and on starting, behind on opening a
+    save on the desktop (upstream's 0.2 s fade), and in a page on ticks,
+    save size and memory.
 
 ### Done — Phase 2 (renderer, HUD, window: playable) (2026-12-06)
 
@@ -335,7 +344,7 @@ continue. What upstream has that this build lacks is listed in `PARITY.md`.
    A building takes about 800 bytes. Figures in PERFORMANCE.md.
    Drawing raced against the other Rust port (December 30,
    `tools/race/`); not yet on a real graphics card.
-8. **The browser** — played in Chrome and WebKit (December 28); Firefox
+8. **The browser** — played in Chrome and WebKit (December 30); Firefox
    untried. Phones held upright cut the main menu off at the sides, as
    upstream's did; a touch layout would be a design change.
 

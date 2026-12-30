@@ -21,6 +21,8 @@ fontdue = "0.9"
 ttf-parser = { version = "0.25", default-features = false, features = ["std", "opentype-layout"] }
 gif = { version = "0.13", default-features = false, features = ["std"] }
 zune-jpeg = "0.5"
+# The static sprites, one lossless picture (`sprite_pack.rs`).
+image-webp = "0.2"
 resvg = { version = "0.45", default-features = false }
 # `font-family: GameFont, sans-serif`: the system's fonts draw what the game
 # font has no glyph for (Chinese, Japanese, Korean, Cyrillic, Arabic,

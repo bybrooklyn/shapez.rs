@@ -8,17 +8,23 @@
 <link rel="icon" type="image/png" href="favicon.png">
 <style>
   html, body { margin: 0; height: 100%; background: #2e3036; overflow: hidden; }
-  canvas { display: block; width: 100vw; height: 100vh; outline: none; touch-action: none; }
+  canvas { position: relative; display: block; width: 100vw; height: 100vh; outline: none; touch-action: none; }
+  /* Under the canvas, which covers it with the game's first frame. */
+  #loading { position: fixed; inset: 0; display: grid; place-content: center; gap: 14px; justify-items: center; color: #aaadb8; font: 15px sans-serif; }
+  #loading i { width: 160px; height: 3px; border-radius: 2px; background: #45484f; overflow: hidden; }
+  #loading i::before { content: ""; display: block; width: 40%; height: 100%; border-radius: 2px; background: #66bb6a; animation: load 1.2s ease-in-out infinite alternate; }
+  @keyframes load { from { transform: translateX(0); } to { transform: translateX(150%); } }
 </style>
-</head>
-<body>
 <script type="module">
-  import init from "./shapez_web.js";
-  init().catch((e) => {
-    document.body.style.color = "#eee";
-    document.body.style.font = "16px sans-serif";
-    document.body.textContent = "shapez.rs could not start: " + e;
+  // Asked for at once, not after the script below has loaded.
+  const wasm = fetch("./shapez_web_bg.wasm");
+  wasm.catch(() => {});
+  import("./shapez_web.js").then((game) => game.default({ module_or_path: wasm })).catch((e) => {
+    document.getElementById("loading").textContent = "shapez.rs could not start: " + e;
   });
 </script>
+</head>
+<body>
+<div id="loading">Loading shapez.rs<i></i></div>
 </body>
 </html>

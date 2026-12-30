@@ -91,9 +91,13 @@ mod imp {
     //! [`STORE`]: the path as the key, the bytes as the value), as the
     //! browser version of shapez kept its savegames. All of them are read
     //! into memory once, before the game starts ([`open_web_storage`]);
-    //! after that reads come from memory and each write or delete is queued
-    //! to the database (IndexedDB runs them in order). A write the browser
-    //! refuses (its storage full) is reported by the next one.
+    //! after that reads, writes, renames and deletes happen in memory, and
+    //! what they changed goes to the database right after the frame, in one
+    //! transaction ([`write_now`]). So a save, which writes a temporary
+    //! file and moves two others round, copies its text once inside the
+    //! frame instead of six times, and the database holds either all of a
+    //! save or none of it. A write the browser refuses (its storage full)
+    //! is reported by the next one.
     //!
     //! Saves from before kept in `localStorage` (the key [`LS_PREFIX`] and
     //! the path, the value the deflated bytes one character per byte) are
@@ -109,11 +113,12 @@ mod imp {
     //! once, under [`RESCUE_PREFIX`]; the next start puts them back over
     //! the database's older copies.
 
-    use std::cell::RefCell;
-    use std::collections::BTreeMap;
+    use std::cell::{Cell, RefCell};
+    use std::collections::{BTreeMap, BTreeSet};
     use std::io;
     use std::path::{Path, PathBuf};
 
+    use js_sys::Uint8Array;
     use wasm_bindgen::JsCast;
     use wasm_bindgen::prelude::*;
     use wasm_bindgen_futures::JsFuture;
@@ -133,7 +138,19 @@ mod imp {
     }
 
     thread_local! {
-        static FILES: RefCell<Option<BTreeMap<String, Vec<u8>>>> = const { RefCell::new(None) };
+        /// Every file, its bytes kept by JavaScript: files are copied and
+        /// renamed without copying them, and the module's own memory (which
+        /// never shrinks) doesn't grow with them. Never changed in place.
+        static FILES: RefCell<Option<BTreeMap<String, Uint8Array>>> = const { RefCell::new(None) };
+        /// Paths changed since the last [`write_now`].
+        static CHANGED: RefCell<BTreeSet<String>> = const { RefCell::new(BTreeSet::new()) };
+        /// The transactions still under way.
+        static UNDER_WAY: RefCell<Vec<web_sys::IdbTransaction>> = const { RefCell::new(Vec::new()) };
+        /// Whether files were copied into `localStorage` by
+        /// [`rescue_unfinished`] and the page then lived on.
+        static RESCUED: Cell<bool> = const { Cell::new(false) };
+        /// Whether a [`write_now`] is coming after the frame.
+        static SCHEDULED: Cell<bool> = const { Cell::new(false) };
         static DB: RefCell<Option<Db>> = const { RefCell::new(None) };
         static REFUSED: RefCell<Option<String>> = const { RefCell::new(None) };
         /// Paths with database writes or deletes not yet finished, and how
@@ -231,7 +248,7 @@ mod imp {
     }
 
     /// Every file in the database (path, bytes).
-    async fn db_files(db: &IdbDatabase) -> Result<Vec<(String, Vec<u8>)>, JsValue> {
+    async fn db_files(db: &IdbDatabase) -> Result<Vec<(String, Uint8Array)>, JsValue> {
         let tx = db.transaction_with_str(STORE)?;
         let store = tx.object_store(STORE)?;
         let keys = done(&store.get_all_keys()?).await?;
@@ -241,10 +258,7 @@ mod imp {
         Ok(keys
             .iter()
             .zip(values.iter())
-            .filter_map(|(k, v)| {
-                let bytes = v.dyn_into::<js_sys::Uint8Array>().ok()?.to_vec();
-                Some((k.as_string()?, bytes))
-            })
+            .filter_map(|(k, v)| Some((k.as_string()?, v.dyn_into::<Uint8Array>().ok()?)))
             .collect())
     }
 
@@ -263,7 +277,7 @@ mod imp {
                 return;
             }
         };
-        let mut files: BTreeMap<String, Vec<u8>> = match db_files(&db).await {
+        let mut files: BTreeMap<String, Uint8Array> = match db_files(&db).await {
             Ok(f) => f.into_iter().collect(),
             Err(e) => {
                 web_sys::console::warn_2(
@@ -287,7 +301,7 @@ mod imp {
                 for (path, bytes) in &old {
                     // A newer copy in the database wins.
                     if !files.contains_key(path) {
-                        store.put_with_key(&js_sys::Uint8Array::from(&bytes[..]), &path.into())?;
+                        store.put_with_key(&Uint8Array::from(&bytes[..]), &path.into())?;
                     }
                 }
                 Ok(tx)
@@ -303,7 +317,9 @@ mod imp {
                 }
             }
             for (path, bytes) in old {
-                files.entry(path).or_insert(bytes);
+                files
+                    .entry(path)
+                    .or_insert_with(|| Uint8Array::from(&bytes[..]));
             }
         }
         // Files the last visit couldn't finish writing: newer than the
@@ -315,9 +331,7 @@ mod imp {
                 let store = tx.object_store(STORE)?;
                 for (path, bytes) in &rescued {
                     match bytes {
-                        Some(b) => {
-                            store.put_with_key(&js_sys::Uint8Array::from(&b[..]), &path.into())?
-                        }
+                        Some(b) => store.put_with_key(&Uint8Array::from(&b[..]), &path.into())?,
                         None => store.delete(&path.into())?,
                     };
                 }
@@ -344,7 +358,7 @@ mod imp {
             for (path, bytes) in rescued {
                 match bytes {
                     Some(b) => {
-                        files.insert(path, b);
+                        files.insert(path, Uint8Array::from(&b[..]));
                     }
                     None => {
                         files.remove(&path);
@@ -371,35 +385,74 @@ mod imp {
         });
     }
 
+    /// The files whose last change the database doesn't have yet.
+    fn unfinished() -> BTreeSet<String> {
+        let mut paths = CHANGED.with(|c| c.borrow().clone());
+        UNFINISHED.with(|u| paths.extend(u.borrow().keys().cloned()));
+        paths
+    }
+
     /// How many files have database writes still to finish.
     pub fn unfinished_writes() -> usize {
-        UNFINISHED.with(|u| u.borrow().len())
+        unfinished().len()
     }
 
     /// Copies every file whose database write hasn't finished into
     /// `localStorage` (which writes at once), for the next start to put
     /// back: call it as the page goes away. Returns how many it copied.
-    pub fn rescue_unfinished() -> usize {
+    ///
+    /// `kept`: the browser puts the page away whole, to show it again if
+    /// the player comes back to it. A write still under way then never
+    /// ends, and in Safari's engine the next visit waited for it for ever
+    /// before it could read its saves; so it's called off, the copies
+    /// having been made.
+    pub fn rescue_unfinished(kept: bool) -> usize {
+        write_now();
         let Some(s) = storage() else {
             return 0;
         };
-        let paths: Vec<String> = UNFINISHED.with(|u| u.borrow().keys().cloned().collect());
+        let paths = unfinished();
         let mut copied = 0;
-        for path in paths {
-            let value = with(|f| f.get(&path).map(|b| to_chars(b))).unwrap_or_default();
+        for path in &paths {
+            let value = with(|f| f.get(path).map(|b| to_chars(&b.to_vec()))).unwrap_or_default();
             if s.set_item(&format!("{RESCUE_PREFIX}{path}"), &value)
                 .is_ok()
             {
                 copied += 1;
             }
         }
+        if copied > 0 {
+            RESCUED.set(true);
+        }
+        if kept && copied == paths.len() {
+            for tx in UNDER_WAY.take() {
+                let _ = tx.abort();
+            }
+        }
         copied
     }
 
-    fn with<R>(f: impl FnOnce(&mut BTreeMap<String, Vec<u8>>) -> R) -> R {
+    /// The page is shown again after [`rescue_unfinished`]: what it called
+    /// off is written, and the copies, older than the next save, go.
+    pub fn write_rescued() {
+        if RESCUED.get() {
+            CHANGED.with(|c| {
+                let paths = local_entries(RESCUE_PREFIX).into_iter().map(|(p, _)| p);
+                c.borrow_mut().extend(paths);
+            });
+            write_now();
+        }
+    }
+
+    fn with<R>(f: impl FnOnce(&mut BTreeMap<String, Uint8Array>) -> R) -> R {
         FILES.with(|files| {
             let mut files = files.borrow_mut();
-            let files = files.get_or_insert_with(|| local_files().into_iter().collect());
+            let files = files.get_or_insert_with(|| {
+                local_files()
+                    .into_iter()
+                    .map(|(path, bytes)| (path, Uint8Array::from(&bytes[..])))
+                    .collect()
+            });
             f(files)
         })
     }
@@ -408,85 +461,149 @@ mod imp {
         io::Error::new(io::ErrorKind::NotFound, format!("{path}: no such file"))
     }
 
-    fn full() -> io::Error {
-        io::Error::new(
-            io::ErrorKind::StorageFull,
-            "the browser's storage for this page is full",
-        )
+    fn refuse(why: &str) {
+        REFUSED.with(|r| *r.borrow_mut() = Some(why.into()));
     }
 
-    /// Queues a write (or with `None` a delete) to the database; `false`
-    /// if there is none.
-    fn store_db(path: &str, bytes: Option<&[u8]>) -> Option<io::Result<()>> {
-        DB.with(|d| {
-            let d = d.borrow();
-            let d = d.as_ref()?;
-            let queued = (|| -> Result<(), JsValue> {
-                let tx =
-                    d.db.transaction_with_str_and_mode(STORE, IdbTransactionMode::Readwrite)?;
-                tx.set_onerror(Some(d.on_error.as_ref().unchecked_ref()));
-                let store = tx.object_store(STORE)?;
-                match bytes {
-                    Some(b) => store.put_with_key(&js_sys::Uint8Array::from(b), &path.into())?,
-                    None => store.delete(&path.into())?,
-                };
-                // Counted until it completes or aborts (an error aborts it
-                // too, so each transaction ends exactly once).
-                count_unfinished(path, true);
-                // Handed to JavaScript, which frees them with the
-                // transaction.
-                let p = path.to_owned();
-                let complete =
-                    Closure::<dyn FnMut(web_sys::Event)>::new(move |_| count_unfinished(&p, false))
-                        .into_js_value();
-                let p = path.to_owned();
-                let on_error = d.on_error.as_ref().clone();
-                let abort = Closure::<dyn FnMut(web_sys::Event)>::new(move |e: web_sys::Event| {
-                    count_unfinished(&p, false);
-                    let _ = on_error
-                        .unchecked_ref::<js_sys::Function>()
-                        .call1(&JsValue::NULL, &e);
+    const FULL: &str = "the browser's storage for this page is full";
+
+    /// Notes that `paths` changed, to be written once the frame is over.
+    /// An error from an earlier write comes back here.
+    fn changed<const N: usize>(paths: [String; N]) -> io::Result<()> {
+        CHANGED.with(|c| c.borrow_mut().extend(paths));
+        if !SCHEDULED.replace(true) {
+            let later = Closure::once_into_js(write_now);
+            let set = web_sys::window().and_then(|w| {
+                w.set_timeout_with_callback_and_timeout_and_arguments_0(later.unchecked_ref(), 0)
+                    .ok()
+            });
+            if set.is_none() {
+                write_now();
+            }
+        }
+        match REFUSED.with(|r| r.borrow_mut().take()) {
+            Some(refused) => Err(io::Error::new(io::ErrorKind::StorageFull, refused)),
+            None => Ok(()),
+        }
+    }
+
+    /// Hands the changes so far to the browser's storage. This happens by
+    /// itself after the frame; a page being hidden or closed does it at
+    /// once, as it may not run again.
+    pub fn write_now() {
+        SCHEDULED.set(false);
+        let paths = CHANGED.take();
+        if paths.is_empty() {
+            return;
+        }
+        let files: Vec<(String, Option<Uint8Array>)> = with(|f| {
+            paths
+                .into_iter()
+                .map(|p| {
+                    let bytes = f.get(&p).cloned();
+                    (p, bytes)
                 })
-                .into_js_value();
-                tx.set_oncomplete(Some(complete.unchecked_ref()));
-                tx.set_onabort(Some(abort.unchecked_ref()));
-                Ok(())
-            })();
-            Some(queued.map_err(|_| full()))
-        })
+                .collect()
+        });
+        let to_db = DB.with(|d| d.borrow().as_ref().map(|d| store_db(d, &files)));
+        match to_db {
+            Some(Ok(())) => {}
+            Some(Err(_)) => refuse(FULL),
+            None => store_locally(&files),
+        }
     }
 
-    fn store(path: &str, bytes: Option<&[u8]>) -> io::Result<()> {
-        if let Some(refused) = REFUSED.with(|r| r.borrow_mut().take()) {
-            return Err(io::Error::new(io::ErrorKind::StorageFull, refused));
+    /// Queues one transaction that writes `files` (or with `None` deletes
+    /// them).
+    fn store_db(d: &Db, files: &[(String, Option<Uint8Array>)]) -> Result<(), JsValue> {
+        let tx =
+            d.db.transaction_with_str_and_mode(STORE, IdbTransactionMode::Readwrite)?;
+        tx.set_onerror(Some(d.on_error.as_ref().unchecked_ref()));
+        let store = tx.object_store(STORE)?;
+        for (path, bytes) in files {
+            match bytes {
+                Some(b) => store.put_with_key(b, &path.into())?,
+                None => store.delete(&path.into())?,
+            };
         }
-        if let Some(result) = store_db(path, bytes) {
-            return result;
+        // Counted until it completes or aborts (an error aborts it too, so
+        // each transaction ends exactly once).
+        let paths: Vec<String> = files.iter().map(|(p, _)| p.clone()).collect();
+        for path in &paths {
+            count_unfinished(path, true);
         }
-        let Some(s) = storage() else {
-            // No storage (a private window that refuses it): kept for
-            // this visit only.
-            return Ok(());
+        let this = tx.clone();
+        let ended = move |aborted: bool| {
+            UNDER_WAY.with(|u| u.borrow_mut().retain(|t| *t != this));
+            for path in &paths {
+                count_unfinished(path, false);
+                if !aborted && RESCUED.get() {
+                    // The database has it now.
+                    if let Some(s) = storage() {
+                        let _ = s.remove_item(&format!("{RESCUE_PREFIX}{path}"));
+                    }
+                }
+            }
+            if aborted {
+                // They go with the next write.
+                CHANGED.with(|c| c.borrow_mut().extend(paths.iter().cloned()));
+            }
         };
-        let k = format!("{LS_PREFIX}{path}");
-        match bytes {
-            Some(b) => s.set_item(&k, &to_chars(b)).map_err(|_| full()),
-            None => s
-                .remove_item(&k)
-                .map_err(|_| io::Error::other("storage refused")),
+        // Handed to JavaScript, which frees them with the transaction.
+        let done = ended.clone();
+        let complete =
+            Closure::<dyn FnMut(web_sys::Event)>::new(move |_| done(false)).into_js_value();
+        let on_error = d.on_error.as_ref().clone();
+        let this_too = tx.clone();
+        let abort = Closure::<dyn FnMut(web_sys::Event)>::new(move |e: web_sys::Event| {
+            let called_off = !UNDER_WAY.with(|u| u.borrow().contains(&this_too));
+            ended(true);
+            if called_off {
+                return;
+            }
+            let _ = on_error
+                .unchecked_ref::<js_sys::Function>()
+                .call1(&JsValue::NULL, &e);
+        })
+        .into_js_value();
+        tx.set_oncomplete(Some(complete.unchecked_ref()));
+        tx.set_onabort(Some(abort.unchecked_ref()));
+        UNDER_WAY.with(|u| u.borrow_mut().push(tx));
+        Ok(())
+    }
+
+    /// The same into `localStorage`, where there's no database. With no
+    /// storage at all (a private window that refuses it) the files last for
+    /// this visit only.
+    fn store_locally(files: &[(String, Option<Uint8Array>)]) {
+        let Some(s) = storage() else {
+            return;
+        };
+        // What goes first, for the room.
+        for (path, _) in files.iter().filter(|(_, b)| b.is_none()) {
+            if s.remove_item(&format!("{LS_PREFIX}{path}")).is_err() {
+                refuse("storage refused");
+            }
+        }
+        for (path, bytes) in files {
+            if let Some(b) = bytes
+                && s.set_item(&format!("{LS_PREFIX}{path}"), &to_chars(&b.to_vec()))
+                    .is_err()
+            {
+                refuse(FULL);
+            }
         }
     }
 
     pub fn read(path: &Path) -> io::Result<Vec<u8>> {
         let k = key(path);
-        with(|f| f.get(&k).cloned()).ok_or_else(|| not_found(&k))
+        with(|f| f.get(&k).map(Uint8Array::to_vec)).ok_or_else(|| not_found(&k))
     }
 
     pub fn write_synced(path: &Path, bytes: &[u8]) -> io::Result<()> {
         let k = key(path);
-        store(&k, Some(bytes))?;
-        with(|f| f.insert(k, bytes.to_vec()));
-        Ok(())
+        with(|f| f.insert(k.clone(), Uint8Array::from(bytes)));
+        changed([k])
     }
 
     pub fn create_dir_all(_: &Path) -> io::Result<()> {
@@ -494,14 +611,17 @@ mod imp {
     }
 
     pub fn rename(from: &Path, to: &Path) -> io::Result<()> {
-        let bytes = read(from)?;
-        write_synced(to, &bytes)?;
-        remove_file(from)
+        let (from, to) = (key(from), key(to));
+        let bytes = with(|f| f.remove(&from)).ok_or_else(|| not_found(&from))?;
+        with(|f| f.insert(to.clone(), bytes));
+        changed([from, to])
     }
 
     pub fn copy(from: &Path, to: &Path) -> io::Result<()> {
-        let bytes = read(from)?;
-        write_synced(to, &bytes)
+        let (from, to) = (key(from), key(to));
+        let bytes = with(|f| f.get(&from).cloned()).ok_or_else(|| not_found(&from))?;
+        with(|f| f.insert(to.clone(), bytes));
+        changed([to])
     }
 
     pub fn remove_file(path: &Path) -> io::Result<()> {
@@ -509,7 +629,7 @@ mod imp {
         if with(|f| f.remove(&k)).is_none() {
             return Err(not_found(&k));
         }
-        store(&k, None)
+        changed([k])
     }
 
     pub fn remove_dir_all(path: &Path) -> io::Result<()> {
@@ -525,7 +645,7 @@ mod imp {
             return Err(not_found(&dir));
         }
         for k in gone {
-            store(&k, None)?;
+            changed([k])?;
         }
         Ok(())
     }
@@ -552,7 +672,7 @@ mod imp {
 }
 
 #[cfg(target_arch = "wasm32")]
-pub use imp::{open_web_storage, rescue_unfinished, unfinished_writes};
+pub use imp::{open_web_storage, rescue_unfinished, unfinished_writes, write_now, write_rescued};
 
 pub use imp::{
     copy, create_dir_all, exists, read, read_dir, remove_dir_all, remove_file, rename, write_synced,

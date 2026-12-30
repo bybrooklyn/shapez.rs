@@ -128,6 +128,24 @@ impl Image {
         })
     }
 
+    /// Decodes a WebP file whose pixels are premultiplied already
+    /// (`res/sprites.pack`'s picture).
+    pub fn decode_webp_bytes(bytes: &[u8]) -> Result<Image, String> {
+        let mut decoder =
+            image_webp::WebPDecoder::new(std::io::Cursor::new(bytes)).map_err(|e| e.to_string())?;
+        let (width, height) = decoder.dimensions();
+        if !decoder.has_alpha() {
+            return Err("the picture has no alpha".into());
+        }
+        let mut data = vec![0; width as usize * height as usize * 4];
+        decoder.read_image(&mut data).map_err(|e| e.to_string())?;
+        Ok(Image {
+            width,
+            height,
+            data,
+        })
+    }
+
     /// Renders an SVG at `width` x `height` pixels, stretched like an
     /// `<img>` with both sizes set (`preserveAspectRatio` aside).
     pub fn render_svg(
@@ -286,33 +304,56 @@ impl Image {
         let mut out = Image::new(width, height);
         let sx = src.width as f64 / width as f64;
         let sy = src.height as f64 / height as f64;
-        for y in 0..height {
-            for x in 0..width {
-                // Area average over the source footprint.
-                let x0 = x as f64 * sx;
-                let x1 = x0 + sx;
-                let y0 = y as f64 * sy;
-                let y1 = y0 + sy;
+        // Area average over each pixel's footprint in the source: the
+        // columns it covers, with how much of each.
+        let footprints = |n: u32, scale: f64, limit: u32| {
+            let mut spans = Vec::with_capacity(n as usize);
+            let mut covered = Vec::new();
+            for i in 0..n {
+                let from = i as f64 * scale;
+                let to = from + scale;
+                let start = covered.len();
+                let mut at = from.floor() as u32;
+                while (at as f64) < to && at < limit {
+                    covered.push((at, (to.min(at as f64 + 1.0) - from.max(at as f64)).max(0.0)));
+                    at += 1;
+                }
+                spans.push(start..covered.len());
+            }
+            (spans, covered)
+        };
+        let (columns, across) = footprints(width, sx, src.width);
+        let (rows, down) = footprints(height, sy, src.height);
+        let stride = src.width as usize * 4;
+        let out_stride = width as usize * 4;
+        for (i, row) in rows.iter().enumerate() {
+            // Enlarging, most rows lie within one row of the source, the
+            // same one as the row above: they're the same.
+            if i > 0
+                && row.len() == 1
+                && rows[i - 1].len() == 1
+                && down[row.start].0 == down[rows[i - 1].start].0
+            {
+                out.data
+                    .copy_within((i - 1) * out_stride..i * out_stride, i * out_stride);
+                continue;
+            }
+            let to = &mut out.data[i * out_stride..][..out_stride];
+            for (span, o) in columns.iter().zip(to.as_chunks_mut::<4>().0) {
                 let mut sum = [0f64; 4];
                 let mut total = 0.0;
-                let mut yy = y0.floor() as u32;
-                while (yy as f64) < y1 && yy < src.height {
-                    let wy = (y1.min(yy as f64 + 1.0) - y0.max(yy as f64)).max(0.0);
-                    let mut xx = x0.floor() as u32;
-                    while (xx as f64) < x1 && xx < src.width {
-                        let wx = (x1.min(xx as f64 + 1.0) - x0.max(xx as f64)).max(0.0);
-                        let i = ((yy * src.width + xx) * 4) as usize;
+                for &(yy, wy) in &down[row.clone()] {
+                    let line = &src.data[yy as usize * stride..][..stride];
+                    for &(xx, wx) in &across[span.clone()] {
+                        let px = &line[xx as usize * 4..][..4];
                         for c in 0..4 {
-                            sum[c] += src.data[i + c] as f64 * wx * wy;
+                            sum[c] += px[c] as f64 * wx * wy;
                         }
                         total += wx * wy;
-                        xx += 1;
                     }
-                    yy += 1;
                 }
-                let o = ((y * width + x) * 4) as usize;
                 for c in 0..4 {
-                    out.data[o + c] = (sum[c] / total.max(1e-9)).round().clamp(0.0, 255.0) as u8;
+                    o[c] = (sum[c] / total.max(1e-9)).round().clamp(0.0, 255.0) as u8;
                 }
             }
         }
@@ -378,6 +419,98 @@ pub struct GifFrame {
     pub delay_ms: u32,
 }
 
+fn gif_error(name: &str, message: String) -> ImageError {
+    ImageError {
+        path: name.to_string(),
+        message,
+    }
+}
+
+/// A GIF's frames, decoded one at a time as they're asked for.
+pub struct GifFrames {
+    name: String,
+    decoder: gif::Decoder<std::io::Cursor<Vec<u8>>>,
+    /// What the frames so far have painted, not premultiplied.
+    canvas: Vec<u8>,
+}
+
+impl GifFrames {
+    pub fn new(bytes: Vec<u8>, name: &str) -> Result<GifFrames, ImageError> {
+        let mut options = gif::DecodeOptions::new();
+        options.set_color_output(gif::ColorOutput::RGBA);
+        let decoder = options
+            .read_info(std::io::Cursor::new(bytes))
+            .map_err(|e| gif_error(name, e.to_string()))?;
+        let pixels = decoder.width() as usize * decoder.height() as usize;
+        Ok(GifFrames {
+            name: name.to_string(),
+            decoder,
+            canvas: vec![0; pixels * 4],
+        })
+    }
+}
+
+impl Iterator for GifFrames {
+    type Item = Result<GifFrame, ImageError>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let (w, h) = (self.decoder.width() as u32, self.decoder.height() as u32);
+        let canvas = &mut self.canvas;
+        let frame = match self.decoder.read_next_frame() {
+            Ok(frame) => frame?,
+            Err(e) => return Some(Err(gif_error(&self.name, e.to_string()))),
+        };
+        let saved = (frame.dispose == gif::DisposalMethod::Previous).then(|| canvas.clone());
+        let (fx, fy) = (frame.left as u32, frame.top as u32);
+        let (fw, fh) = (frame.width as u32, frame.height as u32);
+        for y in 0..fh {
+            for x in 0..fw {
+                let (cx, cy) = (fx + x, fy + y);
+                if cx >= w || cy >= h {
+                    continue;
+                }
+                let s = ((y * fw + x) * 4) as usize;
+                if frame.buffer[s + 3] == 0 {
+                    continue;
+                }
+                let d = ((cy * w + cx) * 4) as usize;
+                canvas[d..d + 4].copy_from_slice(&frame.buffer[s..s + 4]);
+            }
+        }
+        let mut image = Image::new(w, h);
+        for (o, px) in image
+            .data
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(canvas.as_chunks::<4>().0)
+        {
+            *o = premultiply(px[0], px[1], px[2], px[3]);
+        }
+        let delay = frame.delay as u32 * 10;
+        match frame.dispose {
+            gif::DisposalMethod::Background => {
+                for y in fy..(fy + fh).min(h) {
+                    for x in fx..(fx + fw).min(w) {
+                        let d = ((y * w + x) * 4) as usize;
+                        canvas[d..d + 4].fill(0);
+                    }
+                }
+            }
+            gif::DisposalMethod::Previous => {
+                if let Some(saved) = saved {
+                    *canvas = saved;
+                }
+            }
+            _ => {}
+        }
+        Some(Ok(GifFrame {
+            image,
+            delay_ms: if delay < 20 { 100 } else { delay },
+        }))
+    }
+}
+
 impl Image {
     /// Decodes every frame of a GIF, composited the way browsers show them
     /// (disposal methods honored), as premultiplied RGBA8. Delays under
@@ -392,70 +525,9 @@ impl Image {
 
     /// [`Image::load_gif`] from the file's bytes; `name` is for errors.
     pub fn decode_gif(bytes: &[u8], name: &str) -> Result<Vec<GifFrame>, ImageError> {
-        let err = |message: String| ImageError {
-            path: name.to_string(),
-            message,
-        };
-        let mut options = gif::DecodeOptions::new();
-        options.set_color_output(gif::ColorOutput::RGBA);
-        let mut decoder = options
-            .read_info(std::io::Cursor::new(bytes))
-            .map_err(|e| err(e.to_string()))?;
-        let (w, h) = (decoder.width() as u32, decoder.height() as u32);
-        let mut canvas = vec![0u8; (w * h * 4) as usize];
-        let mut frames = Vec::new();
-        while let Some(frame) = decoder.read_next_frame().map_err(|e| err(e.to_string()))? {
-            let saved = (frame.dispose == gif::DisposalMethod::Previous).then(|| canvas.clone());
-            let (fx, fy) = (frame.left as u32, frame.top as u32);
-            let (fw, fh) = (frame.width as u32, frame.height as u32);
-            for y in 0..fh {
-                for x in 0..fw {
-                    let (cx, cy) = (fx + x, fy + y);
-                    if cx >= w || cy >= h {
-                        continue;
-                    }
-                    let s = ((y * fw + x) * 4) as usize;
-                    if frame.buffer[s + 3] == 0 {
-                        continue;
-                    }
-                    let d = ((cy * w + cx) * 4) as usize;
-                    canvas[d..d + 4].copy_from_slice(&frame.buffer[s..s + 4]);
-                }
-            }
-            let mut image = Image::new(w, h);
-            for (o, px) in image
-                .data
-                .as_chunks_mut::<4>()
-                .0
-                .iter_mut()
-                .zip(canvas.as_chunks::<4>().0)
-            {
-                *o = premultiply(px[0], px[1], px[2], px[3]);
-            }
-            let delay = frame.delay as u32 * 10;
-            frames.push(GifFrame {
-                image,
-                delay_ms: if delay < 20 { 100 } else { delay },
-            });
-            match frame.dispose {
-                gif::DisposalMethod::Background => {
-                    for y in fy..(fy + fh).min(h) {
-                        for x in fx..(fx + fw).min(w) {
-                            let d = ((y * w + x) * 4) as usize;
-                            canvas[d..d + 4].fill(0);
-                        }
-                    }
-                }
-                gif::DisposalMethod::Previous => {
-                    if let Some(saved) = saved {
-                        canvas = saved;
-                    }
-                }
-                _ => {}
-            }
-        }
+        let frames = GifFrames::new(bytes.to_vec(), name)?.collect::<Result<Vec<_>, _>>()?;
         if frames.is_empty() {
-            return Err(err("no frames".into()));
+            return Err(gif_error(name, "no frames".into()));
         }
         Ok(frames)
     }
@@ -524,24 +596,60 @@ impl Image {
             .collect();
         let sum: f32 = kernel.iter().sum();
         let kernel: Vec<f32> = kernel.iter().map(|v| v / sum).collect();
-        let blur_pass = |src: &[f32], horizontal: bool| {
+        // A tap at a time over whole rows, not a pixel at a time: each
+        // pixel adds the same numbers in the same order, several at once.
+        // Rows made from the same numbers as the row above (most of a big
+        // box) are copied.
+        let across = |src: &[f32]| {
             let mut out = vec![0f32; iw * ih];
-            for y in 0..ih as i32 {
-                for x in 0..iw as i32 {
-                    let mut acc = 0.0;
-                    for (j, kv) in kernel.iter().enumerate() {
-                        let o = j as i32 - k;
-                        let (sx, sy) = if horizontal { (x + o, y) } else { (x, y + o) };
-                        if sx >= 0 && sy >= 0 && sx < iw as i32 && sy < ih as i32 {
-                            acc += kv * src[(sy as usize) * iw + sx as usize];
-                        }
+            for y in 0..ih {
+                let from = &src[y * iw..][..iw];
+                if y > 0 && *from == src[(y - 1) * iw..][..iw] {
+                    out.copy_within((y - 1) * iw..y * iw, y * iw);
+                    continue;
+                }
+                let to = &mut out[y * iw..][..iw];
+                for (j, kv) in kernel.iter().enumerate() {
+                    // The pixels at the start whose tap is outside, and how
+                    // far right the first of the others reads.
+                    let o = j as i32 - k;
+                    let (before, after) = ((-o).max(0) as usize, o.max(0) as usize);
+                    for (t, f) in to.iter_mut().skip(before).zip(&from[after.min(iw)..]) {
+                        *t += kv * f;
                     }
-                    out[(y as usize) * iw + x as usize] = acc;
                 }
             }
             out
         };
-        let blurred = blur_pass(&blur_pass(&mask, true), false);
+        let down = |src: &[f32]| {
+            let mut out = vec![0f32; iw * ih];
+            // How many rows in a row, up to each, are the same.
+            let mut same = vec![1usize; ih];
+            for y in 1..ih {
+                if src[y * iw..][..iw] == src[(y - 1) * iw..][..iw] {
+                    same[y] = same[y - 1] + 1;
+                }
+            }
+            let k = k as usize;
+            for y in 0..ih {
+                // This row's taps and the last one's: 2k + 2 equal rows.
+                if y > k && y + k < ih && same[y + k] >= 2 * k + 2 {
+                    out.copy_within((y - 1) * iw..y * iw, y * iw);
+                    continue;
+                }
+                let to = &mut out[y * iw..][..iw];
+                for (j, kv) in kernel.iter().enumerate() {
+                    let Some(row) = (y + j).checked_sub(k).filter(|r| *r < ih) else {
+                        continue;
+                    };
+                    for (t, f) in to.iter_mut().zip(&src[row * iw..][..iw]) {
+                        *t += kv * f;
+                    }
+                }
+            }
+            out
+        };
+        let blurred = down(&across(&mask));
         let mut image = Image::new(iw as u32, ih as u32);
         for y in 0..ih {
             for x in 0..iw {
@@ -678,6 +786,114 @@ mod tests {
             0, 0, 0, 0, 0, 0, 0, 0,
         ];
         assert_eq!(image.half().data, vec![64, 0, 0, 64]);
+    }
+
+    /// The shadow's blur as it's defined, a pixel at a time.
+    #[test]
+    fn a_box_shadow_is_blurred_as_defined() {
+        for (w, h, radius, spread, blur, offset_y) in [
+            (40.0, 22.0, 4.0, 0.0, 9.0, 3.0),
+            (7.5, 60.25, 3.0, 2.0, 4.5, 0.0),
+            (3.0, 3.0, 1.0, 0.0, 30.0, 1.0),
+            (30.0, 90.0, 5.0, 0.0, 8.0, 2.0),
+        ] {
+            let (image, margin) = Image::box_shadow(w, h, radius, spread, blur, offset_y);
+            let sigma: f32 = blur / 2.0;
+            let (iw, ih) = (image.width as i32, image.height as i32);
+            let k = (3.0 * sigma).ceil() as i32;
+            let weight = |i: i32| (-(i * i) as f32 / (2.0 * sigma * sigma)).exp();
+            let sum: f32 = (-k..=k).map(weight).sum();
+            let kernel: Vec<f32> = (-k..=k).map(|i| weight(i) / sum).collect();
+            let at = |x: i32, y: i32| (y * iw + x) as usize;
+            let mask: Vec<f32> = (0..iw * ih)
+                .map(|i| {
+                    rounded_rect_coverage(
+                        (i % iw) as f32 + 0.5,
+                        (i / iw) as f32 + 0.5,
+                        margin - spread,
+                        margin - spread,
+                        w + 2.0 * spread,
+                        h + 2.0 * spread,
+                        radius + spread,
+                    )
+                })
+                .collect();
+            let pass = |src: &[f32], dx: i32, dy: i32| -> Vec<f32> {
+                (0..iw * ih)
+                    .map(|i| {
+                        let mut acc = 0.0;
+                        for (j, kv) in kernel.iter().enumerate() {
+                            let o = j as i32 - k;
+                            let (x, y) = (i % iw + o * dx, i / iw + o * dy);
+                            if (0..iw).contains(&x) && (0..ih).contains(&y) {
+                                acc += kv * src[at(x, y)];
+                            }
+                        }
+                        acc
+                    })
+                    .collect()
+            };
+            let blurred = pass(&pass(&mask, 1, 0), 0, 1);
+            for (i, b) in blurred.iter().enumerate() {
+                let (x, y) = (i as i32 % iw, i as i32 / iw);
+                let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+                let inside = rounded_rect_coverage(px, py, margin, margin - offset_y, w, h, radius);
+                let a = (b * (1.0 - inside) * 255.0).round().clamp(0.0, 255.0) as u8;
+                assert_eq!(image.pixel(x as u32, y as u32), [a; 4], "{x}, {y}");
+            }
+        }
+    }
+
+    /// Resizing as it's defined: each pixel the average of the source over
+    /// its footprint.
+    #[test]
+    fn resizing_averages_each_footprint() {
+        let mut image = Image::new(13, 9);
+        for (i, v) in image.data.iter_mut().enumerate() {
+            *v = (i * 57 + i / 11) as u8;
+        }
+        for (w, h) in [(7, 5), (10, 9), (100, 61), (13, 40)] {
+            let out = image.resized(w, h);
+            let (sx, sy) = (13.0 / w as f64, 9.0 / h as f64);
+            let part = |at: u32, n: u32, scale: f64| {
+                let from = n as f64 * scale;
+                ((from + scale).min(at as f64 + 1.0) - from.max(at as f64)).max(0.0)
+            };
+            for (x, y) in (0..w * h).map(|i| (i % w, i / w)) {
+                for c in 0..4 {
+                    let (mut sum, mut total) = (0.0, 0.0);
+                    for (fx, fy) in (0..13 * 9).map(|i| (i % 13, i / 13)) {
+                        let weight = part(fx, x, sx) * part(fy, y, sy);
+                        sum += image.pixel(fx, fy)[c] as f64 * weight;
+                        total += weight;
+                    }
+                    let (want, got) = (sum / total, out.pixel(x, y)[c] as f64);
+                    assert!(
+                        (want - got).abs() <= 0.5 + 1e-6,
+                        "{x}, {y}: {got} for {want}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn halving_an_even_image_gives_the_same_means() {
+        let mut image = Image::new(6, 4);
+        for (i, v) in image.data.iter_mut().enumerate() {
+            *v = (i * 97 + i / 7) as u8;
+        }
+        let half = image.half();
+        assert_eq!((half.width, half.height), (3, 2));
+        for (x, y) in [(0, 0), (1, 0), (2, 0), (0, 1), (1, 1), (2, 1)] {
+            for c in 0..4 {
+                let sum: u32 = [(0, 0), (1, 0), (0, 1), (1, 1)]
+                    .iter()
+                    .map(|(dx, dy)| u32::from(image.pixel(x * 2 + dx, y * 2 + dy)[c]))
+                    .sum();
+                assert_eq!(u32::from(half.pixel(x, y)[c]), (sum + 2) / 4);
+            }
+        }
     }
 
     #[test]
