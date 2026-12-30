@@ -143,11 +143,13 @@ pub fn is_text(file: &[u8]) -> bool {
 pub fn from_text(text: &str) -> Result<SavegameData, FileError> {
     let value =
         json::parse(text).map_err(|e| FileError::Invalid(format!("not valid JSON: {e}")))?;
-    from_value(&value)
+    from_value(value)
 }
 
-fn from_value(value: &Value) -> Result<SavegameData, FileError> {
-    let Value::Object(o) = value else {
+/// Takes the game data out of `value` rather than copying it: on a big
+/// factory a copy of the parsed file took longer than reading it.
+fn from_value(mut value: Value) -> Result<SavegameData, FileError> {
+    let Value::Object(o) = &mut value else {
         return Err(FileError::Invalid("not a savegame (not an object)".into()));
     };
     match o.get("format") {
@@ -164,8 +166,8 @@ fn from_value(value: &Value) -> Result<SavegameData, FileError> {
     if version < u64::from(SAVEGAME_VERSION) {
         return Err(FileError::Older(version));
     }
-    let dump = match o.get("dump") {
-        Some(d @ Value::Object(_)) => Some(d.clone()),
+    let dump = match o.get_mut("dump") {
+        Some(d @ Value::Object(_)) => Some(std::mem::replace(d, Value::Null)),
         Some(Value::Null) | None => None,
         Some(other) => {
             return Err(FileError::Invalid(format!(
@@ -281,7 +283,7 @@ pub fn recover(text: &str) -> Option<Recovered> {
         dump.insert(name, Value::Array(items));
     }
     top.insert("dump".to_owned(), Value::Object(dump));
-    let data = from_value(&Value::Object(top)).ok()?;
+    let data = from_value(Value::Object(top)).ok()?;
     Some(Recovered { data, dropped })
 }
 

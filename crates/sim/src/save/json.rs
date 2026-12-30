@@ -1,11 +1,13 @@
 //! `JSON.parse` and `JSON.stringify` for [`Value`]: what the puzzle API
 //! sends and receives, and the puzzle data the editor submits.
 
-use super::value::{Object, Value};
+use super::value::{Key, Object, Value};
 
 /// `JSON.parse(text)`. Errors name the byte offset where parsing stopped.
 pub fn parse(text: &str) -> Result<Value, String> {
     let mut p = Parser {
+        parallel: true,
+        text,
         s: text.as_bytes(),
         i: 0,
     };
@@ -191,7 +193,19 @@ pub(crate) fn write_string(out: &mut Vec<u8>, s: &str) {
     out.push(b'"');
 }
 
+/// The shortest list [`Parser::lines_in_parallel`] splits between threads.
+#[cfg(not(target_arch = "wasm32"))]
+const MIN_PARALLEL_BYTES: usize = 1 << 20;
+
 struct Parser<'a> {
+    /// Whether long lists may be split between threads (off inside them).
+    #[cfg_attr(
+        target_arch = "wasm32",
+        expect(dead_code, reason = "a page has no threads")
+    )]
+    parallel: bool,
+    /// The text, already known to be UTF-8, and its bytes.
+    text: &'a str,
     s: &'a [u8],
     i: usize,
 }
@@ -222,6 +236,80 @@ impl Parser<'_> {
         }
     }
 
+    /// A long list written a value to a line (`[`, then lines ending in
+    /// `,`, then `]`, as a save's buildings and belt paths are), parsed a
+    /// part per core. JSON strings can't hold a newline, so the list ends
+    /// at the first newline followed by `]`; if any line isn't one whole
+    /// value (a file edited by hand, say), the list is read as any other.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn lines_in_parallel(&mut self, depth: usize) -> Option<Vec<Value>> {
+        let open = self.i;
+        if self.s.get(open + 1) != Some(&b'\n') {
+            return None;
+        }
+        let body_start = open + 2;
+        let rest = &self.s[body_start..];
+        let end = rest.windows(2).position(|w| w == b"\n]")? + body_start;
+        if !self.parallel || end - body_start < MIN_PARALLEL_BYTES {
+            return None;
+        }
+        let body = &self.text[body_start..end];
+        let threads = std::thread::available_parallelism()
+            .map_or(1, |n| n.get())
+            .min(8);
+        if threads < 2 {
+            return None;
+        }
+        // Split at line ends near equal shares of the bytes.
+        let mut cuts = vec![0];
+        for k in 1..threads {
+            let at = body.len() * k / threads;
+            let next = body[at..].find(",\n").map(|p| at + p + 2)?;
+            if next > *cuts.last().unwrap() && next < body.len() {
+                cuts.push(next);
+            }
+        }
+        cuts.push(body.len());
+        let parts: Vec<Option<Vec<Value>>> = std::thread::scope(|scope| {
+            let handles: Vec<_> = cuts
+                .windows(2)
+                .map(|w| {
+                    let part = &body[w[0]..w[1]];
+                    scope.spawn(move || {
+                        let mut values = Vec::new();
+                        for line in part.split(",\n") {
+                            if line.is_empty() {
+                                continue;
+                            }
+                            let mut p = Parser {
+                                parallel: false,
+                                text: line,
+                                s: line.as_bytes(),
+                                i: 0,
+                            };
+                            let v = p.value(depth + 1).ok()?;
+                            if p.i != line.len() {
+                                return None;
+                            }
+                            values.push(v);
+                        }
+                        Some(values)
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|h| h.join().ok().flatten())
+                .collect()
+        });
+        let mut items = Vec::new();
+        for part in parts {
+            items.extend(part?);
+        }
+        self.i = end + 2;
+        Some(items)
+    }
+
     fn value(&mut self, depth: usize) -> Result<Value, String> {
         if depth > MAX_DEPTH {
             return Err("nested too deeply".into());
@@ -232,6 +320,10 @@ impl Parser<'_> {
             Some(b'f') => self.literal("false", Value::Bool(false)),
             Some(b'"') => self.string().map(Value::String),
             Some(b'[') => {
+                #[cfg(not(target_arch = "wasm32"))]
+                if let Some(items) = self.lines_in_parallel(depth) {
+                    return Ok(Value::Array(items));
+                }
                 self.i += 1;
                 let mut items = Vec::new();
                 self.ws();
@@ -266,7 +358,7 @@ impl Parser<'_> {
                     if self.s.get(self.i) != Some(&b'"') {
                         return self.err();
                     }
-                    let key = self.string()?;
+                    let key = self.key()?;
                     self.ws();
                     if self.s.get(self.i) != Some(&b':') {
                         return self.err();
@@ -323,7 +415,7 @@ impl Parser<'_> {
                 return self.err();
             }
         }
-        let text = std::str::from_utf8(&self.s[start..self.i]).expect("ascii");
+        let text = &self.text[start..self.i];
         text.parse::<f64>()
             .map(Value::Number)
             .map_err(|_| format!("bad number at {start}"))
@@ -335,6 +427,28 @@ impl Parser<'_> {
         let n = u32::from_str_radix(h, 16).map_err(|_| "bad escape")?;
         self.i += 4;
         Ok(n)
+    }
+
+    /// An object's key: a save's own names (`uid`, `origin`, the
+    /// components...) are shared, not allocated once per building.
+    fn key(&mut self) -> Result<Key, String> {
+        let start = self.i + 1;
+        let mut end = start;
+        while self
+            .s
+            .get(end)
+            .is_some_and(|&b| b != b'"' && b != b'\\' && b >= 0x20)
+        {
+            end += 1;
+        }
+        if self.s.get(end) == Some(&b'"')
+            && let Some(name) = self.text.get(start..end)
+            && let Some(known) = known_key(name)
+        {
+            self.i = end + 1;
+            return Ok(Key::Borrowed(known));
+        }
+        self.string().map(Key::Owned)
     }
 
     fn string(&mut self) -> Result<String, String> {
@@ -349,7 +463,7 @@ impl Parser<'_> {
             {
                 self.i += 1;
             }
-            out.push_str(std::str::from_utf8(&self.s[start..self.i]).map_err(|e| e.to_string())?);
+            out.push_str(self.text.get(start..self.i).ok_or("not UTF-8")?);
             match self.s.get(self.i) {
                 Some(b'"') => {
                     self.i += 1;
@@ -390,9 +504,88 @@ impl Parser<'_> {
     }
 }
 
+/// The names a dump uses for its objects' keys.
+fn known_key(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "x" => "x",
+        "y" => "y",
+        "uid" => "uid",
+        "components" => "components",
+        "StaticMapEntity" => "StaticMapEntity",
+        "origin" => "origin",
+        "rotation" => "rotation",
+        "originalRotation" => "originalRotation",
+        "code" => "code",
+        "$" => "$",
+        "data" => "data",
+        "slots" => "slots",
+        "ItemEjector" => "ItemEjector",
+        "item" => "item",
+        "progress" => "progress",
+        "entityPath" => "entityPath",
+        "items" => "items",
+        "spacingToFirstItem" => "spacingToFirstItem",
+        "UndergroundBelt" => "UndergroundBelt",
+        "pendingItems" => "pendingItems",
+        "ItemProcessor" => "ItemProcessor",
+        "nextOutputSlot" => "nextOutputSlot",
+        "value" => "value",
+        "WiredPins" => "WiredPins",
+        "Miner" => "Miner",
+        "lastMiningTime" => "lastMiningTime",
+        "itemChainBuffer" => "itemChainBuffer",
+        "Storage" => "Storage",
+        "storedCount" => "storedCount",
+        "storedItem" => "storedItem",
+        "ConstantSignal" => "ConstantSignal",
+        "signal" => "signal",
+        "Lever" => "Lever",
+        "toggled" => "toggled",
+        "BeltReader" => "BeltReader",
+        "lastItem" => "lastItem",
+        "Filter" => "Filter",
+        "pendingItemsToLeaveThrough" => "pendingItemsToLeaveThrough",
+        "pendingItemsToReject" => "pendingItemsToReject",
+        _ => return None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_list_a_value_to_a_line_reads_the_same_split_between_threads() {
+        // Long enough to be split; lines with strings, nesting and commas.
+        let line =
+            r#"{"uid":12345,"components":{"x":[1,2.5,{"$":"shape","data":"CuCu,--"}],"s":"a, b"}}"#;
+        let n = (MIN_PARALLEL_BYTES / line.len()) * 2;
+        let body = vec![line; n].join(",\n");
+        let text = format!("{{\"a\": [\n{body}\n],\n\"b\": 1}}");
+        let parsed = parse(&text).unwrap();
+        let mut sequential = Parser {
+            parallel: true,
+            text: &text,
+            s: text.as_bytes(),
+            i: 0,
+        };
+        sequential.parallel = false;
+        assert_eq!(parsed, sequential.value(0).unwrap());
+        let Value::Object(o) = &parsed else { panic!() };
+        let Some(Value::Array(items)) = o.get("a") else {
+            panic!()
+        };
+        assert_eq!(items.len(), n);
+        // A value over two lines makes the whole list read in one go.
+        let text = format!("[\n{body},\n[1,\n2],\n{line}\n]");
+        let Value::Array(items) = parse(&text).unwrap() else {
+            panic!()
+        };
+        assert_eq!(items.len(), n + 2);
+        assert_eq!(items[n], Value::Array(vec![1.0.into(), 2.0.into()]));
+        // A broken line is still an error.
+        assert!(parse(&format!("[\n{body},\n{{\"x\":\n]")).is_err());
+    }
 
     #[test]
     fn round_trips_like_js() {

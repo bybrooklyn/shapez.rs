@@ -814,13 +814,55 @@ fn describe(value: &Value) -> String {
 
 /// Walks a dump, building child paths as it goes.
 struct Reader {
+    /// Where the reader is: `path[..depth]`. Deeper strings are kept to be
+    /// reused, so reading a big save allocates no path per building.
     path: Vec<String>,
+    depth: usize,
 }
 
 impl Reader {
+    fn enter(&mut self, write: impl FnOnce(&mut String)) {
+        if self.depth == self.path.len() {
+            self.path.push(String::new());
+        }
+        let part = &mut self.path[self.depth];
+        part.clear();
+        write(part);
+        self.depth += 1;
+    }
+
+    fn enter_key(&mut self, key: &str) {
+        self.enter(|part| part.push_str(key));
+    }
+
+    fn enter_index(&mut self, i: usize) {
+        self.enter(|part| {
+            part.push('[');
+            let mut digits = [0u8; 20];
+            let mut at = digits.len();
+            let mut n = i;
+            loop {
+                at -= 1;
+                digits[at] = b'0' + (n % 10) as u8;
+                n /= 10;
+                if n == 0 {
+                    break;
+                }
+            }
+            for &d in &digits[at..] {
+                part.push(char::from(d));
+            }
+            part.push(']');
+        });
+    }
+
+    fn leave(&mut self) {
+        self.depth -= 1;
+    }
+
     fn path(&self) -> String {
         let mut out = String::new();
-        for part in &self.path {
+        for part in &self.path[..self.depth] {
             if part.starts_with('[') || out.is_empty() {
                 out.push_str(part);
             } else {
@@ -843,12 +885,12 @@ impl Reader {
         key: &str,
         f: impl FnOnce(&mut Reader, &'v Value) -> Result<T>,
     ) -> Result<T> {
-        self.path.push(key.to_owned());
+        self.enter_key(key);
         let result = match object.get(key) {
             None => self.fail("missing"),
             Some(value) => f(self, value),
         };
-        self.path.pop();
+        self.leave();
         result
     }
 
@@ -858,9 +900,9 @@ impl Reader {
         value: &'v Value,
         f: impl FnOnce(&mut Reader, &'v Value) -> Result<T>,
     ) -> Result<T> {
-        self.path.push(format!("[{i}]"));
+        self.enter_index(i);
         let result = f(self, value);
-        self.path.pop();
+        self.leave();
         result
     }
 
@@ -919,9 +961,9 @@ impl Reader {
     /// inside structured objects, or would ignore data it can't use).
     fn only_keys(&mut self, object: &Object, allowed: &[&str]) -> Result<()> {
         if let Some(key) = object.keys().find(|k| !allowed.contains(k)) {
-            self.path.push(key.to_owned());
+            self.enter_key(key);
             let e = self.fail("unexpected key");
-            self.path.pop();
+            self.leave();
             return e;
         }
         Ok(())
@@ -1070,7 +1112,7 @@ impl Reader {
                 // A fixed-size array: extra saved slots are ignored, missing
                 // ones keep their defaults (as upstream).
                 let n = slots.len().min(ejector.slots.len());
-                self.path.push("slots".into());
+                self.enter_key("slots");
                 for (i, value) in slots.iter().enumerate().take(n) {
                     let (item, progress) = self.index(i, value, |r, v| {
                         let s = r.object(v)?;
@@ -1082,7 +1124,7 @@ impl Reader {
                     ejector.slots[i].item = item;
                     ejector.slots[i].progress = progress;
                 }
-                self.path.pop();
+                self.leave();
                 Ok(())
             }
             "ItemProcessor" => {
@@ -1152,7 +1194,7 @@ impl Reader {
                 let slots = self.field(o, "slots", |r, v| r.array(v))?;
                 let pins = entity.wired_pins.as_mut().expect("checked");
                 let n = slots.len().min(pins.slots.len());
-                self.path.push("slots".into());
+                self.enter_key("slots");
                 for (i, value) in slots.iter().enumerate().take(n) {
                     pins.slots[i].value = self.index(i, value, |r, v| {
                         let s = r.object(v)?;
@@ -1160,7 +1202,7 @@ impl Reader {
                         r.field(s, "value", |r, v| r.nullable_item(v))
                     })?;
                 }
-                self.path.pop();
+                self.leave();
                 Ok(())
             }
             "ConstantSignal" => {
@@ -1221,7 +1263,7 @@ impl Reader {
         self.only_keys(o, &["uid", "components"])?;
         let uid = self.field(o, "uid", |r, v| r.uint(v))?;
         let components = self.field(o, "components", |r, v| r.object(v).cloned())?;
-        self.path.push("components".into());
+        self.enter_key("components");
         let entity = self.field(&components, "StaticMapEntity", |r, v| {
             let s = r.object(v)?;
             r.only_keys(s, &["origin", "rotation", "originalRotation", "code"])?;
@@ -1258,20 +1300,20 @@ impl Reader {
         let mut entity = match entity {
             Ok(e) => e,
             Err(e) => {
-                self.path.pop();
+                self.leave();
                 return Err(e);
             }
         };
         let mut result = Ok(());
         for (id, data) in components.iter() {
-            self.path.push(id.to_owned());
+            self.enter_key(id);
             result = self.component(&mut entity, id, data);
-            self.path.pop();
+            self.leave();
             if result.is_err() {
                 break;
             }
         }
-        self.path.pop();
+        self.leave();
         result?;
         Ok((EntityId(uid), entity))
     }
@@ -1293,7 +1335,10 @@ impl World {
         tick_rate: f64,
         adopt_stray_belts: bool,
     ) -> Result<(World, SaveExtras)> {
-        let mut r = Reader { path: Vec::new() };
+        let mut r = Reader {
+            path: Vec::new(),
+            depth: 0,
+        };
         let top = r.object(dump)?;
         let mut extras = SaveExtras::default();
 
@@ -1346,9 +1391,9 @@ impl World {
             r.field(o, "storedShapes", |r, v| {
                 let map = r.object(v)?;
                 for (key, count) in map.iter() {
-                    r.path.push(key.to_owned());
+                    r.enter_key(key);
                     let count = r.uint(count);
-                    r.path.pop();
+                    r.leave();
                     stored.entries.push((key.to_owned(), count? as i64));
                 }
                 Ok(())
@@ -1358,7 +1403,7 @@ impl World {
             r.field(o, "upgradeLevels", |r, v| {
                 let map = r.object(v)?;
                 for (key, level) in map.iter() {
-                    r.path.push(key.to_owned());
+                    r.enter_key(key);
                     let level = r.uint(level);
                     let result = level.and_then(|level| match UpgradeId::from_name(key) {
                         Some(id) => {
@@ -1376,7 +1421,7 @@ impl World {
                             Ok(())
                         }
                     });
-                    r.path.pop();
+                    r.leave();
                     result?;
                 }
                 Ok(())
@@ -1410,9 +1455,9 @@ impl World {
         world.hub_goals.compute_next_goal(world.map.seed);
 
         // Entities, in the saved order.
-        let entities = r.field(top, "entities", |r, v| r.array(v).map(<[Value]>::to_vec))?;
+        let entities = r.field(top, "entities", |r, v| r.array(v))?;
         let mut seen = HashSet::new();
-        r.path.push("entities".into());
+        r.enter_key("entities");
         for (i, value) in entities.iter().enumerate() {
             r.index(i, value, |r, v| {
                 let (uid, entity) = r.entity(v)?;
@@ -1439,11 +1484,11 @@ impl World {
                 Ok(())
             })?;
         }
-        r.path.pop();
+        r.leave();
 
         // Belt paths (`BeltSystem.deserializePaths`).
-        let paths = r.field(top, "beltPaths", |r, v| r.array(v).map(<[Value]>::to_vec))?;
-        r.path.push("beltPaths".into());
+        let paths = r.field(top, "beltPaths", |r, v| r.array(v))?;
+        r.enter_key("beltPaths");
         let mut restored = Vec::new();
         let mut in_path = HashSet::new();
         for (i, value) in paths.iter().enumerate() {
@@ -1474,12 +1519,12 @@ impl World {
                     }
                     for (j, pair) in belts.windows(2).enumerate() {
                         if world.belt_find_follow_up_entity(pair[0]) != Some(pair[1]) {
-                            r.path.push(format!("[{}]", j + 1));
+                            r.enter_index(j + 1);
                             let e = r.fail(format!(
                                 "belt {} doesn't continue belt {}",
                                 pair[1].0, pair[0].0
                             ));
-                            r.path.pop();
+                            r.leave();
                             return e;
                         }
                     }
@@ -1518,7 +1563,7 @@ impl World {
             })?;
             restored.push(path);
         }
-        r.path.pop();
+        r.leave();
         if restored.is_empty() {
             // "Old savegames might not have paths yet."
             world.recompute_all_belt_paths();
@@ -1597,9 +1642,9 @@ impl World {
             })
         })?;
         if let Some(data) = top.get("modExtraData") {
-            r.path.push("modExtraData".into());
+            r.enter_key("modExtraData");
             extras.mod_extra_data = r.object(data)?.clone();
-            r.path.pop();
+            r.leave();
         }
 
         // postLoadHook: the item ejector system rebuilds every cached link;
