@@ -56,6 +56,12 @@ impl Image {
         Image::decode_png(std::io::BufReader::new(file)).map_err(err)
     }
 
+    /// A PNG file's width and height, from its header.
+    pub fn png_size(bytes: &[u8]) -> Option<(u32, u32)> {
+        let field = |at: usize| Some(u32::from_be_bytes(bytes.get(at..at + 4)?.try_into().ok()?));
+        (bytes.get(12..16)? == b"IHDR").then_some((field(16)?, field(20)?))
+    }
+
     /// Decodes PNG file bytes; `name` is for errors.
     pub fn decode_png_bytes(bytes: &[u8], name: &str) -> Result<Image, ImageError> {
         Image::decode_png(std::io::Cursor::new(bytes)).map_err(|message| ImageError {

@@ -55,6 +55,29 @@ impl Resources {
         }
     }
 
+    /// Lets the system take back the memory the built-in files were read
+    /// into (they are pages of the program's own file, read again from it
+    /// if needed), once the sprites are packed and most won't be again.
+    #[cfg(target_os = "linux")]
+    pub fn release_embedded() {
+        // SAFETY: sysconf only reads a setting.
+        let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) }.max(4096) as usize;
+        for (_, bytes) in embedded::FILES {
+            // Only whole pages of the file itself: they are read-only
+            // constants, so what is dropped is what the program file holds.
+            let start = (bytes.as_ptr() as usize).next_multiple_of(page);
+            let end = (bytes.as_ptr() as usize + bytes.len()) / page * page;
+            if start < end {
+                // SAFETY: the range lies within one `static` byte array,
+                // which is never written; its pages are read from the
+                // program's file again when next touched.
+                unsafe {
+                    libc::madvise(start as *mut _, end - start, libc::MADV_DONTNEED);
+                }
+            }
+        }
+    }
+
     /// Every built-in file name, sorted.
     pub fn embedded_names() -> impl Iterator<Item = &'static str> {
         embedded::FILES.iter().map(|(name, _)| *name)

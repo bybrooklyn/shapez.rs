@@ -49,7 +49,7 @@ fn vs_main(@builtin(vertex_index) vertex: u32, instance: Instance) -> VertexOut 
     let rotated = vec2f(local.x * c - local.y * s, local.x * s + local.y * c);
     var out: VertexOut;
     out.position = to_clip(globals, instance.center + rotated, instance.flags & 1u);
-    out.uv = mix(instance.uv.xy, instance.uv.zw, corner);
+    out.uv = mix(instance.uv.xy, instance.uv.zw, corner) * globals.atlas_scale.xy;
     out.color = instance.color;
     out.flags = instance.flags;
     return out;

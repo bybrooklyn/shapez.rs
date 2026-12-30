@@ -184,6 +184,12 @@ pub struct Shell {
 }
 
 impl Shell {
+    /// When the current screen was entered: changes with every game opened
+    /// or left.
+    pub fn entered_at(&self) -> f64 {
+        self.entered_at
+    }
+
     /// Opens on the main menu with the savegames in `dir`.
     pub fn menu(
         dir: PathBuf,

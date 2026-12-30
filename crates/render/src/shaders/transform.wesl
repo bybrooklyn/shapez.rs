@@ -10,6 +10,9 @@ struct Globals {
     world_offset: vec2f,
     screen_scale: vec2f,
     screen_offset: vec2f,
+    // xy: how much larger the atlas's full size, which sprites' uvs are
+    // fractions of, is than its texture (which grows as it fills).
+    atlas_scale: vec4f,
 }
 
 fn to_clip(globals: Globals, pos: vec2f, space: u32) -> vec4f {

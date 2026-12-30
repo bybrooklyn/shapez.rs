@@ -54,6 +54,15 @@ async fn request_device(
                 wgpu::Limits::downlevel_defaults()
             }
             .using_resolution(adapter.limits()),
+            // wgpu takes memory from the driver in blocks. By default they
+            // are 128 MB of the card's and 16 to 64 MB of the computer's,
+            // for a game that needs about 60 and 5. These start at 16 (and
+            // 8 and 2 of the computer's) and double as more is asked for.
+            // Smaller ones (`MemoryHints::MemoryUsage`) were taken and
+            // given back every few frames, which made frames 10% slower.
+            memory_hints: wgpu::MemoryHints::Manual {
+                suballocated_device_memory_block_size: 16 << 20..256 << 20,
+            },
             ..Default::default()
         })
         .await
@@ -131,6 +140,14 @@ impl Gpu {
         pollster::block_on(Gpu::new(native_instance(), None))
     }
 
+    /// Starts the texture writes queued so far and lets go of the copies
+    /// they were made from once they're done, instead of keeping them until
+    /// the next frame.
+    pub fn flush_uploads(&self) {
+        self.queue.submit([]);
+        let _ = self.device.poll(wgpu::PollType::Poll);
+    }
+
     /// The largest square texture this device allows.
     pub fn max_texture_size(&self) -> u32 {
         self.device.limits().max_texture_dimension_2d
@@ -144,6 +161,130 @@ struct Globals {
     world_offset: [f32; 2],
     screen_scale: [f32; 2],
     screen_offset: [f32; 2],
+    /// `[1, atlas size / texture height, 0, 0]`.
+    atlas_scale: [f32; 4],
+}
+
+/// The atlas's texture: as wide as the atlas, and as tall as what is packed
+/// so far needs (rows fill from the top), doubling as it fills. The sprites
+/// take less than a third of the atlas and few games ever need more than
+/// half, which saves 45 MB of the card's memory. Sprites' uvs stay
+/// fractions of the full size; the vertex shader scales them (by a power of
+/// two, so exactly).
+struct AtlasTexture {
+    texture: wgpu::Texture,
+    bind_group: wgpu::BindGroup,
+    layout: wgpu::BindGroupLayout,
+    sampler: wgpu::Sampler,
+    nearest: wgpu::Sampler,
+}
+
+/// The atlas texture's first height: the sprites (about 1200 rows) and
+/// plenty of glyphs and shapes.
+const FIRST_ATLAS_HEIGHT: u32 = 2048;
+
+impl AtlasTexture {
+    fn texture(device: &wgpu::Device, width: u32, height: u32, mips: u32) -> wgpu::Texture {
+        device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("atlas"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: mips,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_DST
+                | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        })
+    }
+
+    fn bind(
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        uniforms: &wgpu::Buffer,
+        texture: &wgpu::Texture,
+        [sampler, nearest]: [&wgpu::Sampler; 2],
+    ) -> wgpu::BindGroup {
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("sprite"),
+            layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: uniforms.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::Sampler(nearest),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::TextureView(&view),
+                },
+            ],
+        })
+    }
+
+    /// Makes the texture at least `rows` tall, keeping what is drawn in it.
+    fn grow(&mut self, gpu: &Gpu, uniforms: &wgpu::Buffer, rows: u32) {
+        let (width, old) = (self.texture.width(), self.texture.height());
+        if rows <= old {
+            return;
+        }
+        let height = rows.next_power_of_two().min(width);
+        let mips = self.texture.mip_level_count();
+        let texture = Self::texture(&gpu.device, width, height, mips);
+        let mut encoder = gpu
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        for level in 0..mips {
+            let whole = |texture| wgpu::TexelCopyTextureInfo {
+                texture,
+                mip_level: level,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            };
+            encoder.copy_texture_to_texture(
+                whole(&self.texture),
+                whole(&texture),
+                wgpu::Extent3d {
+                    width: width >> level,
+                    height: old >> level,
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
+        gpu.queue.submit([encoder.finish()]);
+        self.bind_group = Self::bind(
+            &gpu.device,
+            &self.layout,
+            uniforms,
+            &texture,
+            [&self.sampler, &self.nearest],
+        );
+        self.texture = texture;
+    }
+
+    /// What the shader multiplies the sprites' uvs by.
+    fn scale(&self) -> [f32; 4] {
+        let y = self.texture.width() as f32 / self.texture.height() as f32;
+        [1.0, y, 0.0, 0.0]
+    }
 }
 
 /// The sprite batch: one pipeline, one atlas texture, one instance buffer.
@@ -154,8 +295,7 @@ pub struct SpriteRenderer {
     /// The runs of either kind in the list being drawn: where each ends,
     /// and whether it is crisp.
     runs: Vec<(usize, bool)>,
-    bind_group: wgpu::BindGroup,
-    texture: wgpu::Texture,
+    atlas: AtlasTexture,
     uniforms: wgpu::Buffer,
     instances: wgpu::Buffer,
     capacity: usize,
@@ -287,6 +427,8 @@ struct Backdrop {
     uniforms: wgpu::Buffer,
     sampler: wgpu::Sampler,
     targets: Option<BackdropTargets>,
+    /// Frames drawn without a blur since the last one with.
+    unused: u32,
     /// The last frame's input to a whole-frame blur (see [`KeptBackdrop`]).
     kept: KeptBackdrop,
 }
@@ -430,6 +572,7 @@ impl Backdrop {
             uniforms,
             sampler,
             targets: None,
+            unused: 0,
             kept: KeptBackdrop::default(),
         }
     }
@@ -527,6 +670,10 @@ impl Backdrop {
         self.targets.as_ref().unwrap()
     }
 }
+
+/// The blur's textures are dropped after this many frames without a blur
+/// (10 seconds at 60 a second).
+const BACKDROP_KEEP_FRAMES: u32 = 600;
 
 /// More atlas writes than this between frames and a kept backdrop is
 /// blurred afresh rather than checked sprite by sprite.
@@ -762,22 +909,12 @@ impl SpriteRenderer {
             label: Some("sprite"),
             source: wgpu::ShaderSource::Wgsl(crate::SPRITE_WGSL.into()),
         });
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("atlas"),
-            size: wgpu::Extent3d {
-                width: atlas_size,
-                height: atlas_size,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: mip_levels,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8Unorm,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-            texture_binding_view_dimension: None,
-        });
-        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let texture = AtlasTexture::texture(
+            device,
+            atlas_size,
+            FIRST_ATLAS_HEIGHT.min(atlas_size),
+            mip_levels,
+        );
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("atlas"),
             address_mode_u: wgpu::AddressMode::ClampToEdge,
@@ -851,32 +988,8 @@ impl SpriteRenderer {
                 },
             ],
         });
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("sprite"),
-            layout: &layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: uniforms.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::Sampler(&sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: wgpu::BindingResource::Sampler(&nearest),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 4,
-                    resource: wgpu::BindingResource::TextureView(&view),
-                },
-            ],
-        });
+        let bind_group =
+            AtlasTexture::bind(device, &layout, &uniforms, &texture, [&sampler, &nearest]);
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("sprite"),
             bind_group_layouts: &[Some(&layout)],
@@ -923,8 +1036,13 @@ impl SpriteRenderer {
             smooth: pipeline("fs_smooth"),
             crisp: pipeline("fs_crisp"),
             runs: Vec::new(),
-            bind_group,
-            texture,
+            atlas: AtlasTexture {
+                texture,
+                bind_group,
+                layout,
+                sampler,
+                nearest,
+            },
             uniforms,
             instances,
             capacity,
@@ -946,9 +1064,14 @@ impl SpriteRenderer {
     }
 
     /// Writes atlas uploads into the texture, every mip level.
-    pub fn upload(&self, gpu: &Gpu, uploads: &[Upload]) {
+    pub fn upload(&mut self, gpu: &Gpu, uploads: &[Upload]) {
+        let rows = uploads
+            .iter()
+            .map(|u| u.y + u.levels.first().map_or(0, |l| l.height))
+            .max();
+        self.atlas.grow(gpu, &self.uniforms, rows.unwrap_or(0));
         {
-            let size = self.texture.width() as f32;
+            let size = self.atlas.texture.width() as f32;
             let mut uploaded = self.uploaded.borrow_mut();
             for u in uploads {
                 if uploaded.len() > MAX_KEPT_UPLOADS {
@@ -964,7 +1087,7 @@ impl SpriteRenderer {
             for (level, image) in upload.levels.iter().enumerate() {
                 gpu.queue.write_texture(
                     wgpu::TexelCopyTextureInfo {
-                        texture: &self.texture,
+                        texture: &self.atlas.texture,
                         mip_level: level as u32,
                         origin: wgpu::Origin3d {
                             x: upload.x >> level,
@@ -1014,6 +1137,7 @@ impl SpriteRenderer {
             ],
             screen_scale: [2.0 / vw, -2.0 / vh],
             screen_offset: [-1.0, 1.0],
+            atlas_scale: self.atlas.scale(),
         };
         gpu.queue
             .write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&globals));
@@ -1043,11 +1167,19 @@ impl SpriteRenderer {
             None => (clear, 0),
         };
         if list.backdrop_blurs.is_empty() {
+            // The blur's textures (about five windows of pixels) are given
+            // back once no menu has been open for a while.
+            self.backdrop.unused += 1;
+            if self.backdrop.unused == BACKDROP_KEEP_FRAMES {
+                self.backdrop.targets = None;
+                self.backdrop.kept = KeptBackdrop::default();
+            }
             let mut pass = color_pass(encoder, "sprites", target, Some(clear));
             self.sprites(&mut pass, skip, list.instances.len());
             return;
         }
         // With blurs, the frame is drawn offscreen so it can be read back.
+        self.backdrop.unused = 0;
         let blurs = &list.backdrop_blurs[..list.backdrop_blurs.len().min(MAX_BLURS)];
         for (i, b) in blurs.iter().enumerate() {
             let sigma = (b.sigma * scale).max(0.01);
@@ -1553,7 +1685,7 @@ impl SpriteRenderer {
         if start >= end {
             return;
         }
-        pass.set_bind_group(0, &self.bind_group, &[]);
+        pass.set_bind_group(0, &self.atlas.bind_group, &[]);
         pass.set_vertex_buffer(0, self.instances.slice(..));
         let mut from = start;
         let first = self.runs.partition_point(|&(run_end, _)| run_end <= start);

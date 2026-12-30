@@ -70,6 +70,8 @@ struct Running {
     audio: Option<Audio>,
     /// Whether the surface is configured and can be drawn into.
     surface_ok: bool,
+    /// The [`Shell::entered_at`] freed memory was last given back for.
+    trimmed_for: Option<f64>,
     last_frame: Instant,
     /// `app.pageVisible`: false while the window is hidden, when frames stop
     /// and the 30 fps background ticker runs the game instead.
@@ -338,9 +340,17 @@ async fn start(window: Arc<Window>, options: WindowOptions) -> Result<Running, S
         },
     };
     configure(&gpu, &surface, &config)?;
-    let renderer = SpriteRenderer::new(&gpu, view_format, ATLAS_SIZE, ATLAS_MIPS);
+    let mut renderer = SpriteRenderer::new(&gpu, view_format, ATLAS_SIZE, ATLAS_MIPS);
 
-    let assets = Assets::load_default().map_err(|e| format!("could not load assets: {e}"))?;
+    // Each couple of megabytes of sprites goes to the GPU as it is packed,
+    // so they're never all in memory at once.
+    let assets = Assets::load_streamed(Resources::default_source(), &mut |atlas| {
+        if atlas.queued_bytes() > 2 << 20 {
+            renderer.upload(&gpu, &atlas.take_uploads());
+            gpu.flush_uploads();
+        }
+    })
+    .map_err(|e| format!("could not load assets: {e}"))?;
     let dpr = window.scale_factor() as f32;
     let viewport = logical(size.width, size.height, dpr);
     let seed = (shapez_save::store::now_ms() as i64) % 1_000_000_000;
@@ -374,6 +384,7 @@ async fn start(window: Arc<Window>, options: WindowOptions) -> Result<Running, S
             Some(Audio::new(&Resources::default_source()))
         },
         surface_ok: true,
+        trimmed_for: None,
         last_frame: Instant::now(),
         visible: true,
         last_background: Instant::now(),
@@ -526,12 +537,12 @@ fn refresh_hz(window: &Window) -> Option<f64> {
         .map(|mhz| mhz as f64 / 1000.0)
 }
 
-/// `AnimationFrame`: a gap over a second (a stall, a hidden window) counts
-/// as one 16 ms frame.
-/// Hands memory the allocator holds but no longer uses back to the system.
-/// The sprites waiting for their first upload take tens of megabytes at
-/// startup; glibc keeps that much heap after they're freed unless asked.
+/// Hands memory the allocator holds but no longer uses back to the system
+/// (glibc keeps it otherwise), and the pages of the built-in pictures and
+/// sounds that were read.
 fn release_freed_memory() {
+    #[cfg(target_os = "linux")]
+    Resources::release_embedded();
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     // SAFETY: malloc_trim only returns free pages; it touches nothing in use.
     unsafe {
@@ -539,6 +550,8 @@ fn release_freed_memory() {
     }
 }
 
+/// `AnimationFrame`: a gap over a second (a stall, a hidden window) counts
+/// as one 16 ms frame.
 fn frame_dt(since: Instant, now: Instant) -> f64 {
     let dt = now.duration_since(since).as_secs_f64() * 1000.0;
     if dt > 1000.0 { 16.0 } else { dt }
@@ -647,15 +660,16 @@ impl Running {
             audio.flush();
         }
         let camera = self.shell.camera();
-        let uploads = self.shell.assets_mut().atlas.take_uploads();
+        let atlas = &mut self.shell.assets_mut().atlas;
+        let large = atlas.queued_bytes() > 4 << 20;
+        let uploads = atlas.take_uploads();
         self.renderer.upload(&self.gpu, &uploads);
-        let uploaded: usize = uploads
-            .iter()
-            .flat_map(|u| &u.levels)
-            .map(|l| l.data.len())
-            .sum();
         drop(uploads);
-        if uploaded > 4 << 20 {
+        // Starting, opening a savegame (its text and values take several
+        // times what the game does) and leaving a game free a lot at once.
+        let entered = self.shell.entered_at();
+        if large || self.trimmed_for != Some(entered) {
+            self.trimmed_for = Some(entered);
             release_freed_memory();
         }
         if let Some(export) = self.shell.take_export() {

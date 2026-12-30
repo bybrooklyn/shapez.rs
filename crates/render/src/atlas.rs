@@ -247,6 +247,12 @@ impl Atlas {
         self.generation += 1;
     }
 
+    /// How many bytes the queued uploads hold.
+    pub fn queued_bytes(&self) -> usize {
+        let levels = self.uploads.iter().flat_map(|u| &u.levels);
+        levels.map(|l| l.data.len()).sum()
+    }
+
     /// The uploads queued since the last call.
     pub fn take_uploads(&mut self) -> Vec<Upload> {
         std::mem::take(&mut self.uploads)

@@ -314,6 +314,32 @@ fn load(res: &Resources, rel: &str, scale_to: Option<(u32, u32)>) -> Result<Imag
     })
 }
 
+/// A sprite to pack, before its picture is decoded.
+struct Sprite {
+    key: String,
+    /// The size it is packed at.
+    width: u32,
+    height: u32,
+    from: SpriteSource,
+    /// How much smaller upstream's low quality atlas has it, if it does.
+    lq: Option<u32>,
+}
+
+enum SpriteSource {
+    File(String),
+    Made(Image),
+}
+
+/// The size a picture is packed at.
+enum Fit {
+    AsIs,
+    /// A building's: [`SPRITE_TILE_PX`] for each 192 pixels.
+    Tiles,
+    Half,
+    /// A square of this many pixels.
+    Size(u32),
+}
+
 impl Assets {
     /// Loads every sprite from a shapez CE checkout at `upstream`.
     pub fn load(upstream: &Path) -> Result<Assets, ImageError> {
@@ -322,97 +348,137 @@ impl Assets {
 
     /// Loads every sprite from `res`.
     pub fn load_from(res: Resources) -> Result<Assets, ImageError> {
+        Assets::load_streamed(res, &mut |_| {})
+    }
+
+    /// [`Assets::load_from`], calling `packed` after each sprite so the
+    /// caller can take the atlas's uploads to the GPU as they come: all of
+    /// them waiting at once take 20 MB (which a browser's page never gives
+    /// back). The sprites are decoded one at a time, too.
+    pub fn load_streamed(
+        res: Resources,
+        packed: &mut dyn FnMut(&mut Atlas),
+    ) -> Result<Assets, ImageError> {
         let mut atlas = Atlas::new(ATLAS_SIZE, ATLAS_MIPS);
-        let sprite =
-            |rel: String, scale_to| load(&res, &format!("res_raw/sprites/{rel}"), scale_to);
         let white = atlas
             .insert("white", &Image::filled(8, 8, [255; 4]))
             .expect("atlas room");
-        let add = |atlas: &mut Atlas, key: String, image: Image| {
-            atlas
-                .insert(&key, &image)
-                .expect("the atlas holds every sprite");
-        };
-        // Largest first packs best.
-        let mut images = Vec::new();
+        let mut sprites: Vec<Sprite> = Vec::new();
         // `atlas0_lq`: upstream's sprites at 0.25 of their 192 px per tile,
         // as a fraction of the size packed here (the res/ui icons are not
         // in its atlas).
-        let mut lq_scales: Vec<(String, u32)> = Vec::new();
-        let mut lq_sources = Vec::new();
+        let mut add = |key: String, rel: String, fit: Fit, lq: Option<u32>| {
+            let bytes = res.read(&rel).ok_or_else(|| ImageError {
+                path: rel.clone(),
+                message: "not found".into(),
+            })?;
+            let (w, h) = Image::png_size(&bytes).ok_or_else(|| ImageError {
+                path: rel.clone(),
+                message: "not a PNG".into(),
+            })?;
+            let (width, height) = match fit {
+                Fit::AsIs => (w, h),
+                // 192 px per tile upstream.
+                Fit::Tiles => (w * SPRITE_TILE_PX / 192, h * SPRITE_TILE_PX / 192),
+                Fit::Half => ((w / 2).max(1), (h / 2).max(1)),
+                Fit::Size(s) => (s, s),
+            };
+            sprites.push(Sprite {
+                key,
+                width,
+                height,
+                from: SpriteSource::File(rel),
+                lq,
+            });
+            Ok(())
+        };
         for name in BUILDING_SPRITES {
-            let image = sprite(format!("buildings/{name}.png"), None)?;
-            // 192 px per tile upstream.
-            let w = image.width * SPRITE_TILE_PX / 192;
-            let h = image.height * SPRITE_TILE_PX / 192;
-            images.push((format!("buildings/{name}"), image.resized(w, h)));
-            lq_scales.push((format!("buildings/{name}"), 2));
+            let key = format!("buildings/{name}");
+            let rel = format!("res_raw/sprites/{key}.png");
+            add(key, rel, Fit::Tiles, Some(2))?;
         }
         // Placement previews (`sprites/blueprints/*.png`), same names.
         for name in BUILDING_SPRITES.iter().filter(|n| **n != "hub") {
-            let image = sprite(format!("blueprints/{name}.png"), None)?;
-            let w = image.width * SPRITE_TILE_PX / 192;
-            let h = image.height * SPRITE_TILE_PX / 192;
-            images.push((format!("blueprints/{name}"), image.resized(w, h)));
-            lq_scales.push((format!("blueprints/{name}"), 2));
+            let key = format!("blueprints/{name}");
+            let rel = format!("res_raw/sprites/{key}.png");
+            add(key, rel, Fit::Tiles, Some(2))?;
         }
         for dir in ["forward", "left", "right"] {
             for i in 0..BELT_ANIM_COUNT {
-                images.push((
+                let rel = format!("res_raw/sprites/belt/built/{dir}_{i}.png");
+                add(
                     format!("belt/{dir}_{i}"),
-                    sprite(
-                        format!("belt/built/{dir}_{i}.png"),
-                        Some((SPRITE_TILE_PX, SPRITE_TILE_PX)),
-                    )?,
-                ));
-                lq_scales.push((format!("belt/{dir}_{i}"), 2));
+                    rel,
+                    Fit::Size(SPRITE_TILE_PX),
+                    Some(2),
+                )?;
             }
         }
         for color in Color::ALL {
-            let image = sprite(format!("colors/{}.png", color.name()), None)?;
-            images.push((format!("colors/{}", color.name()), image));
-            lq_scales.push((format!("colors/{}", color.name()), 4));
+            let key = format!("colors/{}", color.name());
+            let rel = format!("res_raw/sprites/{key}.png");
+            add(key, rel, Fit::AsIs, Some(4))?;
         }
         for name in MISC_SPRITES {
-            let image = sprite(format!("misc/{name}.png"), None)?;
-            let (w, h) = (image.width / 2, image.height / 2);
-            images.push((format!("misc/{name}"), image.resized(w.max(1), h.max(1))));
-            lq_scales.push((format!("misc/{name}"), 2));
+            let key = format!("misc/{name}");
+            let rel = format!("res_raw/sprites/{key}.png");
+            add(key, rel, Fit::Half, Some(2))?;
         }
         for name in WIRE_TILE_SPRITES {
-            let image = sprite(
-                format!("wires/{name}.png"),
-                Some((SPRITE_TILE_PX, SPRITE_TILE_PX)),
-            )?;
-            images.push((format!("wires/{name}"), image));
-            lq_scales.push((format!("wires/{name}"), 2));
+            let key = format!("wires/{name}");
+            let rel = format!("res_raw/sprites/{key}.png");
+            add(key, rel, Fit::Size(SPRITE_TILE_PX), Some(2))?;
         }
-        let mut wires_preview_mask = Image::new(1, 1);
         for name in WIRE_SMALL_SPRITES {
-            let image = sprite(format!("wires/{name}.png"), None)?;
-            if *name == "wires_preview" {
-                wires_preview_mask = image.clone();
-            }
-            images.push((format!("wires/{name}"), image));
+            let key = format!("wires/{name}");
+            let rel = format!("res_raw/sprites/{key}.png");
+            add(key, rel, Fit::AsIs, None)?;
         }
         for name in BUILDING_ICONS {
             let rel = format!("res/ui/building_icons/{name}.png");
-            images.push((format!("icons/{name}"), load(&res, &rel, Some((64, 64)))?));
+            add(format!("icons/{name}"), rel, Fit::Size(64), None)?;
         }
         for name in UI_ICONS {
             let rel = format!("res/ui/icons/{name}.png");
-            images.push((format!("ui/{name}"), load(&res, &rel, Some((64, 64)))?));
+            add(format!("ui/{name}"), rel, Fit::Size(64), None)?;
         }
-        let locked = load(&res, "res/ui/locked_building.png", Some((64, 64)))?;
-        images.push(("icons/locked".into(), locked));
-        images.push(("ui/dot".into(), dot_image(64)));
-        images.push(("ui/lock_arrow".into(), lock_arrow_image(48)));
-        images.sort_by_key(|(_, i)| std::cmp::Reverse((i.height, i.width)));
-        for (key, image) in images {
-            if let Some((_, scale)) = lq_scales.iter().find(|(k, _)| *k == key) {
-                lq_sources.push((key.clone(), *scale, image.width, image.height));
+        add(
+            "icons/locked".into(),
+            "res/ui/locked_building.png".into(),
+            Fit::Size(64),
+            None,
+        )?;
+        for (key, image) in [
+            ("ui/dot", dot_image(64)),
+            ("ui/lock_arrow", lock_arrow_image(48)),
+        ] {
+            sprites.push(Sprite {
+                key: key.into(),
+                width: image.width,
+                height: image.height,
+                from: SpriteSource::Made(image),
+                lq: None,
+            });
+        }
+        // Largest first packs best.
+        sprites.sort_by_key(|s| std::cmp::Reverse((s.height, s.width)));
+        let mut lq_sources = Vec::new();
+        let mut wires_preview_mask = Image::new(1, 1);
+        for sprite in sprites {
+            let image = match sprite.from {
+                SpriteSource::File(rel) => load(&res, &rel, Some((sprite.width, sprite.height)))?,
+                SpriteSource::Made(image) => image,
+            };
+            atlas
+                .insert(&sprite.key, &image)
+                .expect("the atlas holds every sprite");
+            packed(&mut atlas);
+            if sprite.key == "wires/wires_preview" {
+                wires_preview_mask = image;
             }
-            add(&mut atlas, key, image);
+            if let Some(scale) = sprite.lq {
+                lq_sources.push((sprite.key, scale, sprite.width, sprite.height));
+            }
         }
         atlas.seal_static();
         let packed = |key: String| atlas.get(&key).expect("a sprite just packed");

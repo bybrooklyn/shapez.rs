@@ -23,6 +23,7 @@
 //! in nor decoded in memory. Browsers start sound only after the first
 //! key, click or touch, which is when the window makes its [`Audio`].
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::PathBuf;
@@ -205,9 +206,9 @@ struct Effect {
 }
 
 /// Decodes a WAV file to mono (`audioChannels(1)`: the channels averaged).
-fn decode_mono(bytes: &[u8]) -> Option<Effect> {
+fn decode_mono(bytes: Cow<'static, [u8]>) -> Option<Effect> {
     use rodio::Source;
-    let decoder = rodio::Decoder::new(std::io::Cursor::new(bytes.to_vec())).ok()?;
+    let decoder = rodio::Decoder::new(std::io::Cursor::new(bytes)).ok()?;
     let channels = decoder.channels().max(1) as usize;
     let rate = decoder.sample_rate();
     let all: Vec<f32> = decoder.collect();
@@ -315,7 +316,7 @@ fn fade_edges(samples: &mut [f32], rate: u32) {
 }
 
 /// An effect ready for the device: mono at `rate`, filtered and faded.
-fn prepare(bytes: &[u8], rate: u32) -> Option<Vec<f32>> {
+fn prepare(bytes: Cow<'static, [u8]>, rate: u32) -> Option<Vec<f32>> {
     let effect = decode_mono(bytes)?;
     let mut samples = resample(&effect.samples, effect.rate, rate, EFFECT_CUTOFF_HZ);
     fade_edges(&mut samples, rate);
@@ -377,7 +378,7 @@ pub struct Audio {
     /// `pageIsVisible`.
     visible: bool,
     /// Effect files still to prepare between frames (the browser build).
-    unprepared: Vec<(Sound, Vec<u8>)>,
+    unprepared: Vec<(Sound, Cow<'static, [u8]>)>,
     /// Effects prepared so far, until all are and they move to `effects`.
     prepared: Effects,
     /// The page's audio element playing the music (the browser build).
@@ -407,11 +408,11 @@ impl Audio {
         let rate = stream.as_ref().map_or(48_000, |s| s.config().sample_rate());
         let mut unprepared = Vec::new();
         if stream.is_some() {
-            let files: Vec<(Sound, Vec<u8>)> = Sound::ALL
+            let files: Vec<(Sound, Cow<'static, [u8]>)> = Sound::ALL
                 .iter()
                 .filter_map(|&s| {
                     let bytes = resources.read(&format!("res_raw/sounds/sfx/{}.wav", s.file()))?;
-                    Some((s, bytes.to_vec()))
+                    Some((s, bytes))
                 })
                 .collect();
             if cfg!(target_arch = "wasm32") {
@@ -424,8 +425,8 @@ impl Audio {
                         .name("shapez-sfx".into())
                         .spawn(move || {
                             let ready = files
-                                .iter()
-                                .filter_map(|(s, bytes)| Some((*s, prepare(bytes, rate)?)))
+                                .into_iter()
+                                .filter_map(|(s, bytes)| Some((s, prepare(bytes, rate)?)))
                                 .collect();
                             let _ = slot.set(ready);
                         });
@@ -460,7 +461,7 @@ impl Audio {
         }
         let start = web_time::Instant::now();
         while let Some((sound, bytes)) = self.unprepared.pop() {
-            if let Some(samples) = prepare(&bytes, self.rate) {
+            if let Some(samples) = prepare(bytes, self.rate) {
                 self.prepared.push((sound, samples));
             }
             if start.elapsed() > std::time::Duration::from_millis(4) {
@@ -713,7 +714,7 @@ mod tests {
         let bytes = Resources::Embedded
             .read("res_raw/sounds/sfx/tutorial_step.wav")
             .unwrap();
-        let effect = decode_mono(&bytes).unwrap();
+        let effect = decode_mono(bytes.clone()).unwrap();
         let peak = effect.samples.iter().fold(0.0f32, |m, s| m.max(s.abs()));
         assert!((peak - 0.677).abs() < 0.002, "{peak}");
     }
@@ -739,7 +740,7 @@ mod tests {
             let bytes = res
                 .read(&format!("res_raw/sounds/sfx/{}.wav", s.file()))
                 .unwrap_or_else(|| panic!("{} built in", s.file()));
-            let effect = decode_mono(&bytes).expect("decodes");
+            let effect = decode_mono(bytes.clone()).expect("decodes");
             assert!(effect.samples.len() > 1000, "{}", s.file());
         }
     }
@@ -784,10 +785,10 @@ mod tests {
             let bytes = res
                 .read(&format!("res_raw/sounds/sfx/{}.wav", s.file()))
                 .unwrap();
-            let samples = prepare(&bytes, 48_000).unwrap();
+            let samples = prepare(bytes.clone(), 48_000).unwrap();
             assert_eq!(samples[0], 0.0, "{}", s.file());
             assert!(samples.last().unwrap().abs() < 1e-6, "{}", s.file());
-            let effect = decode_mono(&bytes).unwrap();
+            let effect = decode_mono(bytes.clone()).unwrap();
             let seconds = effect.samples.len() as f64 / effect.rate as f64;
             assert!(
                 (samples.len() as f64 / 48_000.0 - seconds).abs() < 0.001,

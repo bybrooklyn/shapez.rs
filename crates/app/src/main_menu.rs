@@ -1022,9 +1022,12 @@ impl MainMenu {
         // `&::after`: the strong vignette over the video.
         let dpr = canvas.dpr;
         let px = |v: f32| (v * dpr).round().max(1.0) as u32;
+        // At its own size: the GPU stretches it smoothly over the screen (a
+        // copy of the window's size took as much of the atlas as all the
+        // sprites).
         if let Some(v) = canvas
             .assets
-            .ui_image("vignette-strong.lossless.png", px(w), px(h))
+            .ui_image("vignette-strong.lossless.png", 192, 108)
         {
             canvas.sprite(S, &v, full, Rgba::WHITE);
         }
