@@ -6,7 +6,7 @@
 //! outlines.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use crate::image::Image;
@@ -116,7 +116,8 @@ struct Fonts {
 /// The fonts a browser page carries, as it can't read the computer's:
 /// Google's Noto cut down to what the translations use
 /// (`tools/web/subset_fonts.py`), Latin, Greek and Cyrillic, Arabic,
-/// Hebrew and a few symbols. The CJK ones ([`FETCHED_FONTS`]) are fetched after the start.
+/// Hebrew and a few symbols. The CJK ones ([`FETCHED_FONTS`]) are fetched
+/// when they're needed.
 #[cfg(target_arch = "wasm32")]
 const BUILT_IN: &[&[u8]] = &[
     include_bytes!("../assets/fonts/fallback/NotoSans-subset.ttf"),
@@ -127,8 +128,9 @@ const BUILT_IN: &[&[u8]] = &[
 
 /// The browser build's CJK fonts (in `assets/fonts/fallback/`), copied
 /// next to the page by `tools/web/build.sh` under `fonts/`: each is about
-/// 630 kB, so they are fetched once the game has started
-/// ([`add_font`]), the current language's first.
+/// 630 kB, so one is fetched when there's text to draw with it
+/// ([`take_wanted_font`], [`add_font`]), or before the game starts in one
+/// of these languages.
 pub const FETCHED_FONTS: &[(&str, &str)] = &[
     ("zh-CN", "NotoSansCJKSC-subset.otf"),
     ("zh-TW", "NotoSansCJKTC-subset.otf"),
@@ -136,21 +138,45 @@ pub const FETCHED_FONTS: &[(&str, &str)] = &[
     ("kor", "NotoSansCJKKR-subset.otf"),
 ];
 
-/// [`FETCHED_FONTS`]' files in the order to fetch them: the one the
-/// current language writes with first.
-pub fn fetched_fonts_in_order() -> Vec<&'static str> {
-    let lang = crate::translations::current_file();
-    let mut out: Vec<&str> = FETCHED_FONTS
-        .iter()
-        .filter(|(l, _)| lang.starts_with(l))
-        .map(|(_, f)| *f)
-        .collect();
-    for (_, f) in FETCHED_FONTS {
-        if !out.contains(f) {
-            out.push(f);
-        }
-    }
-    out
+/// Which of [`FETCHED_FONTS`] draws Han, kana and hangul when the strings
+/// are in `file`'s language (`"en"`, `"zh-TW"`, `"kor"`, ...): the first
+/// in the browser's order. They all have the same characters, so one is
+/// enough for a language.
+pub fn cjk_font(file: &str) -> &'static str {
+    families(file)
+        .into_iter()
+        .find_map(|family| {
+            let region = match family.strip_prefix("Noto Sans CJK ")? {
+                "SC" => "zh-CN",
+                "TC" => "zh-TW",
+                "JP" => "ja",
+                _ => "kor",
+            };
+            FETCHED_FONTS.iter().find(|(l, _)| *l == region)
+        })
+        .map_or(FETCHED_FONTS[0].1, |(_, f)| f)
+}
+
+/// Whether a language is written with the characters [`FETCHED_FONTS`]
+/// are for.
+pub fn needs_cjk_font(file: &str) -> bool {
+    FETCHED_FONTS.iter().any(|(l, _)| file.starts_with(l))
+}
+
+/// Whether some text had such characters and no font here has them.
+static MISSING: AtomicBool = AtomicBool::new(false);
+
+/// The font to fetch, when text drawn since the last call needs one.
+pub fn take_wanted_font() -> Option<&'static str> {
+    MISSING
+        .swap(false, Ordering::Relaxed)
+        .then(|| cjk_font(&crate::translations::current_file()))
+}
+
+/// Chinese, Japanese and Korean letters and punctuation.
+fn is_cjk(c: char) -> bool {
+    matches!(c, '\u{1100}'..='\u{11ff}' | '\u{2e80}'..='\u{9fff}' | '\u{ac00}'..='\u{d7ff}'
+        | '\u{f900}'..='\u{faff}' | '\u{ff00}'..='\u{ffef}' | '\u{20000}'..='\u{3ffff}')
 }
 
 /// Counts the fonts added since the start ([`generation`]).
@@ -244,6 +270,9 @@ pub fn face_for(c: char) -> Option<usize> {
             f.faces.len() - 1
         }
     });
+    if index.is_none() && is_cjk(c) {
+        MISSING.store(true, Ordering::Relaxed);
+    }
     f.by_char.insert((lang, c), index);
     index
 }

@@ -19,3 +19,25 @@ panic = "abort"
 # Fast iterative dev builds while still keeping tests meaningful.
 [profile.dev]
 opt-level = 1
+
+# The browser build (tools/web/build.sh): a visitor downloads it, so the
+# libraries are built for size. The game's own crates and what decodes the
+# pictures at the start stay built for speed.
+[profile.browser]
+inherits = "release"
+lto = "fat"
+
+[profile.browser.package."*"]
+opt-level = "s"
+
+[profile.browser.package.image-webp]
+opt-level = 3
+
+[profile.browser.package.png]
+opt-level = 3
+
+[profile.browser.package.fdeflate]
+opt-level = 3
+
+[profile.browser.package.zune-jpeg]
+opt-level = 3

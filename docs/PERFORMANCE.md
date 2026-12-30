@@ -440,6 +440,75 @@ that is where we could still be behind, in the frames that hold a tick, and
 it is the ticks that would have to give. The shop and the statistics remain
 the dearest views.
 
+## December 30: starting up, and the browser build, against Shapez.rust
+
+Raced against the other Rust port, Flyns157/Shapez.rust 0.8.0 (Bevy), on
+the same 4-core cloud machine: its own release packages, both sites served
+the same way (gzip -6, no cache, a new browser each run, taking turns).
+Everything is drawn by a software GPU here (llvmpipe), so times that
+include drawing are longer than on a real one. Times are what the screen
+shows: the menu is there when its play button is, a game when its toolbar
+is. Medians, the builds taking turns; the machine is noisy, so differences
+under a tenth mean nothing.
+
+| Chrome 161, WebGL 2 | Before | After | Shapez.rust |
+|---|---|---|---|
+| Game module, compressed | 9.4 MB | **3.4 MB** | 13.3 MB |
+| All downloaded by an idle menu, without music | 24.9 MB | **8.4 MB** | 14.4 MB |
+| To the menu, local (7 runs) | 0.97 s | **0.63 s** | 1.44 s |
+| To the menu at 20 Mbit/s, 40 ms away (3 runs) | 5.1 s | **2.1 s** | 7.3 s |
+| New game, from the click that starts it (7 runs) | 0.75 s | **0.46 s** | 0.90 s |
+
+Shapez.rust's new game takes a second click, in a dialog; the time is from
+that one.
+
+| Desktop | Before | After | Shapez.rust |
+|---|---|---|---|
+| Launch to the menu (11 runs) | 0.46 s | **0.24 s** | 0.31 s |
+| A save of 9,936 buildings, from the click (11 runs) | 0.40 s | 0.30 s | **0.24 s** |
+
+The desktop save is behind by the menu's fade: upstream fades a page out
+for 0.2 s before the next one starts, and so does shapez.rs. Shapez.rust
+switches at once. What comes after the fade is shorter here.
+
+The same factories through both games' own code in a page (3 runs; the
+simulation and the save's text are not this section's work):
+
+| | 9,936 buildings: before | After | Shapez.rust | 99,936: before | After | Shapez.rust |
+|---|---|---|---|---|---|---|
+| Tick | 0.067 ms | 0.074 ms | **0.018 ms** | 1.8 ms | 1.5 ms | **0.35 ms** |
+| Save, holding the page | 9.6 ms | 2.5, then 6 ms | 12 ms | 92 ms | **28, then 31 ms** | 173 ms |
+| Save's size | 1.8 MB | 1.8 MB | **0.06 MB** | 18.2 MB | 18.2 MB | **0.5 MB** |
+| Load | 26 ms | 25 ms | **22 ms** | 241 ms | 233 ms | 239 ms |
+| Page's memory | 71 MB | 65 MB | **25 MB** | 635 MB | 498 MB | **239 MB** |
+
+The tick's code is the same before and after; the difference is noise. The
+second hold of a save is the browser copying the bytes for IndexedDB, after
+the frame is shown. Both games can save the large factory in a browser:
+Shapez.rust in `localStorage`, which holds about 5 MB for a site, shapez.rs
+in IndexedDB, which has no such limit.
+
+What changed:
+
+- **Pictures** are cropped, shrunk and packed ahead of time into one
+  lossless WebP (`res/sprites.pack`) instead of 235 PNGs decoded at each
+  start, and go to the GPU a shelf at a time.
+- **The browser module** is built for size (the `browser` profile) and
+  holds only what the first screen needs; the rest is fetched after it, or
+  when asked for (`FETCHED_ON_THE_WEB` in `render/build.rs`).
+- **The GPU and the pictures** are set up at the same time; pipelines only
+  blurred backdrops use, and the desktop's sound device, wait until after
+  the first frame. Drivers are asked for the list of other GPUs only when
+  the game isn't on a graphics card.
+- **A new game in a page** waited 350 ms for the tutorial animation to be
+  decoded whole; it's now made a frame at a time as it plays.
+- **Entering a game** no longer fades in or slides its toolbar up:
+  upstream's `InGameState` has no fade-in and its first slide happens
+  behind the loading page.
+- **Browser saves** go to the database once a frame, all together.
+
+`examples/load_time.rs` in `crates/render` times the pictures alone.
+
 ## Smoothness: why upstream felt more fluid
 
 Upstream advances the game by the time `requestAnimationFrame` hands it,

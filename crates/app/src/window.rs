@@ -65,8 +65,9 @@ struct Running {
     gpu: Gpu,
     renderer: SpriteRenderer,
     shell: Shell,
-    /// The sound, once it may start: at once on a desktop, at the first key
-    /// or click in a browser (which won't play sound before one).
+    /// The sound, once it may start: after the first frame on a desktop
+    /// (opening the device can take longer than the frame), at the first
+    /// key or click in a browser (which won't play sound before one).
     audio: Option<Audio>,
     /// Whether the surface is configured and can be drawn into.
     surface_ok: bool,
@@ -252,9 +253,8 @@ impl App {
             Ok(running) => {
                 running.window.request_redraw();
                 self.running = Some(running);
-                // The language is known now: its font comes first.
                 #[cfg(target_arch = "wasm32")]
-                web::fetch_fallback_fonts();
+                web::fetch_ahead();
             }
             Err(e) => {
                 platform::report_error(&e);
@@ -265,8 +265,60 @@ impl App {
     }
 }
 
+/// The pictures, loaded while the GPU is set up: on a thread of their own,
+/// or in a browser (which has none to spare) while it waits for the GPU.
+struct LoadingAssets {
+    #[cfg(not(target_arch = "wasm32"))]
+    thread: std::io::Result<std::thread::JoinHandle<Result<Assets, String>>>,
+    #[cfg(target_arch = "wasm32")]
+    loaded: Rc<RefCell<Option<Result<Assets, String>>>>,
+}
+
+impl LoadingAssets {
+    fn load() -> Result<Assets, String> {
+        Assets::load_default().map_err(|e| format!("could not load assets: {e}"))
+    }
+
+    fn start() -> LoadingAssets {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            LoadingAssets {
+                thread: std::thread::Builder::new()
+                    .name("shapez-assets".into())
+                    .spawn(LoadingAssets::load),
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let loaded = Rc::new(RefCell::new(None));
+            let slot = loaded.clone();
+            wasm_bindgen_futures::spawn_local(async move {
+                let assets = LoadingAssets::load();
+                *slot.borrow_mut() = Some(assets);
+            });
+            LoadingAssets { loaded }
+        }
+    }
+
+    /// Them, once they're loaded (or loaded now, if that never started).
+    fn finish(self) -> Result<Assets, String> {
+        #[cfg(not(target_arch = "wasm32"))]
+        let loaded = match self.thread {
+            Ok(thread) => thread.join().ok(),
+            Err(_) => None,
+        };
+        #[cfg(target_arch = "wasm32")]
+        let loaded = self.loaded.take();
+        loaded.unwrap_or_else(LoadingAssets::load)
+    }
+}
+
 /// The GPU, the renderer and the game for `window`.
 async fn start(window: Arc<Window>, options: WindowOptions) -> Result<Running, String> {
+    // Fetched while the GPU is asked for.
+    #[cfg(target_arch = "wasm32")]
+    let fetched = web::fetch_for_the_menu(&options.saves);
+    let assets = LoadingAssets::start();
     // In a browser that has `navigator.gpu` but no adapter behind it (WebGPU
     // switched off or blocklisted for the GPU), a plain instance takes
     // WebGPU and then finds nothing; this one falls back to WebGL 2.
@@ -340,7 +392,7 @@ async fn start(window: Arc<Window>, options: WindowOptions) -> Result<Running, S
     configure(&gpu, &surface, &config)?;
     let renderer = SpriteRenderer::new(&gpu, view_format, ATLAS_SIZE, ATLAS_MIPS);
 
-    let assets = Assets::load_default().map_err(|e| format!("could not load assets: {e}"))?;
+    let assets = assets.finish()?;
     let dpr = window.scale_factor() as f32;
     let viewport = logical(size.width, size.height, dpr);
     let seed = (shapez_save::store::now_ms() as i64) % 1_000_000_000;
@@ -358,6 +410,8 @@ async fn start(window: Arc<Window>, options: WindowOptions) -> Result<Running, S
     } else {
         Shell::menu(dir, assets, viewport, dpr, seed)?
     };
+    #[cfg(target_arch = "wasm32")]
+    let _ = wasm_bindgen_futures::JsFuture::from(fetched).await;
     shell.init_language();
     let pacer = Pacer::new(refresh_hz(&window));
     Ok(Running {
@@ -368,11 +422,7 @@ async fn start(window: Arc<Window>, options: WindowOptions) -> Result<Running, S
         gpu,
         renderer,
         shell,
-        audio: if cfg!(target_arch = "wasm32") {
-            None
-        } else {
-            Some(Audio::new(&Resources::default_source()))
-        },
+        audio: None,
         surface_ok: true,
         last_frame: Instant::now(),
         visible: true,
@@ -646,6 +696,8 @@ impl Running {
             audio.play_music(self.shell.theme_music());
             audio.flush();
         }
+        #[cfg(target_arch = "wasm32")]
+        web::fetch_wanted();
         let camera = self.shell.camera();
         let uploads = self.shell.assets_mut().atlas.take_uploads();
         self.renderer.upload(&self.gpu, &uploads);
@@ -671,6 +723,9 @@ impl Running {
             platform::save_screenshot(&image);
         }
         self.frames += 1;
+        if self.frames == 2 && self.audio.is_none() && !cfg!(target_arch = "wasm32") {
+            self.audio = Some(Audio::new(&Resources::default_source()));
+        }
         if !self.surface_ok {
             return;
         }
@@ -697,6 +752,12 @@ impl Running {
                 self.gpu.queue.submit([encoder.finish()]);
                 self.window.pre_present_notify();
                 self.gpu.queue.present(frame);
+                // Not right away: making a pipeline waits for the GPU to
+                // finish the frame, and a browser shows the frame only
+                // after this returns.
+                if self.frames > 10 {
+                    self.renderer.make_ready();
+                }
             }
             wgpu::CurrentSurfaceTexture::Outdated => {
                 self.reconfigure();
@@ -735,8 +796,9 @@ impl App {
     /// The browser page is going away: the game is saved unless it just
     /// was, and what the browser's database hasn't finished writing is
     /// copied where it writes at once, for the next visit to put back.
+    /// `kept`: the page is put away whole and may be shown again.
     #[cfg(target_arch = "wasm32")]
-    fn page_leaving(&mut self) {
+    fn page_leaving(&mut self, kept: bool) {
         if let Some(r) = &mut self.running {
             let just_saved = r
                 .saved_hidden
@@ -745,7 +807,7 @@ impl App {
                 r.save_quietly();
             }
         }
-        let copied = shapez_save::fs::rescue_unfinished();
+        let copied = shapez_save::fs::rescue_unfinished(kept);
         if copied > 0 {
             platform::log(&format!(
                 "page closing: {copied} file(s) still being written kept for the next visit"
@@ -759,18 +821,21 @@ impl ApplicationHandler for App {
     /// this on a `pagehide` that keeps the page): see [`App::page_leaving`].
     #[cfg(target_arch = "wasm32")]
     fn suspended(&mut self, _event_loop: &ActiveEventLoop) {
-        self.page_leaving();
+        self.page_leaving(true);
     }
 
     /// The page is unloading (closed, reloaded or navigated from; winit
     /// sends this on any other `pagehide`): see [`App::page_leaving`].
     #[cfg(target_arch = "wasm32")]
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
-        self.page_leaving();
+        self.page_leaving(false);
     }
 
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.running.is_some() || self.starting {
+            // A page put away whole is shown again.
+            #[cfg(target_arch = "wasm32")]
+            shapez_save::fs::write_rescued();
             return;
         }
         self.starting = true;
@@ -793,7 +858,6 @@ impl ApplicationHandler for App {
         {
             // The GPU is asked for in the background; the game is picked up
             // at the next event (the window asks for a redraw to make one).
-            web::fetch_left_out_pictures();
             let poke = window.clone();
             wasm_bindgen_futures::spawn_local(async move {
                 *ready.borrow_mut() = Some(start(window, options).await);
@@ -877,6 +941,8 @@ impl ApplicationHandler for App {
                     // commented out); a desktop window gets `CloseRequested`.
                     if cfg!(target_arch = "wasm32") {
                         r.save_quietly();
+                        #[cfg(target_arch = "wasm32")]
+                        shapez_save::fs::write_now();
                         r.saved_hidden = Some(Instant::now());
                     }
                     r.last_background = Instant::now();
@@ -1187,9 +1253,10 @@ fn describe_adapter(info: &wgpu::AdapterInfo) -> String {
     format!("{} ({kind}, {:?}{driver})", info.name, info.backend)
 }
 
-/// Says which GPU the game draws with, and on the desktop which others it
-/// could have used, so a fall back to integrated graphics or to software
-/// drawing (slow) is plain to see.
+/// Says which GPU the game draws with and, where that isn't a graphics card,
+/// which others it could have used, so a fall back to integrated graphics
+/// or to software drawing (slow) is plain to see. (With a card there's
+/// nothing to explain, and asking every driver holds up the start.)
 async fn log_adapters(gpu: &Gpu) {
     let info = gpu.adapter.get_info();
     platform::log(&format!("shapez: drawing with {}", describe_adapter(&info)));
@@ -1199,7 +1266,7 @@ async fn log_adapters(gpu: &Gpu) {
         );
     }
     #[cfg(not(target_arch = "wasm32"))]
-    {
+    if info.device_type != wgpu::DeviceType::DiscreteGpu {
         let others: Vec<String> = gpu
             .instance
             .enumerate_adapters(wgpu::Backends::all())
