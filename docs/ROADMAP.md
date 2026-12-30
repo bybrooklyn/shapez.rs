@@ -340,8 +340,8 @@ continue. What upstream has that this build lacks is listed in `PARITY.md`.
    (median 13.7 ms, a few frames of 240 over). Untried on real low-end
    GPUs, Windows, macOS and ARM, which this cloud machine can't run.
 7. **Huge factories** — frames stay under budget at 100x100 (323,333
-   buildings); an autosave there holds a frame about 9 ms on 4 cores
-   (December 30), 22 ms in a browser page, which has no threads.
+   buildings); an autosave there holds a frame about 8 ms on 4 cores
+   (December 30), 15 ms in a browser page, which has no threads.
    A building takes about 800 bytes. Figures in PERFORMANCE.md.
 8. **The browser** — played in Chrome and WebKit (December 28); Firefox
    untried. Phones held upright cut the main menu off at the sides, as
