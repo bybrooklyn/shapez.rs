@@ -407,6 +407,98 @@ pub struct GifFrame {
     pub delay_ms: u32,
 }
 
+fn gif_error(name: &str, message: String) -> ImageError {
+    ImageError {
+        path: name.to_string(),
+        message,
+    }
+}
+
+/// A GIF's frames, decoded one at a time as they're asked for.
+pub struct GifFrames {
+    name: String,
+    decoder: gif::Decoder<std::io::Cursor<Vec<u8>>>,
+    /// What the frames so far have painted, not premultiplied.
+    canvas: Vec<u8>,
+}
+
+impl GifFrames {
+    pub fn new(bytes: Vec<u8>, name: &str) -> Result<GifFrames, ImageError> {
+        let mut options = gif::DecodeOptions::new();
+        options.set_color_output(gif::ColorOutput::RGBA);
+        let decoder = options
+            .read_info(std::io::Cursor::new(bytes))
+            .map_err(|e| gif_error(name, e.to_string()))?;
+        let pixels = decoder.width() as usize * decoder.height() as usize;
+        Ok(GifFrames {
+            name: name.to_string(),
+            decoder,
+            canvas: vec![0; pixels * 4],
+        })
+    }
+}
+
+impl Iterator for GifFrames {
+    type Item = Result<GifFrame, ImageError>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let (w, h) = (self.decoder.width() as u32, self.decoder.height() as u32);
+        let canvas = &mut self.canvas;
+        let frame = match self.decoder.read_next_frame() {
+            Ok(frame) => frame?,
+            Err(e) => return Some(Err(gif_error(&self.name, e.to_string()))),
+        };
+        let saved = (frame.dispose == gif::DisposalMethod::Previous).then(|| canvas.clone());
+        let (fx, fy) = (frame.left as u32, frame.top as u32);
+        let (fw, fh) = (frame.width as u32, frame.height as u32);
+        for y in 0..fh {
+            for x in 0..fw {
+                let (cx, cy) = (fx + x, fy + y);
+                if cx >= w || cy >= h {
+                    continue;
+                }
+                let s = ((y * fw + x) * 4) as usize;
+                if frame.buffer[s + 3] == 0 {
+                    continue;
+                }
+                let d = ((cy * w + cx) * 4) as usize;
+                canvas[d..d + 4].copy_from_slice(&frame.buffer[s..s + 4]);
+            }
+        }
+        let mut image = Image::new(w, h);
+        for (o, px) in image
+            .data
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(canvas.as_chunks::<4>().0)
+        {
+            *o = premultiply(px[0], px[1], px[2], px[3]);
+        }
+        let delay = frame.delay as u32 * 10;
+        match frame.dispose {
+            gif::DisposalMethod::Background => {
+                for y in fy..(fy + fh).min(h) {
+                    for x in fx..(fx + fw).min(w) {
+                        let d = ((y * w + x) * 4) as usize;
+                        canvas[d..d + 4].fill(0);
+                    }
+                }
+            }
+            gif::DisposalMethod::Previous => {
+                if let Some(saved) = saved {
+                    *canvas = saved;
+                }
+            }
+            _ => {}
+        }
+        Some(Ok(GifFrame {
+            image,
+            delay_ms: if delay < 20 { 100 } else { delay },
+        }))
+    }
+}
+
 impl Image {
     /// Decodes every frame of a GIF, composited the way browsers show them
     /// (disposal methods honored), as premultiplied RGBA8. Delays under
@@ -421,70 +513,9 @@ impl Image {
 
     /// [`Image::load_gif`] from the file's bytes; `name` is for errors.
     pub fn decode_gif(bytes: &[u8], name: &str) -> Result<Vec<GifFrame>, ImageError> {
-        let err = |message: String| ImageError {
-            path: name.to_string(),
-            message,
-        };
-        let mut options = gif::DecodeOptions::new();
-        options.set_color_output(gif::ColorOutput::RGBA);
-        let mut decoder = options
-            .read_info(std::io::Cursor::new(bytes))
-            .map_err(|e| err(e.to_string()))?;
-        let (w, h) = (decoder.width() as u32, decoder.height() as u32);
-        let mut canvas = vec![0u8; (w * h * 4) as usize];
-        let mut frames = Vec::new();
-        while let Some(frame) = decoder.read_next_frame().map_err(|e| err(e.to_string()))? {
-            let saved = (frame.dispose == gif::DisposalMethod::Previous).then(|| canvas.clone());
-            let (fx, fy) = (frame.left as u32, frame.top as u32);
-            let (fw, fh) = (frame.width as u32, frame.height as u32);
-            for y in 0..fh {
-                for x in 0..fw {
-                    let (cx, cy) = (fx + x, fy + y);
-                    if cx >= w || cy >= h {
-                        continue;
-                    }
-                    let s = ((y * fw + x) * 4) as usize;
-                    if frame.buffer[s + 3] == 0 {
-                        continue;
-                    }
-                    let d = ((cy * w + cx) * 4) as usize;
-                    canvas[d..d + 4].copy_from_slice(&frame.buffer[s..s + 4]);
-                }
-            }
-            let mut image = Image::new(w, h);
-            for (o, px) in image
-                .data
-                .as_chunks_mut::<4>()
-                .0
-                .iter_mut()
-                .zip(canvas.as_chunks::<4>().0)
-            {
-                *o = premultiply(px[0], px[1], px[2], px[3]);
-            }
-            let delay = frame.delay as u32 * 10;
-            frames.push(GifFrame {
-                image,
-                delay_ms: if delay < 20 { 100 } else { delay },
-            });
-            match frame.dispose {
-                gif::DisposalMethod::Background => {
-                    for y in fy..(fy + fh).min(h) {
-                        for x in fx..(fx + fw).min(w) {
-                            let d = ((y * w + x) * 4) as usize;
-                            canvas[d..d + 4].fill(0);
-                        }
-                    }
-                }
-                gif::DisposalMethod::Previous => {
-                    if let Some(saved) = saved {
-                        canvas = saved;
-                    }
-                }
-                _ => {}
-            }
-        }
+        let frames = GifFrames::new(bytes.to_vec(), name)?.collect::<Result<Vec<_>, _>>()?;
         if frames.is_empty() {
-            return Err(err("no frames".into()));
+            return Err(gif_error(name, "no frames".into()));
         }
         Ok(frames)
     }

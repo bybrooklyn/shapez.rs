@@ -13,7 +13,7 @@ use shapez_sim::{Color, Shape};
 
 use crate::atlas::{Atlas, Region};
 use crate::bg_video::BgVideo;
-use crate::image::{GifFrame, Image, ImageError};
+use crate::image::{GifFrame, GifFrames, Image, ImageError};
 use crate::resources::Resources;
 use crate::shapes::{ItemTheme, rasterize_shape_themed};
 use crate::sprite_pack::Sprite;
@@ -218,6 +218,9 @@ pub struct Assets {
     /// Load the GIF frames in the frame that asks for them instead of on a
     /// thread (offscreen screenshots, which draw one frame).
     pub blocking_loads: bool,
+    /// Whether that work is spread over the frames drawn: in a browser,
+    /// whose page has no threads.
+    frame_by_frame: bool,
     resources: Resources,
     /// The sprites from upstream's atlas, with how much smaller its 0.25
     /// atlas has them and their packed size. Their pixels are read again
@@ -246,6 +249,11 @@ struct GifState {
     /// Frames for an earlier size, drawn until the new ones are ready.
     frames: Vec<GifFrame>,
     pending: Option<std::sync::mpsc::Receiver<Vec<GifFrame>>>,
+    /// The frames still to decode, where the page has no thread for it:
+    /// one is made each time the GIF is drawn, and it plays meanwhile.
+    making: Option<GifFrames>,
+    /// Those made so far, while `frames` holds an earlier size's.
+    made: Option<Vec<GifFrame>>,
     shown: Option<(String, usize, u64)>,
 }
 
@@ -261,15 +269,18 @@ fn make_gif_frames(resources: &Resources, path: &str, size: u32, radius: f32) ->
     };
     frames
         .into_iter()
-        .map(|f| {
-            let mut image = f.image.cover(size);
-            image.round_corners(radius);
-            GifFrame {
-                image,
-                delay_ms: f.delay_ms,
-            }
-        })
+        .map(|f| fit_gif_frame(f, size, radius))
         .collect()
+}
+
+/// `f` scaled to cover `size` x `size`, its corners rounded.
+fn fit_gif_frame(f: GifFrame, size: u32, radius: f32) -> GifFrame {
+    let mut image = f.image.cover(size);
+    image.round_corners(radius);
+    GifFrame {
+        image,
+        delay_ms: f.delay_ms,
+    }
 }
 
 /// A glyph cache key: the glyph, its size in 64ths of a pixel, bold, the
@@ -442,7 +453,8 @@ impl Assets {
             glyphs: HashMap::new(),
             indexed_glyphs: HashMap::new(),
             gif: None,
-            blocking_loads: cfg!(target_arch = "wasm32"),
+            blocking_loads: false,
+            frame_by_frame: cfg!(target_arch = "wasm32"),
             lq_scales,
             low_quality: false,
             wires_preview_mask,
@@ -778,35 +790,45 @@ impl Assets {
     pub fn ui_gif_frame(&mut self, rel: &str, size: u32, radius: f32, t_ms: f64) -> Option<Region> {
         let made_for = (size, (radius * 100.0).round() as i32);
         let stale = match &self.gif {
-            Some(g) => g.rel != rel || (g.made_for != made_for && g.pending.is_none()),
+            Some(g) => {
+                g.rel != rel
+                    || (g.made_for != made_for && g.pending.is_none() && g.making.is_none())
+            }
             None => true,
         };
         if stale {
             let path = format!("res/ui/{rel}");
             // Not here yet (the browser build fetches it): try again on a
             // later frame rather than keep an empty animation.
-            self.resources.read(&path)?;
+            let bytes = self.resources.read(&path)?;
             let frames = match &self.gif {
                 Some(g) if g.rel == rel => std::mem::take(&mut self.gif.as_mut()?.frames),
                 _ => Vec::new(),
             };
-            let pending = if self.blocking_loads {
+            let mut making = None;
+            let pending = if self.frame_by_frame {
+                making = GifFrames::new(bytes.into_owned(), &path).ok();
+                None
+            } else if self.blocking_loads {
                 let (tx, rx) = std::sync::mpsc::channel();
                 let _ = tx.send(make_gif_frames(&self.resources, &path, size, radius));
-                rx
+                Some(rx)
             } else {
                 let (tx, rx) = std::sync::mpsc::channel();
                 let resources = self.resources.clone();
                 std::thread::spawn(move || {
                     let _ = tx.send(make_gif_frames(&resources, &path, size, radius));
                 });
-                rx
+                Some(rx)
             };
+            let made = (making.is_some() && !frames.is_empty()).then(Vec::new);
             self.gif = Some(GifState {
                 rel: rel.to_string(),
                 made_for,
                 frames,
-                pending: Some(pending),
+                pending,
+                making,
+                made,
                 shown: None,
             });
         }
@@ -822,6 +844,24 @@ impl Assets {
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => gif.pending = None,
             }
         }
+        if let Some(making) = &mut gif.making {
+            match making.next() {
+                Some(Ok(frame)) => {
+                    let (size, radius) = gif.made_for;
+                    let frame = fit_gif_frame(frame, size, radius as f32 / 100.0);
+                    gif.made.as_mut().unwrap_or(&mut gif.frames).push(frame);
+                }
+                Some(Err(_)) | None => {
+                    gif.making = None;
+                    if let Some(made) = gif.made.take()
+                        && !made.is_empty()
+                    {
+                        gif.frames = made;
+                        gif.shown = None;
+                    }
+                }
+            }
+        }
         // Until the frames are ready the box shows none, as the page does
         // while the browser loads the image.
         if gif.frames.is_empty() {
@@ -832,7 +872,14 @@ impl Assets {
         let key = format!("res_ui_gif/{rel}@{}", gif.frames[0].image.width);
         let generation = self.atlas.generation;
         let total: u32 = gif.frames.iter().map(|f| f.delay_ms).sum();
-        let mut t = t_ms.max(0.0) as u64 % total.max(1) as u64;
+        let total = total.max(1) as u64;
+        let mut t = t_ms.max(0.0) as u64;
+        t = if gif.making.is_some() && gif.made.is_none() {
+            // Not all here yet: hold the newest rather than start over.
+            t.min(total - 1)
+        } else {
+            t % total
+        };
         let mut index = 0;
         for (i, f) in gif.frames.iter().enumerate() {
             if t < f.delay_ms as u64 {
@@ -1033,6 +1080,42 @@ fn lock_arrow_image(dims: u32) -> Image {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A page makes a GIF's frames one a draw: it plays from the first
+    /// draw, ends with the frames a thread would have made, and shows the
+    /// old ones while it makes another size's.
+    #[test]
+    fn a_gif_made_a_frame_a_draw_plays_at_once_and_ends_the_same() {
+        let rel = "interactive_tutorial.noinline/1_1_extractor.gif";
+        let mut assets = Assets::load_default().unwrap();
+        assets.frame_by_frame = true;
+        let same = |assets: &Assets, size: u32| {
+            let path = format!("res/ui/{rel}");
+            let whole = make_gif_frames(&assets.resources, &path, size, 4.0);
+            let gif = assets.gif.as_ref().unwrap();
+            assert!(gif.making.is_none() && gif.frames.len() == whole.len());
+            for (a, b) in gif.frames.iter().zip(&whole) {
+                assert!(a.image == b.image && a.delay_ms == b.delay_ms);
+            }
+            whole.len()
+        };
+        assert!(assets.ui_gif_frame(rel, 60, 4.0, 0.0).is_some());
+        assert_eq!(assets.gif.as_ref().unwrap().frames.len(), 1);
+        // Far ahead of what's made: the newest is held.
+        assert!(assets.ui_gif_frame(rel, 60, 4.0, 1e6).is_some());
+        assert_eq!(assets.gif.as_ref().unwrap().shown.as_ref().unwrap().1, 1);
+        for i in 0..200 {
+            assets.ui_gif_frame(rel, 60, 4.0, i as f64 * 16.0);
+        }
+        let count = same(&assets, 60);
+        assert!(assets.ui_gif_frame(rel, 90, 4.0, 0.0).is_some());
+        let gif = assets.gif.as_ref().unwrap();
+        assert_eq!((gif.frames.len(), gif.frames[0].image.width), (count, 60));
+        for i in 0..200 {
+            assert!(assets.ui_gif_frame(rel, 90, 4.0, i as f64 * 16.0).is_some());
+        }
+        same(&assets, 90);
+    }
 
     /// `res/sprites.pack` is what CE's files give today, pixel for pixel.
     /// If this fails after a change to a sprite or to how they're shrunk,
