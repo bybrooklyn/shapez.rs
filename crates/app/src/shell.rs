@@ -1,16 +1,19 @@
 //! The app's states (`core/state_manager.js`): the main menu, the settings
-//! and the game, and the fade between them. Upstream fades the page out over 0.2 s, swaps
-//! the state and fades the new one in over 0.2 s (`body` opacity over the
-//! `#dee1ea` page background, `ease-out`).
+//! and the game, and the fade between them. Upstream fades the page out over
+//! 0.2 s, swaps the state and fades the new one in over 0.2 s (`body` opacity
+//! over the `#dee1ea` page background, `ease-out`); a game has no fade in. A
+//! save the menu opens is loaded while the menu fades out.
 
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::thread::JoinHandle;
 
 use shapez_render::assets::Assets;
 use shapez_render::camera::Camera;
 use shapez_render::canvas::Canvas;
 use shapez_render::draw::{DrawList, Rect, Rgba};
 use shapez_render::translations;
-use shapez_save::store::SaveStore;
+use shapez_save::store::{Loaded, SaveStore, StoreError};
 use shapez_save::{AppSettings, SettingValue};
 
 use crate::game::{Game, PuzzleCreation, Savegame, StateRequest, TICK_RATE};
@@ -143,6 +146,29 @@ enum ReturnTo {
     Puzzle(PuzzleCreation),
 }
 
+/// A savegame being loaded on a thread of its own while the menu fades
+/// out, so that the game is ready when the fade is over.
+struct Opening(JoinHandle<Result<Loaded, StoreError>>);
+
+impl Opening {
+    /// `None` where threads can't be made (the browser): the save is then
+    /// loaded once the fade is over.
+    fn start(store: &Arc<SaveStore>, id: &str) -> Option<Opening> {
+        let (store, id) = (store.clone(), id.to_string());
+        std::thread::Builder::new()
+            .name("shapez-open".into())
+            .spawn(move || store.load(&id, TICK_RATE))
+            .ok()
+            .map(Opening)
+    }
+
+    /// What the savegame loaded as, waiting for it if it isn't ready;
+    /// `None` if the thread died.
+    fn finish(self) -> Option<Result<Loaded, StoreError>> {
+        self.0.join().ok()
+    }
+}
+
 pub struct Shell {
     pub screen: Screen,
     /// The savegames folder.
@@ -166,6 +192,8 @@ pub struct Shell {
     realtime: f64,
     /// A change fading out: what, and when it started.
     leaving: Option<(Change, f64)>,
+    /// The save a menu fading out will open.
+    opening: Option<Opening>,
     /// When the current state started fading in.
     entered_at: f64,
     pub requests: Vec<ShellRequest>,
@@ -262,6 +290,7 @@ impl Shell {
             focused: true,
             realtime: 0.0,
             leaving: None,
+            opening: None,
             // The first screen is just there: CE's fades in over its
             // loading screen, which this game hasn't got (or, in the
             // browser, the page's own, under the canvas).
@@ -317,7 +346,14 @@ impl Shell {
     fn act(&mut self, action: Option<MenuAction>) {
         match action {
             Some(MenuAction::NewGame) => self.leave(Change::NewGame),
-            Some(MenuAction::Resume(id)) => self.leave(Change::Resume(id)),
+            Some(MenuAction::Resume(id)) => {
+                if self.leaving.is_none()
+                    && let Screen::Menu(menu) = &self.screen
+                {
+                    self.opening = Opening::start(&menu.store, &id);
+                }
+                self.leave(Change::Resume(id));
+            }
             Some(MenuAction::Exit) => self.requests.push(ShellRequest::Exit),
             Some(MenuAction::OpenUrl(url)) => {
                 self.requests.push(ShellRequest::OpenUrl(url.to_string()))
@@ -556,22 +592,28 @@ impl Shell {
                 let assets = self.assets.take().expect("the menu holds the assets");
                 let mut game = Game::new_game(self.seed, assets, viewport, self.dpr);
                 game.savegame = Some(Savegame {
-                    store: menu.store,
+                    store: menu.into_store(),
                     internal_id: None,
                 });
                 self.enter_game(game)
             }
-            (Screen::Menu(menu), Change::Resume(id)) => match self.load_game(menu.store, id) {
-                Ok(screen) => screen,
-                Err((store, e)) => {
-                    // `resumeGame`'s catch: back on the menu with a dialog.
-                    let mut menu = self.new_menu(store);
-                    menu.show_load_failure(&e, self.realtime);
-                    Screen::Menu(Box::new(menu))
+            (Screen::Menu(menu), Change::Resume(id)) => {
+                // Loaded during the fade; without a thread, now.
+                let loaded = self.opening.take().and_then(Opening::finish);
+                let store = menu.into_store();
+                let loaded = loaded.unwrap_or_else(|| store.load(&id, TICK_RATE));
+                match self.open_game(store, id, loaded) {
+                    Ok(screen) => screen,
+                    Err((store, e)) => {
+                        // `resumeGame`'s catch: back on the menu with a dialog.
+                        let mut menu = self.new_menu(store);
+                        menu.show_load_failure(&e, self.realtime);
+                        Screen::Menu(Box::new(menu))
+                    }
                 }
-            },
+            }
             (Screen::Menu(menu), Change::Settings) => {
-                self.return_to = Some(ReturnTo::Menu(menu.store));
+                self.return_to = Some(ReturnTo::Menu(menu.into_store()));
                 self.new_settings()
             }
             (Screen::Game(game), Change::Settings) if game.creation.is_some() => {
@@ -649,7 +691,7 @@ impl Shell {
                 }
             }
             (Screen::Menu(menu), Change::Open(page)) => {
-                self.textual_back = Some(TextualBack::Menu(menu.store));
+                self.textual_back = Some(TextualBack::Menu(menu.into_store()));
                 self.new_textual(page)
             }
             (Screen::Settings(settings), Change::Open(page)) => {
@@ -724,7 +766,7 @@ impl Shell {
             }
             (Screen::Menu(menu), Change::Restart) => {
                 self.apply_language();
-                Screen::Menu(Box::new(self.new_menu(menu.store)))
+                Screen::Menu(Box::new(self.new_menu(menu.into_store())))
             }
             (Screen::Settings(_), Change::Restart) => {
                 // The game was saved on the way to the settings; a restart
@@ -802,6 +844,15 @@ impl Shell {
             (Screen::PuzzleMenu(_), Change::Puzzle(creation)) => self.start_puzzle(creation),
             (screen, _) => screen,
         };
+        if matches!(self.screen, Screen::Game(_)) {
+            // What the menu, reading the save and the first frames took and
+            // freed goes back to the system, on the side, once they're done:
+            // 40 MB that a thread's heap would keep.
+            let _ = std::thread::Builder::new().spawn(|| {
+                std::thread::sleep(std::time::Duration::from_secs(1));
+                crate::window::release_freed_memory();
+            });
+        }
         // A game is there at once: `InGameState` has no fade-in
         // (`getHasFadeIn`); in CE its loading page goes and the game shows.
         self.entered_at = match self.screen {
@@ -944,7 +995,18 @@ impl Shell {
     /// Loads savegame `id` and starts it, or hands the store back with the
     /// error.
     fn load_game(&mut self, store: SaveStore, id: String) -> Result<Screen, (SaveStore, String)> {
-        match store.load(&id, TICK_RATE) {
+        let loaded = store.load(&id, TICK_RATE);
+        self.open_game(store, id, loaded)
+    }
+
+    /// The game a savegame loaded as, or why it didn't with the store back.
+    fn open_game(
+        &mut self,
+        store: SaveStore,
+        id: String,
+        loaded: Result<Loaded, StoreError>,
+    ) -> Result<Screen, (SaveStore, String)> {
+        match loaded {
             Ok(loaded) => {
                 let assets = self.assets.take().expect("the menu holds the assets");
                 let mut game = Game::new(
@@ -1456,8 +1518,11 @@ impl Shell {
             }
             _ => {}
         }
+        // On the frame nearest the fade's end rather than the first after it,
+        // which at a low frame rate comes much later.
+        let early = (dt_ms / 2000.0).clamp(0.0, 0.02);
         if let Some((_, at)) = &self.leaving
-            && self.realtime - at >= FADE_SECONDS
+            && self.realtime - at >= FADE_SECONDS - early
         {
             let (change, _) = self.leaving.take().expect("checked");
             self.change(change);
@@ -1901,6 +1966,64 @@ mod tests {
             Screen::Menu(m) => m,
             _ => panic!("not on the menu"),
         }
+    }
+
+    #[test]
+    fn a_save_opens_behind_the_menus_fade_and_a_broken_one_says_so() {
+        let dir = temp_saves("opening");
+        let mut store = SaveStore::open(dir.clone()).unwrap();
+        let mut world = shapez_sim::World::new_game(7, TICK_RATE, Default::default());
+        for _ in 0..90 {
+            world.tick();
+        }
+        store.create(&world, &Default::default()).unwrap();
+        store.flush().unwrap();
+        drop(store);
+        let assets = Assets::load_default().unwrap();
+        let mut shell = Shell::menu(dir.clone(), assets, [1280.0, 720.0], 1.0, 7).unwrap();
+        run(&mut shell, 300.0);
+        click(&mut shell, "resume:0");
+        assert!(shell.opening.is_some());
+        // The menu fades for as long as it did, and the game is there on
+        // the frame at its end.
+        run(&mut shell, 170.0);
+        assert_eq!(shell.state_name(), "menu");
+        run(&mut shell, 32.0);
+        assert_eq!(shell.state_name(), "game");
+        assert!(shell.opening.is_none() && shell.fade_amount() == 0.0);
+        let Screen::Game(g) = &mut shell.screen else {
+            unreachable!()
+        };
+        assert!(g.world.time.now() > 1.0, "{}", g.world.time.now());
+        g.request = Some(StateRequest::Menu);
+        run(&mut shell, 600.0);
+        assert_eq!(shell.state_name(), "menu");
+
+        // Every copy of the file spoiled: the menu comes back with the
+        // reason, and its savegames can be changed again.
+        fn spoil(dir: &std::path::Path) {
+            for e in std::fs::read_dir(dir).unwrap().flatten() {
+                let path = e.path();
+                if path.is_dir() {
+                    spoil(&path);
+                } else if e.file_name() != "savegames.json" {
+                    std::fs::write(path, b"spoiled").unwrap();
+                }
+            }
+        }
+        menu(&mut shell).store.flush().unwrap();
+        spoil(&dir);
+        click(&mut shell, "resume:0");
+        assert!(shell.opening.is_some());
+        run(&mut shell, 600.0);
+        assert_eq!(shell.state_name(), "menu");
+        let d = &menu(&mut shell).dialogs.stack[0];
+        assert_eq!(d.title, t("dialogs.gameLoadFailure.title"));
+        assert!(d.content.len() > t("dialogs.gameLoadFailure.text").len() + 10);
+        menu(&mut shell).dialogs.close_top();
+        menu(&mut shell).import(Some(Err("none".into())), 0.0);
+        assert!(Arc::get_mut(&mut menu(&mut shell).store).is_some());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
