@@ -182,6 +182,15 @@ fn run(file: &str, ticks: usize) {
         times.push(ms(t));
     }
     let total = ms(all);
+    if std::env::var_os("RACE_SPIKES").is_some() {
+        let mut idx: Vec<usize> = (0..ticks).collect();
+        idx.sort_by(|&a, &b| times[b].total_cmp(&times[a]));
+        let top: Vec<String> = idx[..20.min(ticks)]
+            .iter()
+            .map(|&i| format!("{i}:{:.2}", times[i]))
+            .collect();
+        println!("slowest: {}", top.join(" "));
+    }
     times.sort_by(f64::total_cmp);
     println!(
         "ticks: {ticks} in {total:.1} ms, mean {:.3} ms, median {:.3}, p99 {:.3}, max {:.3}",

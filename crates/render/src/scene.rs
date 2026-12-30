@@ -1004,7 +1004,7 @@ impl Frame<'_, '_, '_> {
         if path.entity_path.len() <= 1 {
             return;
         }
-        let Some(&(_, item)) = path.items.first() else {
+        let Some(&(_, item)) = path.items.front() else {
             return;
         };
         let n = path.entity_path.len();

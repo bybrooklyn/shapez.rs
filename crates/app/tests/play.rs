@@ -1381,8 +1381,8 @@ fn items_slide_into_the_building_that_takes_them() {
                 // 0 right after an ejector hands over (it runs after the acceptors).
                 assert!((0.0..=1.0).contains(&progress));
                 assert_eq!(a.direction, Direction::Left, "from the left, locally");
+                seen.insert(id);
             }
-            seen.insert(id);
         }
     }
     assert!(seen.contains(&direct), "from the miner's ejector");

@@ -18,6 +18,7 @@ pub mod ejector;
 pub mod entity;
 pub mod geometry;
 pub mod hub_goals;
+pub mod inline_vec;
 pub mod item;
 pub mod item_processor;
 pub mod levels;

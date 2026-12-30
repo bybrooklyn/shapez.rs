@@ -23,6 +23,8 @@
 //!   Filters arrive with the filter building.
 
 use crate::building::{BELT_VARIANT_TO_DIRECTION, MetaBuilding, Variant, code_from_building_data};
+use std::collections::VecDeque;
+
 use crate::entity::{Entity, EntityId, EntityManager, PathId};
 use crate::geometry::{Direction, TileRect, TileVec, Vec2};
 use crate::item::{Item, ItemType};
@@ -70,7 +72,7 @@ pub struct BeltPath {
     /// `[nextDistance, item]`: the first entry is nearest the path's start;
     /// `nextDistance` is the gap to the next item (or, for the last item, to
     /// the end of the path).
-    pub items: Vec<(f64, Item)>,
+    pub items: VecDeque<(f64, Item)>,
     /// Distance from the path's start to the first item.
     pub spacing_to_first_item: f64,
     pub total_length: f64,
@@ -80,7 +82,7 @@ pub struct BeltPath {
 
 /// `BeltPath.tryAcceptItem` on a path's items and its spacing to the first.
 fn accept_into(
-    items: &mut Vec<(f64, Item)>,
+    items: &mut VecDeque<(f64, Item)>,
     spacing_to_first_item: &mut f64,
     item: Item,
     belt_progress_per_tick: f64,
@@ -88,7 +90,7 @@ fn accept_into(
     if *spacing_to_first_item >= ITEM_SPACING_ON_BELTS {
         let max_progress = js_max(0.0, *spacing_to_first_item - ITEM_SPACING_ON_BELTS);
         let initial_progress = js_min(max_progress, belt_progress_per_tick);
-        items.insert(0, (*spacing_to_first_item - initial_progress, item));
+        items.push_front((*spacing_to_first_item - initial_progress, item));
         *spacing_to_first_item = initial_progress;
         return true;
     }
@@ -170,7 +172,7 @@ impl BeltPath {
         assert!(!entity_path.is_empty(), "invalid entity path");
         let mut path = BeltPath {
             entity_path,
-            items: Vec::new(),
+            items: VecDeque::new(),
             spacing_to_first_item: 0.0,
             total_length: 0.0,
             num_compressed_items_after_first_item: 0,
@@ -342,7 +344,7 @@ impl BeltPath {
         // loop that stops at the first kept item, so always index 0).
         let mut item_offset = self.spacing_to_first_item;
         while !self.items.is_empty() && item_offset <= belt_length {
-            let (distance, _) = self.items.remove(0);
+            let (distance, _) = self.items.pop_front().expect("not empty");
             item_offset += distance;
         }
         if !self.items.is_empty() {
@@ -372,13 +374,13 @@ impl BeltPath {
             belt.assigned_path = Some(self_id);
             self.total_length += belt.effective_length_tiles();
         }
-        if let Some(last) = self.items.last_mut() {
+        if let Some(last) = self.items.back_mut() {
             last.0 += other.spacing_to_first_item;
         } else {
             self.spacing_to_first_item = old_length + other.spacing_to_first_item;
         }
         for &(distance, item) in &other.items {
-            self.items.push((distance, item));
+            self.items.push_back((distance, item));
         }
         self.on_path_changed(map, entities);
     }
@@ -424,18 +426,16 @@ pub struct BeltSystem {
     slab: Vec<(u32, Option<BeltPath>)>,
     free: Vec<u32>,
     order: Vec<PathId>,
-    /// Per slab entry: [`AWAKE`], or the input epoch of the processor a
-    /// path's front item waits for (0 for a path that ends nowhere). A path
-    /// sleeps when its update changed nothing because that processor
-    /// refused the item (or there was none to take it): the next update
-    /// would change nothing either, until the processor empties its inputs
-    /// (its epoch moves on) or the path itself changes (any mutable access
-    /// wakes it). Skipping its updates changes nothing upstream would see.
-    asleep: Vec<u32>,
+    /// Per slab entry: whether the path sleeps. A path sleeps when its
+    /// update changed nothing because the processor it hands to refused
+    /// the item (by its slot alone), or nothing takes from it: the next
+    /// update would change nothing either, until the processor empties its
+    /// inputs (it wakes the paths waiting on it, see
+    /// [`ItemProcessor::waiting`](crate::item_processor::ItemProcessor::waiting))
+    /// or the path itself changes (any mutable access wakes it). Skipping
+    /// its updates changes nothing upstream would see.
+    asleep: Vec<bool>,
 }
-
-/// [`BeltSystem::asleep`] for a path that is updated every tick.
-const AWAKE: u32 = u32::MAX;
 
 impl BeltSystem {
     pub fn new() -> BeltSystem {
@@ -490,14 +490,14 @@ impl BeltSystem {
     }
 
     /// The path's next update can't be skipped.
+    #[inline]
     pub fn wake(&mut self, id: PathId) {
-        self.asleep[id.index as usize] = AWAKE;
+        self.asleep[id.index as usize] = false;
     }
 
-    /// The input epoch a sleeping path waits on.
-    fn asleep_on(&self, id: PathId) -> Option<u32> {
-        let epoch = self.asleep[id.index as usize];
-        (epoch != AWAKE).then_some(epoch)
+    #[inline]
+    fn is_asleep(&self, id: PathId) -> bool {
+        self.asleep[id.index as usize]
     }
 
     /// Whether `id` names a live path (checked out or not).
@@ -516,7 +516,7 @@ impl BeltSystem {
             }
         } else {
             self.slab.push((0, None));
-            self.asleep.push(AWAKE);
+            self.asleep.push(false);
             PathId {
                 index: self.slab.len() as u32 - 1,
                 generation: 0,
@@ -546,7 +546,7 @@ impl BeltSystem {
         let entry = &mut self.slab[id.index as usize];
         entry.0 = entry.0.wrapping_add(1);
         entry.1 = None;
-        self.asleep[id.index as usize] = AWAKE;
+        self.asleep[id.index as usize] = false;
         self.free.push(id.index);
     }
 }
@@ -576,7 +576,7 @@ impl World {
     pub(crate) fn belt_restore_path(
         &mut self,
         entity_path: Vec<EntityId>,
-        items: Vec<(f64, Item)>,
+        items: VecDeque<(f64, Item)>,
         spacing_to_first_item: f64,
     ) {
         let id = self.belt_create_path(entity_path);
@@ -724,7 +724,7 @@ impl World {
                 if item_pos >= first_path_length {
                     path.items.remove(i);
                     if item_pos >= second_path_start {
-                        second.items.push((distance_to_next, item));
+                        second.items.push_back((distance_to_next, item));
                         if second.items.len() == 1 {
                             second.spacing_to_first_item = item_pos - second_path_start;
                         }
@@ -914,30 +914,32 @@ impl World {
         // during an update, so the order holds still.
         for i in 0..self.belts.order.len() {
             let id = self.belts.order[i];
-            if let Some(epoch) = self.belts.asleep_on(id)
-                && self.belt_wait_epoch(self.belts.get(id).bound_acceptor) == Some(epoch)
-            {
+            if self.belts.is_asleep(id) {
                 continue;
             }
             self.belt_update_path(id, speed);
         }
     }
 
-    /// The input epoch of the processor `acceptor` hands to, when its
-    /// refusals hold until that epoch moves on (see [`BeltSystem::asleep`]);
-    /// 0 for a path that hands to nothing.
-    fn belt_wait_epoch(&self, acceptor: BoundAcceptor) -> Option<u32> {
-        let target = match acceptor {
-            // Nothing takes from a path that ends nowhere: once its items
-            // stop, they stay stopped until the path itself changes.
-            BoundAcceptor::None => return Some(0),
-            BoundAcceptor::Belt { .. } => return None,
-            BoundAcceptor::Building { target, .. } => target,
-        };
-        let processor = self.entities.processor(target)?;
-        processor
-            .accepts_by_slot_alone()
-            .then_some(processor.input_epoch.0)
+    /// Puts path `id`, whose update changed nothing, to sleep when nothing
+    /// can change until its acceptor does: it hands to nothing, or to a
+    /// processor that refuses by slot alone (which then wakes it when it
+    /// empties its inputs).
+    fn belt_sleep_if_stuck(&mut self, id: PathId, acceptor: BoundAcceptor) {
+        match acceptor {
+            BoundAcceptor::None => {}
+            BoundAcceptor::Belt { .. } => return,
+            BoundAcceptor::Building { target, .. } => {
+                let Some(processor) = self.entities.processor_mut(target) else {
+                    return;
+                };
+                if !processor.accepts_by_slot_alone() {
+                    return;
+                }
+                processor.wait_for_inputs(id);
+            }
+        }
+        self.belts.asleep[id.index as usize] = true;
     }
 
     /// Offers `item` to a bound acceptor. The path being updated (`current`)
@@ -946,7 +948,7 @@ impl World {
     #[allow(clippy::too_many_arguments)]
     fn belt_call_acceptor(
         &mut self,
-        current_items: &mut Vec<(f64, Item)>,
+        current_items: &mut VecDeque<(f64, Item)>,
         current_spacing: &mut f64,
         current_id: PathId,
         acceptor: BoundAcceptor,
@@ -1003,7 +1005,20 @@ impl World {
     fn belt_update_path(&mut self, id: PathId, belt_speed: f64) {
         self.belts.wake(id);
         let path = self.belts.get_mut_quiet(id);
-        if path.items.is_empty() {
+        let Some(last) = path.items.back_mut() else {
+            return;
+        };
+        // Most often the item at the end moves a whole step and is still
+        // short of the end: the loop below would do just this (the step
+        // used up at once, nothing handed on, the compressed count as it
+        // was), with the same arithmetic.
+        if belt_speed > 0.0
+            && belt_speed < last.0
+            && last.0 - belt_speed >= 1e-7
+            && path.num_compressed_items_after_first_item >= 0
+        {
+            last.0 -= belt_speed;
+            path.spacing_to_first_item += belt_speed;
             return;
         }
         let mut items = std::mem::take(&mut path.items);
@@ -1054,7 +1069,7 @@ impl World {
                     )
                 {
                     changed = true;
-                    items.pop();
+                    items.pop_back();
                     let behind = last_item_processed - 1;
                     if behind >= 0 && (behind as usize) < items.len() && compressed > 0 {
                         let b = behind as usize;
@@ -1081,7 +1096,7 @@ impl World {
             .max(items.len() as i64 - 2 - last_item_processed)
             .max(0);
 
-        if let Some(&(distance, item)) = items.last() {
+        if let Some(&(distance, item)) = items.back() {
             if distance == 0.0
                 && acceptor != BoundAcceptor::None
                 && self.belt_call_acceptor(
@@ -1095,7 +1110,7 @@ impl World {
                 )
             {
                 changed = true;
-                items.pop();
+                items.pop_back();
                 compressed = (compressed - 1).max(0);
             }
         }
@@ -1104,15 +1119,15 @@ impl World {
         path.items = items;
         path.spacing_to_first_item = spacing;
         path.num_compressed_items_after_first_item = compressed;
-        if !changed && let Some(epoch) = self.belt_wait_epoch(acceptor) {
-            self.belts.asleep[id.index as usize] = epoch;
+        if !changed {
+            self.belt_sleep_if_stuck(id, acceptor);
         }
     }
 
     /// Wakes every belt path, so the next update runs them all: what the
     /// tick did before paths could sleep (tests compare the two).
     pub fn belt_wake_all(&mut self) {
-        self.belts.asleep.fill(AWAKE);
+        self.belts.asleep.fill(false);
     }
 
     /// How many belt paths there are, how many carry items, and how many of
@@ -1123,7 +1138,7 @@ impl World {
         for &id in &self.belts.order {
             if !self.belts.get(id).items.is_empty() {
                 with_items += 1;
-                if self.belts.asleep_on(id).is_some() {
+                if self.belts.is_asleep(id) {
                     asleep += 1;
                 }
             }
