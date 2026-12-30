@@ -123,9 +123,38 @@ pub struct ItemProcessor {
     pub ongoing_charges: Vec<Charge>,
     pub bonus_time: f64,
     pub queued_ejects: Vec<OutItem>,
+    /// Counts the times the inputs were emptied: the only change that can
+    /// make a processor take an item it refused (see
+    /// [`ItemProcessor::accepts_by_slot_alone`]). Not game state.
+    pub input_epoch: InputEpoch,
+}
+
+/// [`ItemProcessor::input_epoch`]: bookkeeping that two equal processors
+/// may differ in, so it never makes them unequal.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct InputEpoch(pub u32);
+
+impl PartialEq for InputEpoch {
+    fn eq(&self, _: &InputEpoch) -> bool {
+        true
+    }
 }
 
 impl ItemProcessor {
+    /// Whether this processor takes or refuses an item from its slot alone,
+    /// whatever the item and the wires: so a refusal holds until
+    /// [`ItemProcessor::clear_inputs`] runs.
+    pub fn accepts_by_slot_alone(&self) -> bool {
+        self.processing_requirement.is_none()
+    }
+
+    /// Empties the inputs (a charge started, or the building was reset).
+    pub fn clear_inputs(&mut self) {
+        self.input_slots.clear();
+        self.input_count = 0;
+        self.input_epoch.0 = self.input_epoch.0.wrapping_add(1);
+    }
+
     /// `new ItemProcessorComponent({ processorType, processingRequirement, inputsPerCharge })`.
     pub fn new(
         processor_type: ProcessorType,
@@ -142,6 +171,7 @@ impl ItemProcessor {
             ongoing_charges: Vec::new(),
             bonus_time: 0.0,
             queued_ejects: Vec::new(),
+            input_epoch: InputEpoch::default(),
         }
     }
 
@@ -433,8 +463,7 @@ impl World {
                     items,
                     remaining_time: time_to_process,
                 });
-                processor.input_slots.clear();
-                processor.input_count = 0;
+                processor.clear_inputs();
             }
 
             if processor.queued_ejects.is_empty() {

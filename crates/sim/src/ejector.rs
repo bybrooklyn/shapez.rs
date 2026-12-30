@@ -8,7 +8,7 @@
 //! ejector in that rectangle at the start of its next update.
 
 use crate::belt::ITEM_SPACING_ON_BELTS;
-use crate::entity::{Entity, EntityId};
+use crate::entity::{EjectorSlot, Entity, EntityId};
 use crate::geometry::{Direction, TileRect};
 use crate::item::Item;
 use crate::world::World;
@@ -196,32 +196,27 @@ impl World {
         let belt_progress_per_tick = self.belt_progress_per_tick();
 
         // Entities only come and go through placement and removal, never
-        // during an update, so the list holds still.
+        // during an update, so the list holds still. Each slot's progress
+        // depends on itself alone, so every slot of an ejector moves on
+        // first, then the ones that reached the end hand over in slot
+        // order, as upstream's single loop does.
+        let mut ready: Vec<(usize, EjectorSlot)> = Vec::new();
         for i in 0..self
             .entities
             .with(crate::entity::Component::ItemEjector)
             .len()
         {
             let id = self.entities.with(crate::entity::Component::ItemEjector)[i];
-            let num_slots = self
-                .entities
-                .get(id)
-                .expect("listed")
-                .item_ejector
-                .as_ref()
-                .expect("listed")
-                .slots
-                .len();
-            for j in 0..num_slots {
-                let slot = {
-                    let slot = &mut self
-                        .entities
-                        .get_mut(id)
-                        .expect("listed")
-                        .item_ejector
-                        .as_mut()
-                        .expect("listed")
-                        .slots[j];
+            ready.clear();
+            {
+                let ejector = self
+                    .entities
+                    .get_mut(id)
+                    .expect("listed")
+                    .item_ejector
+                    .as_mut()
+                    .expect("listed");
+                for (j, slot) in ejector.slots.iter_mut().enumerate() {
                     if slot.item.is_none() {
                         continue;
                     }
@@ -229,18 +224,25 @@ impl World {
                         1.0,
                         slot.progress + progress_growth * belt_base_speed * ITEM_SPACING_ON_BELTS,
                     );
-                    if slot.progress < 1.0 {
-                        continue;
+                    if slot.progress >= 1.0 {
+                        ready.push((j, *slot));
                     }
-                    *slot
-                };
+                }
+            }
+            for &(j, slot) in &ready {
                 let item = slot.item.expect("checked above");
 
                 let accepted = if let Some(path) = slot.cached_belt_path {
-                    // Always ends this slot's turn, accepted or not.
-                    self.belts
-                        .get_mut(path)
-                        .try_accept_item(item, belt_progress_per_tick)
+                    // Always ends this slot's turn, accepted or not. A
+                    // refusal leaves the path as it was, asleep or not.
+                    let accepted = self
+                        .belts
+                        .get_mut_quiet(path)
+                        .try_accept_item(item, belt_progress_per_tick);
+                    if accepted {
+                        self.belts.wake(path);
+                    }
+                    accepted
                 } else if let Some(dest_slot) = slot.cached_dest_slot {
                     let dest = slot
                         .cached_target_entity

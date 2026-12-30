@@ -606,9 +606,9 @@ pub type BuildUidHasher = BuildHasherDefault<UidHasher>;
 
 type UidMap<V> = HashMap<EntityId, V, BuildUidHasher>;
 
-/// Slot numbers by uid: an array indexed by `uid - 10000` (uids are handed
-/// out one by one from 10000), with a hash map for any uid outside it (a
-/// savegame's odd uids).
+/// Slot numbers by uid: an array indexed by uid (uids are handed out one
+/// by one from 10000; other ports' saves start them at 1), with a hash map
+/// for any uid past it (a savegame's odd uids).
 #[derive(Debug, Clone, Default)]
 struct UidIndex {
     dense: Vec<u32>,
@@ -617,7 +617,7 @@ struct UidIndex {
 }
 
 impl UidIndex {
-    const BASE: u64 = 10000;
+    const BASE: u64 = 0;
     /// The most uids the array covers (16 MB of slot numbers).
     const MAX_DENSE: u64 = 1 << 22;
     const NONE: u32 = u32::MAX;

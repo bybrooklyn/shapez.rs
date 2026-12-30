@@ -121,6 +121,8 @@ fn run(file: &str, ticks: usize) {
     for _ in 0..3600 {
         world.tick();
     }
+    let (paths, with_items, asleep) = world.belt_path_counts();
+    println!("belt paths: {paths}, {with_items} carrying items, {asleep} of those asleep");
     let mut times = Vec::with_capacity(ticks);
     let all = Instant::now();
     for _ in 0..ticks {

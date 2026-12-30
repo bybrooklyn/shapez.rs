@@ -340,8 +340,7 @@ impl World {
         }
         if let Some(p) = e.item_processor.as_mut() {
             p.next_output_slot = 0;
-            p.input_slots.clear();
-            p.input_count = 0;
+            p.clear_inputs();
             p.ongoing_charges.clear();
             p.bonus_time = 0.0;
             p.queued_ejects.clear();

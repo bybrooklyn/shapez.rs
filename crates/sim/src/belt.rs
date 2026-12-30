@@ -410,7 +410,18 @@ pub struct BeltSystem {
     slab: Vec<(u32, Option<BeltPath>)>,
     free: Vec<u32>,
     order: Vec<PathId>,
+    /// Per slab entry: [`AWAKE`], or the input epoch of the processor a
+    /// path's front item waits for (0 for a path that ends nowhere). A path
+    /// sleeps when its update changed nothing because that processor
+    /// refused the item (or there was none to take it): the next update
+    /// would change nothing either, until the processor empties its inputs
+    /// (its epoch moves on) or the path itself changes (any mutable access
+    /// wakes it). Skipping its updates changes nothing upstream would see.
+    asleep: Vec<u32>,
 }
+
+/// [`BeltSystem::asleep`] for a path that is updated every tick.
+const AWAKE: u32 = u32::MAX;
 
 impl BeltSystem {
     pub fn new() -> BeltSystem {
@@ -452,9 +463,27 @@ impl BeltSystem {
     }
 
     pub fn get_mut(&mut self, id: PathId) -> &mut BeltPath {
+        self.wake(id);
+        self.get_mut_quiet(id)
+    }
+
+    /// [`BeltSystem::get_mut`] without waking the path: for a change the
+    /// caller makes only if it wakes the path itself.
+    pub(crate) fn get_mut_quiet(&mut self, id: PathId) -> &mut BeltPath {
         self.slot_mut(id)
             .as_mut()
             .expect("belt path is checked out")
+    }
+
+    /// The path's next update can't be skipped.
+    pub fn wake(&mut self, id: PathId) {
+        self.asleep[id.index as usize] = AWAKE;
+    }
+
+    /// The input epoch a sleeping path waits on.
+    fn asleep_on(&self, id: PathId) -> Option<u32> {
+        let epoch = self.asleep[id.index as usize];
+        (epoch != AWAKE).then_some(epoch)
     }
 
     /// Whether `id` names a live path (checked out or not).
@@ -473,6 +502,7 @@ impl BeltSystem {
             }
         } else {
             self.slab.push((0, None));
+            self.asleep.push(AWAKE);
             PathId {
                 index: self.slab.len() as u32 - 1,
                 generation: 0,
@@ -481,6 +511,7 @@ impl BeltSystem {
     }
 
     fn take(&mut self, id: PathId) -> BeltPath {
+        self.wake(id);
         self.slot_mut(id).take().expect("belt path is checked out")
     }
 
@@ -501,6 +532,7 @@ impl BeltSystem {
         let entry = &mut self.slab[id.index as usize];
         entry.0 = entry.0.wrapping_add(1);
         entry.1 = None;
+        self.asleep[id.index as usize] = AWAKE;
         self.free.push(id.index);
     }
 }
@@ -866,8 +898,30 @@ impl World {
         // during an update, so the order holds still.
         for i in 0..self.belts.order.len() {
             let id = self.belts.order[i];
+            if let Some(epoch) = self.belts.asleep_on(id)
+                && self.belt_wait_epoch(self.belts.get(id).bound_acceptor) == Some(epoch)
+            {
+                continue;
+            }
             self.belt_update_path(id, speed);
         }
+    }
+
+    /// The input epoch of the processor `acceptor` hands to, when its
+    /// refusals hold until that epoch moves on (see [`BeltSystem::asleep`]);
+    /// 0 for a path that hands to nothing.
+    fn belt_wait_epoch(&self, acceptor: BoundAcceptor) -> Option<u32> {
+        let target = match acceptor {
+            // Nothing takes from a path that ends nowhere: once its items
+            // stop, they stay stopped until the path itself changes.
+            BoundAcceptor::None => return Some(0),
+            BoundAcceptor::Belt { .. } => return None,
+            BoundAcceptor::Building { target, .. } => target,
+        };
+        let processor = self.entities.get(target)?.item_processor.as_ref()?;
+        processor
+            .accepts_by_slot_alone()
+            .then_some(processor.input_epoch.0)
     }
 
     /// Offers `item` to a bound acceptor. `current` is the path being updated
@@ -896,9 +950,14 @@ impl World {
                 if path == current_id {
                     current.try_accept_item(item, belt_progress_per_tick)
                 } else {
-                    self.belts
-                        .get_mut(path)
-                        .try_accept_item(item, belt_progress_per_tick)
+                    let accepted = self
+                        .belts
+                        .get_mut_quiet(path)
+                        .try_accept_item(item, belt_progress_per_tick);
+                    if accepted {
+                        self.belts.wake(path);
+                    }
+                    accepted
                 }
             }
             BoundAcceptor::Building {
@@ -928,6 +987,9 @@ impl World {
         }
         let mut path = self.belts.take(id);
         let acceptor = path.bound_acceptor;
+        // Whether this update changes the path at all (see `asleep`).
+        let compressed_before = path.num_compressed_items_after_first_item;
+        let mut changed = false;
 
         let mut is_first_item_processed = true;
         let mut remaining_velocity = belt_speed;
@@ -951,6 +1013,7 @@ impl World {
             remaining_velocity -= clamped_progress;
             path.items[idx].0 -= clamped_progress;
             path.spacing_to_first_item += clamped_progress;
+            changed |= clamped_progress != 0.0;
 
             if is_first_item_processed && path.items[idx].0 < 1e-7 {
                 // The velocity lost at the end: the acceptor's animation
@@ -967,6 +1030,7 @@ impl World {
                         excess_velocity,
                     )
                 {
+                    changed = true;
                     path.items.pop();
                     let behind = last_item_processed - 1;
                     if behind >= 0
@@ -1005,12 +1069,39 @@ impl World {
                 && acceptor != BoundAcceptor::None
                 && self.belt_call_acceptor(&mut path, id, acceptor, item, belt_speed, 0.0)
             {
+                changed = true;
                 path.items.pop();
                 path.num_compressed_items_after_first_item =
                     (path.num_compressed_items_after_first_item - 1).max(0);
             }
         }
+        changed |= path.num_compressed_items_after_first_item != compressed_before;
         self.belts.put(id, path);
+        if !changed && let Some(epoch) = self.belt_wait_epoch(acceptor) {
+            self.belts.asleep[id.index as usize] = epoch;
+        }
+    }
+
+    /// Wakes every belt path, so the next update runs them all: what the
+    /// tick did before paths could sleep (tests compare the two).
+    pub fn belt_wake_all(&mut self) {
+        self.belts.asleep.fill(AWAKE);
+    }
+
+    /// How many belt paths there are, how many carry items, and how many of
+    /// those sleep (for profiling).
+    pub fn belt_path_counts(&self) -> (usize, usize, usize) {
+        let mut with_items = 0;
+        let mut asleep = 0;
+        for &id in &self.belts.order {
+            if !self.belts.get(id).items.is_empty() {
+                with_items += 1;
+                if self.belts.asleep_on(id).is_some() {
+                    asleep += 1;
+                }
+            }
+        }
+        (self.belts.order.len(), with_items, asleep)
     }
 
     /// Debug helper: the path a belt entity belongs to.
