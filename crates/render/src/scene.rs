@@ -1229,11 +1229,8 @@ impl Frame<'_, '_, '_> {
             let Some(acceptor) = &entity.item_acceptor else {
                 continue;
             };
-            let Some(anims) = self.world.acceptor_animations.by_entity.get(&id) else {
-                continue;
-            };
             let sm = &entity.static_map;
-            for anim in anims {
+            for (progress, anim) in self.world.acceptor_animations.of(id) {
                 let slot = &acceptor.slots[anim.slot_index];
                 let real = sm.local_tile_to_world(slot.pos);
                 if real.x < tx0
@@ -1244,7 +1241,7 @@ impl Frame<'_, '_, '_> {
                     continue;
                 }
                 let fade = sm.local_direction_to_world(anim.direction).to_vector();
-                let shift = anim.anim_progress / 2.0 - 0.5;
+                let shift = progress / 2.0 - 0.5;
                 let x = (real.x as f64 - fade.x as f64 * shift + 0.5) as f32 * TILE_SIZE;
                 let y = (real.y as f64 - fade.y as f64 * shift + 0.5) as f32 * TILE_SIZE;
                 draws.push((anim.item, x, y));

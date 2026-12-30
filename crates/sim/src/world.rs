@@ -318,6 +318,7 @@ impl World {
         };
         self.map.remove_static_entity(bounds, layer);
         let entity = self.entities.unregister(building).expect("checked above");
+        self.acceptor_animations.by_entity.remove(&building);
         self.on_entity_destroyed(&entity);
     }
 

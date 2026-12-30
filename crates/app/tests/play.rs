@@ -1375,13 +1375,14 @@ fn items_slide_into_the_building_that_takes_them() {
     let mut seen = std::collections::HashSet::new();
     for _ in 0..60 * 8 {
         game.frame(FRAME);
-        for (id, anims) in &game.world.acceptor_animations.by_entity {
-            for a in anims {
+        let anims = &game.world.acceptor_animations;
+        for &id in anims.by_entity.keys() {
+            for (progress, a) in anims.of(id) {
                 // 0 right after an ejector hands over (it runs after the acceptors).
-                assert!((0.0..=1.0).contains(&a.anim_progress));
+                assert!((0.0..=1.0).contains(&progress));
                 assert_eq!(a.direction, Direction::Left, "from the left, locally");
             }
-            seen.insert(*id);
+            seen.insert(id);
         }
     }
     assert!(seen.contains(&direct), "from the miner's ejector");
