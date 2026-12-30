@@ -638,10 +638,7 @@ fn shrink(hidden: Option<[u32; 4]>, x: u32, y: u32) -> Option<[u32; 4]> {
 
 /// What is left of a box without its `hidden` part: up to four boxes that
 /// don't overlap.
-fn around(
-    [x0, y0, x1, y1]: [u32; 4],
-    hidden: Option<[u32; 4]>,
-) -> impl Iterator<Item = [u32; 4]> {
+fn around([x0, y0, x1, y1]: [u32; 4], hidden: Option<[u32; 4]>) -> impl Iterator<Item = [u32; 4]> {
     let [hx0, hy0, hx1, hy1] = match hidden {
         Some([a, b, c, d]) => [a.max(x0), b.max(y0), c.min(x1), d.min(y1)],
         None => [x0; 4],
