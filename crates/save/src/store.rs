@@ -722,8 +722,14 @@ impl SaveStore {
         mods: Vec<Value>,
     ) -> Result<()> {
         let now = now_ms();
-        let mut packer = Some(Packer::new(snapshot, now, mods));
+        // The packer is made in the first step too, away from the frame
+        // that saves: writing out the head is most of a small game's save.
+        let mut snapshot = Some((snapshot, mods));
+        let mut packer = None;
         self.write_game(internal_id, now, level, move || {
+            if let Some((snapshot, mods)) = snapshot.take() {
+                packer = Some(Packer::new(snapshot, now, mods));
+            }
             if packer.as_mut()?.step() {
                 return None;
             }

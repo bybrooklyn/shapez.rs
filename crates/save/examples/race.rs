@@ -199,6 +199,20 @@ fn run(file: &str, ticks: usize) {
         times[ticks * 99 / 100],
         times[ticks - 1]
     );
+    if let Some(n) = std::env::var("RACE_SAVES")
+        .ok()
+        .and_then(|n| n.parse::<usize>().ok())
+    {
+        let mut v = Vec::new();
+        for _ in 0..n {
+            let t = Instant::now();
+            store.save(&id, &world, &extras).expect("save");
+            v.push(ms(t));
+            store.flush().expect("flush");
+        }
+        v.sort_by(f64::total_cmp);
+        println!("saves: median {:.3} ms, best {:.3}", v[n / 2], v[0]);
+    }
     for _ in 0..3 {
         let t = Instant::now();
         store.save(&id, &world, &extras).expect("save");

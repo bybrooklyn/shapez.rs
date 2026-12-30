@@ -986,21 +986,7 @@ impl World {
 
     fn snapshot_with(&self, head: Value, numbers: Numbers) -> Snapshot {
         let slots = self.entities.slot_count();
-        let entities = in_parallel(slots.div_ceil(BLOCK_ENTITIES), slots, |i| {
-            let mut columns = EntityColumns::with_room();
-            let mut count = 0;
-            for e in self
-                .entities
-                .buildings_in(i * BLOCK_ENTITIES..slots.min((i + 1) * BLOCK_ENTITIES))
-            {
-                columns.put(e, numbers);
-                count += 1;
-            }
-            Block {
-                count,
-                bytes: columns.finish(),
-            }
-        });
+        let entity_blocks = slots.div_ceil(BLOCK_ENTITIES);
         // Where each block of paths starts.
         let ids = self.belts.path_ids();
         let mut starts = vec![0];
@@ -1016,17 +1002,38 @@ impl World {
             all_parts += n;
         }
         starts.push(ids.len());
-        let belt_paths = in_parallel(starts.len() - 1, all_parts, |i| {
-            let mut columns = PathColumns::default();
-            let ids = &ids[starts[i]..starts[i + 1]];
-            for id in ids {
-                columns.put(self.belts.get(*id), numbers);
-            }
-            Block {
-                count: ids.len() as u32,
-                bytes: columns.finish(),
+        // The buildings' blocks and the paths' in one go, so the threads
+        // are started once.
+        let mut blocks = in_parallel(entity_blocks + starts.len() - 1, slots + all_parts, |i| {
+            if i < entity_blocks {
+                let mut columns = EntityColumns::with_room();
+                let mut count = 0;
+                for e in self
+                    .entities
+                    .buildings_in(i * BLOCK_ENTITIES..slots.min((i + 1) * BLOCK_ENTITIES))
+                {
+                    columns.put(e, numbers);
+                    count += 1;
+                }
+                Block {
+                    count,
+                    bytes: columns.finish(),
+                }
+            } else {
+                let i = i - entity_blocks;
+                let mut columns = PathColumns::default();
+                let ids = &ids[starts[i]..starts[i + 1]];
+                for id in ids {
+                    columns.put(self.belts.get(*id), numbers);
+                }
+                Block {
+                    count: ids.len() as u32,
+                    bytes: columns.finish(),
+                }
             }
         });
+        let belt_paths = blocks.split_off(entity_blocks);
+        let entities = blocks;
         let some = |blocks: Vec<Block>| blocks.into_iter().filter(|b| b.count > 0).collect();
         Snapshot {
             head,
