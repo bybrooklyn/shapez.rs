@@ -111,7 +111,7 @@ impl ProductionAnalytics {
             entry
                 .back_mut()
                 .expect("always 100 slices")
-                .add(&shape.to_short_key(), 1);
+                .add(&shape.short_key(), 1);
         }
     }
 
@@ -135,7 +135,7 @@ impl ProductionAnalytics {
     /// last *finished* slice.
     pub fn current_shape_rate_raw(&self, source: DataSource, definition: &Shape) -> i64 {
         let slices = &self.history[source as usize];
-        slices[slices.len() - 2].get(&definition.to_short_key())
+        slices[slices.len() - 2].get(&definition.short_key())
     }
 
     /// `getPastShapeRate(dataSource, definition, historyOffset)`: the count

@@ -1590,13 +1590,17 @@ impl EntityManager {
             })
     }
 
-    /// Makes room for `n` more entities, of which so many have an ejector, a
-    /// processor, a storage, a tunnel and a miner, with an eighth on top for
-    /// what is built next: one more than fits doubles an array, and copies it.
-    pub(crate) fn reserve(&mut self, n: usize, parts: [usize; 5]) {
-        let spare = |n: usize| n + n / 8;
-        let n = spare(n);
-        let [ejectors, processors, storages, undergrounds, miners] = parts.map(spare);
+    /// Makes room for `n` more entities at once (a savegame's), of which so
+    /// many have an ejector, a processor, a storage, a tunnel and a miner;
+    /// the entities with an eighth on top for what is built next: growing
+    /// one by one doubles the array each time it fills, which copies it and
+    /// can leave it half empty.
+    pub(crate) fn reserve(
+        &mut self,
+        n: usize,
+        [ejectors, processors, storages, undergrounds, miners]: [usize; 5],
+    ) {
+        let n = n + n / 8;
         self.slots.reserve_exact(n);
         self.slot_uids.reserve_exact(n);
         self.slot_of.dense.reserve(n);

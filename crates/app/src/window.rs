@@ -625,7 +625,7 @@ fn refresh_hz(window: &Window) -> Option<f64> {
 /// Hands memory the allocator holds but no longer uses back to the system
 /// (glibc keeps it otherwise), and the pages of the built-in pictures and
 /// sounds that were read. Takes 1 to 5 ms, so only where a lot was freed.
-fn release_freed_memory() {
+pub(crate) fn release_freed_memory() {
     #[cfg(target_os = "linux")]
     Resources::release_embedded();
     #[cfg(all(target_os = "linux", target_env = "gnu"))]

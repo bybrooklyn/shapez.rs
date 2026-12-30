@@ -344,17 +344,13 @@ impl ItemProcessor {
             ProcessorType::Cutter | ProcessorType::CutterQuad => {
                 let input = shape(0);
                 // shapeActionCutHalf returns [right half, left half].
-                let parts: Vec<_> = if self.processor_type == ProcessorType::Cutter {
-                    vec![
-                        input.clone_filtered_by_quadrants(&[2, 3]),
-                        input.clone_filtered_by_quadrants(&[0, 1]),
-                    ]
+                let quadrants: &[&[usize]] = if self.processor_type == ProcessorType::Cutter {
+                    &[&[2, 3], &[0, 1]]
                 } else {
-                    (0..4)
-                        .map(|q| input.clone_filtered_by_quadrants(&[q]))
-                        .collect()
+                    &[&[0], &[1], &[2], &[3]]
                 };
-                for (i, part) in parts.into_iter().enumerate() {
+                for (i, include) in quadrants.iter().enumerate() {
+                    let part = input.clone_filtered_by_quadrants(include);
                     if part.is_entirely_empty() {
                         cleared_last_items.push(i);
                         continue;

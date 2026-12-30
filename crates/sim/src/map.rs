@@ -204,11 +204,17 @@ impl MapChunk {
 
     /// The tile's index in this chunk's arrays.
     fn tile(&self, world_x: i32, world_y: i32) -> usize {
+        let (lx, ly) = self.local(world_x, world_y);
+        tile_index(lx, ly)
+    }
+
+    /// The tile's local coordinates in this chunk.
+    fn local(&self, world_x: i32, world_y: i32) -> (usize, usize) {
         let lx = world_x - self.tile_x;
         let ly = world_y - self.tile_y;
         assert!((0..CHUNK_SIZE).contains(&lx), "local x out of chunk: {lx}");
         assert!((0..CHUNK_SIZE).contains(&ly), "local y out of chunk: {ly}");
-        tile_index(lx as usize, ly as usize)
+        (lx as usize, ly as usize)
     }
 
     /// `getLowerLayerFromWorldCoords`.
@@ -278,14 +284,14 @@ impl MapChunk {
     /// Puts an entity new to this chunk on tiles inside it; `false` if one
     /// is taken.
     fn fill_new(&mut self, entity: EntityId, tiles: TileRect, layer: Layer) -> bool {
-        let first = self.tile(tiles.x, tiles.y);
+        let (lx, ly) = self.local(tiles.x, tiles.y);
         let (grid, by_layer) = match layer {
             Layer::Regular => (&mut self.contents, &mut self.contained_regular),
             Layer::Wires => (&mut self.wire_contents, &mut self.contained_wires),
         };
-        for dx in 0..tiles.w as usize {
-            for dy in 0..tiles.h as usize {
-                let tile = first + tile_index(dx, dy);
+        for x in lx..lx + tiles.w as usize {
+            for y in ly..ly + tiles.h as usize {
+                let tile = tile_index(x, y);
                 if grid.get(tile).is_some() {
                     return false;
                 }
