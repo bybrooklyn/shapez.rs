@@ -72,6 +72,9 @@ struct Running {
     surface_ok: bool,
     /// The [`Shell::entered_at`] freed memory was last given back for.
     trimmed_for: Option<f64>,
+    /// When to give it back once more: the sounds are prepared on a thread
+    /// of their own, and a game's first seconds load what it shows.
+    trim_again: Option<Instant>,
     last_frame: Instant,
     /// `app.pageVisible`: false while the window is hidden, when frames stop
     /// and the 30 fps background ticker runs the game instead.
@@ -385,6 +388,7 @@ async fn start(window: Arc<Window>, options: WindowOptions) -> Result<Running, S
         },
         surface_ok: true,
         trimmed_for: None,
+        trim_again: None,
         last_frame: Instant::now(),
         visible: true,
         last_background: Instant::now(),
@@ -539,15 +543,44 @@ fn refresh_hz(window: &Window) -> Option<f64> {
 
 /// Hands memory the allocator holds but no longer uses back to the system
 /// (glibc keeps it otherwise), and the pages of the built-in pictures and
-/// sounds that were read.
+/// sounds that were read. Takes 1 to 5 ms, so only where a lot was freed.
 fn release_freed_memory() {
     #[cfg(target_os = "linux")]
     Resources::release_embedded();
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
-    // SAFETY: malloc_trim only returns free pages; it touches nothing in use.
+    release_arenas();
+}
+
+/// `malloc_trim`, for every thread's part of the heap. glibc gives each
+/// thread an arena of its own, and `malloc_trim` leaves the free end of all
+/// but the main one alone: what the threads that read a savegame had used
+/// stayed (38 MB after a factory of 100,000 buildings). An arena gives its
+/// end back when a block of 64 KB or more is freed in it, so as many threads
+/// as may have worked each take up one of the arenas left behind and free
+/// one there.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn release_arenas() {
+    use std::sync::Barrier;
+    // Under `M_MMAP_THRESHOLD` (128 KB at first), so it comes from the arena.
+    const BLOCK: usize = 100 << 10;
+    // SAFETY: these only set when free memory is given back and return free
+    // pages; they touch nothing in use.
     unsafe {
+        libc::mallopt(libc::M_TRIM_THRESHOLD, 1 << 20);
         libc::malloc_trim(0);
     }
+    let threads = 2 * std::thread::available_parallelism().map_or(1, |n| n.get());
+    let barrier = Barrier::new(threads);
+    std::thread::scope(|scope| {
+        for _ in 0..threads {
+            scope.spawn(|| {
+                // All at once, so that no two get the same arena.
+                let block = std::hint::black_box(vec![0u8; BLOCK]);
+                barrier.wait();
+                drop(block);
+            });
+        }
+    });
 }
 
 /// `AnimationFrame`: a gap over a second (a stall, a hidden window) counts
@@ -670,6 +703,10 @@ impl Running {
         let entered = self.shell.entered_at();
         if large || self.trimmed_for != Some(entered) {
             self.trimmed_for = Some(entered);
+            self.trim_again = Some(now + Duration::from_secs(3));
+            release_freed_memory();
+        } else if self.trim_again.is_some_and(|at| now >= at) {
+            self.trim_again = None;
             release_freed_memory();
         }
         if let Some(export) = self.shell.take_export() {
