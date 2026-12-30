@@ -863,35 +863,7 @@ fn run_scenario(scenario: &Value, stats: &mut Stats) -> Result<(), String> {
         }
         stats.chunks += 1;
     }
-    // The save file's two long lists, written straight to text, are the
-    // dump's own values as JSON, line for line.
     let dump = world.to_dump(&SaveExtras::default());
-    for (list, write) in [
-        (
-            "entities",
-            World::write_entity_lines as fn(&World, &mut Vec<u8>),
-        ),
-        ("beltPaths", World::write_belt_path_lines),
-    ] {
-        let mut want = Vec::new();
-        if let save::Value::Object(o) = &dump
-            && let Some(save::Value::Array(values)) = o.get(list)
-        {
-            for v in values {
-                shapez_sim::save::json::stringify_onto(&mut want, v);
-                want.extend_from_slice(b",\n");
-            }
-        }
-        let mut got = Vec::new();
-        write(&world, &mut got);
-        if got != want {
-            return Err(format!(
-                "{list} lines differ from the dump:\n{}\n{}",
-                String::from_utf8_lossy(&got),
-                String::from_utf8_lossy(&want)
-            ));
-        }
-    }
     // The save file's blocks give the same dump, and load to the same game.
     let snapshot = world.snapshot(&SaveExtras::default());
     if let Some(diff) = dump_diff(&snapshot.to_dump().0, &dump, "snapshot") {

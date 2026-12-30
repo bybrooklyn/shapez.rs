@@ -205,7 +205,7 @@ impl ItemTable {
             match item {
                 Item::Shape(shape) => {
                     out.push(b's');
-                    shape.write_short_key(&mut out);
+                    out.extend_from_slice(shape.to_short_key().as_bytes());
                 }
                 Item::Color(color) => {
                     out.push(b'c');
