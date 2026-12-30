@@ -375,15 +375,17 @@ the rest of its work, done in steps of at most 0.2 ms over the next frames:
 | Side | Buildings | Pause, before | After | The rest | Loading |
 |---|---|---|---|---|---|
 | 30 | 29,100 | 17 ms | 2 to 4 ms | 1 to 3 ms | 15 to 27 ms |
-| 60 | 116,400 | 64 ms | 5 ms | 3 ms | 50 ms |
-| 100 | 323,333 | 180 ms | 15 ms | 8 ms | 142 ms |
+| 60 | 116,400 | 64 ms | 6 ms (the first 14) | 3 ms | 61 ms |
+| 100 | 323,333 | 180 ms | 15 ms | 8 ms | 164 ms |
 
 Where the time goes now: the pause is mostly walking the entities in
 memory (80 ns each on one core), and a load is mostly first touches of new
 memory, so both shrink with `Entity` and `MapChunk`. The ring buffer
 commit, which keeps ejector slots and charges in place, made loads 7 to 30%
 slower (39 to 44 ms on their factory, side by side) and left the pause as
-it was; the browser figures are from just before it.
+it was. fc10a35 changed neither. Another go an hour later, on a busier
+machine, gave 3.4 ms and 47 ms for their factory; the machine varies by
+about that much.
 
 ## Smoothness: why upstream felt more fluid
 
