@@ -191,30 +191,30 @@ itself allocates is roughly 10 MB.
 Four points at 1280x720 on one X display, nothing else running, with
 Flyns157/Shapez.rust 0.8.0 (commit e142bbf, built with its own release
 profile) at the same points: the main menu, a new game, and its own square
-factories of 9,936 and 99,936 buildings. PSS of the whole process 9 seconds
-after each opens, medians of three runs of Shapez.rust and of two or three
-of ours ("before" is 98f20c7, "after" this branch with the drawing and
-browser work, 3791291). This machine has no graphics card, so both draw
-through lavapipe.
+factories of 9,936 and 99,936 buildings. Each opened from its main menu with
+the mouse. PSS of the whole process 9 seconds later, medians of three runs
+of Shapez.rust and of two or three of ours ("before" is 98f20c7, "after"
+this branch with all of round four up to e4beb0e). This machine has no
+graphics card, so both draw through lavapipe.
 
 | Whole process | Before | After | Shapez.rust |
 |---|---|---|---|
-| Main menu | 249 MB | 187 MB | 437 MB |
-| New game | 247 MB | 181 MB | 453 MB |
-| 9,936 buildings | 261 MB | 188 MB | 632 MB |
-| 99,936 buildings | 365 MB | 238 MB | 694 MB |
+| Main menu | 249 MB | 188 MB | 437 MB |
+| New game | 262 MB | 191 MB | 453 MB |
+| 9,936 buildings | 291 MB | 195 MB | 632 MB |
+| 99,936 buildings | 388 MB | 226 MB | 694 MB |
 
-Most of ours is the software driver: about 75 MB of its libraries and 59 to
-68 MB of "video memory" kept in RAM (100 to 114 before). Without those two:
+Most of ours is the software driver: about 75 MB of its libraries and 68 MB
+of "video memory" kept in RAM (114 before). Without those two:
 
 | Without the driver's libraries and video memory | Before | After | Shapez.rust |
 |---|---|---|---|
 | Main menu | 60 MB | 46 MB | 255 MB |
-| New game | 72 MB | 46 MB | 271 MB |
-| 9,936 buildings | 86 MB | 52 MB | 432 MB |
-| 99,936 buildings | 190 MB | 102 MB | 493 MB |
+| New game | 75 MB | 49 MB | 271 MB |
+| 9,936 buildings | 103 MB | 53 MB | 432 MB |
+| 99,936 buildings | 200 MB | 84 MB | 493 MB |
 
-Of the 46 MB of a new game, about 18 are lavapipe's own setup on the heap,
+Of the 49 MB of a new game, about 18 are lavapipe's own setup on the heap,
 12 the program's pages, 8 the system's libraries, and the rest the game's
 data, fonts and sounds. A real card's driver has its own share in place of
 lavapipe's; that isn't measured here. What the game asks a card for is
@@ -228,20 +228,17 @@ memory of its own):
 
 In a browser tab (Chrome for Testing 161, WebGL 2), the module's own memory,
 which a page never gives back, and the tab's process, medians of two runs.
-"Joined" is this branch merged with `duet/round-four-saves` (857008a), whose
-saves load without their text, and `duet/round-four-web-kgnzym` (3ee158e),
-whose sprites come packed:
+The factory is opened from each game's own save; ours from an older text
+save, as a player's first visit after the update would, takes 149 / 290 MB.
 
-| Module / tab | Before | After | Joined | Shapez.rust |
-|---|---|---|---|---|
-| Main menu | 66 / 183 MB | 38 / 148 MB | 31 / 137 MB | 68 / 294 MB |
-| New game | 89 / 228 MB | 38 / 171 MB | 32 / 158 MB | 99 / 339 MB |
-| 99,936 buildings, text save | 359 / 475 MB | 188 / 316 MB | 165 / 307 MB | |
-| 99,936 buildings, own save | | | 76 / 204 MB | 181 / 416 MB |
+| Module / tab | Before | After | Shapez.rust |
+|---|---|---|---|
+| Main menu | 66 / 183 MB | 32 / 132 MB | 68 / 294 MB |
+| New game | 89 / 228 MB | 31 / 160 MB | 99 / 339 MB |
+| 99,936 buildings | 359 / 475 MB | 58 / 185 MB | 181 / 416 MB |
 
-The browser's graphics process is about level: 230 to 250 MB for ours and
-256 to 283 for Shapez.rust on the menu and in a new game. In the factory
-ours is the larger, 314 to 333 MB to its 283.
+The browser's graphics process takes 238 to 251 MB for ours at all three,
+256 to 283 for Shapez.rust.
 
 What changed:
 
@@ -255,6 +252,9 @@ What changed:
 - **Starting** sends the sprites to the card a couple of megabytes at a
   time, never all at once (peak heap 78 to 51 MB before they came packed),
   and in a page cuts them out of their picture as they go.
+- **Opening a game** drops what the menu had in the texture, which doubled
+  it for good (43 MB) on the way into every game. On OpenGL and WebGL the
+  old texture stayed as well, held by the framebuffer wgpu copies through.
 - **Freed memory** goes back to the system from every thread's part of the
   heap: `malloc_trim` leaves the free end of all but the main one.
 - **Tutorial animations** keep only the pixels that change from frame to
@@ -263,23 +263,19 @@ What changed:
 - **In the browser** a picture fetched after the start is held while it is
   decoded, and not for the rest of the visit.
 
-What it cost: ticks come out the same or a little quicker (`--bench`, two
-rounds of nine: 0.299 and 0.287 ms before these commits, 0.291 and 0.280
-after), and starting is faster (menu 0.31 to 0.26 s, the 99,936-building
-factory 0.50 to 0.45 s). Frames take what they did in every part of
-`frame_profile --gpu` but one: the first time the map overview fills the
-texture and it doubles, a single frame takes about 48 ms where the slowest
-took 12 to 24. That copy is lavapipe's work here; a card does it itself,
-which isn't measured. All of this was timed on d0164fe, before the browser
-work came in.
+What it cost: against duet/round-four without these commits (790a73b), ticks
+are the same or a little quicker (`--bench`, two rounds of nine: 0.283 and
+0.275 ms without, 0.275 and 0.273 with) and starting is faster (menu 0.19 to
+0.16 s, the 99,936-building factory 0.37 to 0.34 s). Frames take what they
+did in every part of `frame_profile --gpu` but one: the first time the map
+overview fills the texture and it doubles, a single frame takes about 48 ms
+where the slowest took 12 to 24. That copy is lavapipe's work here; a card
+does it itself, which isn't measured.
 
-Still behind: the simulation alone. 99,936 buildings take 57 MB of it (160
-at 98f20c7), Shapez.rust's about 39. 35 MB is the entity list, 304 bytes a
-building, most of it empty places for parts few buildings have: miners (64
-bytes), tunnels (56) and everything for wires (about 110). In tables of
-their own, as ejectors and processors are now, an entity would be about 80
-bytes, about 20 MB less here (calculated, not built). Boxing miners and
-tunnels instead made ticks 10% slower when it was tried (above).
+The simulation alone, 99,936 buildings with nothing drawn, takes 38 MB, from
+about 160 at 98f20c7: 80 bytes a building since 01e30b2, and the rest its
+belts' items, tables and map. Shapez.rust's takes 43 (39 of it the
+factory's).
 
 ## December 27: the browser download and weaker machines
 

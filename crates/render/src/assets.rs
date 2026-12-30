@@ -846,7 +846,7 @@ impl Assets {
     /// Empties the atlas's dynamic part and every cache of regions in it
     /// (shapes and both glyph caches), which would otherwise point at
     /// slots now holding something else.
-    fn reset_dynamic(&mut self) {
+    pub fn reset_dynamic(&mut self) {
         self.atlas.reset_dynamic();
         self.shapes.clear();
         self.last_shape = None;
