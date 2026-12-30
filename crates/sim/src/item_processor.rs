@@ -396,6 +396,15 @@ impl World {
             let id = self.entities.with(crate::entity::Component::ItemProcessor)[i];
             let entity = self.entities.get_mut(id).expect("listed above");
             let processor = entity.item_processor.as_mut().expect("listed above");
+            // Nothing charging, nothing to eject, nothing in: nothing to do
+            // (`can_process` needs an input either way).
+            if processor.ongoing_charges.is_empty()
+                && processor.queued_ejects.is_empty()
+                && processor.input_count == 0
+                && processor.inputs_per_charge > 0
+            {
+                continue;
+            }
 
             if let Some(current) = processor.ongoing_charges.first_mut() {
                 if current.remaining_time > 0.0 {

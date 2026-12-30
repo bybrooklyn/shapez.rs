@@ -78,6 +78,23 @@ pub struct BeltPath {
     pub bound_acceptor: BoundAcceptor,
 }
 
+/// `BeltPath.tryAcceptItem` on a path's items and its spacing to the first.
+fn accept_into(
+    items: &mut Vec<(f64, Item)>,
+    spacing_to_first_item: &mut f64,
+    item: Item,
+    belt_progress_per_tick: f64,
+) -> bool {
+    if *spacing_to_first_item >= ITEM_SPACING_ON_BELTS {
+        let max_progress = js_max(0.0, *spacing_to_first_item - ITEM_SPACING_ON_BELTS);
+        let initial_progress = js_min(max_progress, belt_progress_per_tick);
+        items.insert(0, (*spacing_to_first_item - initial_progress, item));
+        *spacing_to_first_item = initial_progress;
+        return true;
+    }
+    false
+}
+
 /// Computes the belt length of every entity in `ids`.
 fn belt_length(entities: &EntityManager, id: EntityId) -> f64 {
     entities.belt(id).effective_length_tiles()
@@ -181,15 +198,12 @@ impl BeltPath {
     /// `tryAcceptItem(item)`. `belt_progress_per_tick` is
     /// `beltBaseSpeed * deltaSeconds * itemSpacingOnBelts`.
     pub fn try_accept_item(&mut self, item: Item, belt_progress_per_tick: f64) -> bool {
-        if self.spacing_to_first_item >= ITEM_SPACING_ON_BELTS {
-            let max_progress = js_max(0.0, self.spacing_to_first_item - ITEM_SPACING_ON_BELTS);
-            let initial_progress = js_min(max_progress, belt_progress_per_tick);
-            self.items
-                .insert(0, (self.spacing_to_first_item - initial_progress, item));
-            self.spacing_to_first_item = initial_progress;
-            return true;
-        }
-        false
+        accept_into(
+            &mut self.items,
+            &mut self.spacing_to_first_item,
+            item,
+            belt_progress_per_tick,
+        )
     }
 
     /// `onPathChanged()` / `onSurroundingsChanged()`.
@@ -924,12 +938,14 @@ impl World {
             .then_some(processor.input_epoch.0)
     }
 
-    /// Offers `item` to a bound acceptor. `current` is the path being updated
-    /// (checked out of the slab), so a loop accepting into itself mutates it
-    /// in place exactly like upstream.
+    /// Offers `item` to a bound acceptor. The path being updated (`current`)
+    /// lends its items and spacing, so a loop accepting into itself changes
+    /// them in place exactly like upstream.
+    #[allow(clippy::too_many_arguments)]
     fn belt_call_acceptor(
         &mut self,
-        current: &mut BeltPath,
+        current_items: &mut Vec<(f64, Item)>,
+        current_spacing: &mut f64,
         current_id: PathId,
         acceptor: BoundAcceptor,
         item: Item,
@@ -948,7 +964,7 @@ impl World {
                     panic!("belt has no path");
                 };
                 if path == current_id {
-                    current.try_accept_item(item, belt_progress_per_tick)
+                    accept_into(current_items, current_spacing, item, belt_progress_per_tick)
                 } else {
                     let accepted = self
                         .belts
@@ -980,30 +996,34 @@ impl World {
         }
     }
 
-    /// `BeltPath.update()` for one path.
+    /// `BeltPath.update()` for one path. Its items are lent out of the slab
+    /// for the update rather than the whole path moved out and back.
     fn belt_update_path(&mut self, id: PathId, belt_speed: f64) {
-        if self.belts.get(id).items.is_empty() {
+        self.belts.wake(id);
+        let path = self.belts.get_mut_quiet(id);
+        if path.items.is_empty() {
             return;
         }
-        let mut path = self.belts.take(id);
+        let mut items = std::mem::take(&mut path.items);
+        let mut spacing = path.spacing_to_first_item;
+        let mut compressed = path.num_compressed_items_after_first_item;
         let acceptor = path.bound_acceptor;
         // Whether this update changes the path at all (see `asleep`).
-        let compressed_before = path.num_compressed_items_after_first_item;
+        let compressed_before = compressed;
         let mut changed = false;
 
         let mut is_first_item_processed = true;
         let mut remaining_velocity = belt_speed;
-        let mut last_item_processed: i64 = path.items.len() as i64 - 1;
+        let mut last_item_processed: i64 = items.len() as i64 - 1;
 
         while last_item_processed >= 0 {
             let idx = last_item_processed as usize;
-            let minimum_spacing = if last_item_processed == path.items.len() as i64 - 1 {
+            let minimum_spacing = if last_item_processed == items.len() as i64 - 1 {
                 0.0
             } else {
                 ITEM_SPACING_ON_BELTS
             };
-
-            let mut clamped_progress = path.items[idx].0 - minimum_spacing;
+            let mut clamped_progress = items[idx].0 - minimum_spacing;
             if remaining_velocity < clamped_progress {
                 clamped_progress = remaining_velocity;
             }
@@ -1011,18 +1031,19 @@ impl World {
                 clamped_progress = 0.0;
             }
             remaining_velocity -= clamped_progress;
-            path.items[idx].0 -= clamped_progress;
-            path.spacing_to_first_item += clamped_progress;
+            items[idx].0 -= clamped_progress;
+            spacing += clamped_progress;
             changed |= clamped_progress != 0.0;
 
-            if is_first_item_processed && path.items[idx].0 < 1e-7 {
+            if is_first_item_processed && items[idx].0 < 1e-7 {
                 // The velocity lost at the end: the acceptor's animation
                 // starts that much later.
                 let excess_velocity = belt_speed - clamped_progress;
-                let item = path.items[idx].1;
+                let item = items[idx].1;
                 if acceptor != BoundAcceptor::None
                     && self.belt_call_acceptor(
-                        &mut path,
+                        &mut items,
+                        &mut spacing,
                         id,
                         acceptor,
                         item,
@@ -1031,26 +1052,21 @@ impl World {
                     )
                 {
                     changed = true;
-                    path.items.pop();
+                    items.pop();
                     let behind = last_item_processed - 1;
-                    if behind >= 0
-                        && (behind as usize) < path.items.len()
-                        && path.num_compressed_items_after_first_item > 0
-                    {
+                    if behind >= 0 && (behind as usize) < items.len() && compressed > 0 {
                         let b = behind as usize;
-                        let fixup_progress =
-                            js_max(0.0, js_min(remaining_velocity, path.items[b].0));
-                        path.items[b].0 -= fixup_progress;
+                        let fixup_progress = js_max(0.0, js_min(remaining_velocity, items[b].0));
+                        items[b].0 -= fixup_progress;
                         remaining_velocity -= fixup_progress;
-                        path.spacing_to_first_item += fixup_progress;
+                        spacing += fixup_progress;
                     }
-                    path.num_compressed_items_after_first_item =
-                        (path.num_compressed_items_after_first_item - 1).max(0);
+                    compressed = (compressed - 1).max(0);
                 }
             }
 
             if is_first_item_processed {
-                last_item_processed -= path.num_compressed_items_after_first_item;
+                last_item_processed -= compressed;
             }
             is_first_item_processed = false;
             if remaining_velocity < 1e-7 {
@@ -1059,24 +1075,33 @@ impl World {
             last_item_processed -= 1;
         }
 
-        path.num_compressed_items_after_first_item = path
-            .num_compressed_items_after_first_item
-            .max(path.items.len() as i64 - 2 - last_item_processed)
+        compressed = compressed
+            .max(items.len() as i64 - 2 - last_item_processed)
             .max(0);
 
-        if let Some(&(distance, item)) = path.items.last() {
+        if let Some(&(distance, item)) = items.last() {
             if distance == 0.0
                 && acceptor != BoundAcceptor::None
-                && self.belt_call_acceptor(&mut path, id, acceptor, item, belt_speed, 0.0)
+                && self.belt_call_acceptor(
+                    &mut items,
+                    &mut spacing,
+                    id,
+                    acceptor,
+                    item,
+                    belt_speed,
+                    0.0,
+                )
             {
                 changed = true;
-                path.items.pop();
-                path.num_compressed_items_after_first_item =
-                    (path.num_compressed_items_after_first_item - 1).max(0);
+                items.pop();
+                compressed = (compressed - 1).max(0);
             }
         }
-        changed |= path.num_compressed_items_after_first_item != compressed_before;
-        self.belts.put(id, path);
+        changed |= compressed != compressed_before;
+        let path = self.belts.get_mut_quiet(id);
+        path.items = items;
+        path.spacing_to_first_item = spacing;
+        path.num_compressed_items_after_first_item = compressed;
         if !changed && let Some(epoch) = self.belt_wait_epoch(acceptor) {
             self.belts.asleep[id.index as usize] = epoch;
         }

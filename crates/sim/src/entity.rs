@@ -223,6 +223,9 @@ pub struct ItemEjector {
 }
 
 impl ItemEjector {
+    /// The most slots a building ejects from (the quad cutter's four).
+    pub const MAX_SLOTS: usize = 4;
+
     /// `new ItemEjectorComponent({ slots })`.
     pub fn new(layout: &[SlotPos]) -> ItemEjector {
         let mut e = ItemEjector::default();
@@ -232,6 +235,11 @@ impl ItemEjector {
 
     /// `setSlots(slots)`: replaces the layout and resets all slot state.
     pub fn set_slots(&mut self, layout: &[SlotPos]) {
+        assert!(
+            layout.len() <= Self::MAX_SLOTS,
+            "an ejector has at most {} slots",
+            Self::MAX_SLOTS
+        );
         self.slots = layout
             .iter()
             .map(|s| EjectorSlot {
