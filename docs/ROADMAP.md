@@ -343,6 +343,8 @@ continue. What upstream has that this build lacks is listed in `PARITY.md`.
    buildings); an autosave there holds a frame about 8 ms on 4 cores
    (December 30), 15 ms in a browser page, which has no threads.
    A building takes about 800 bytes. Figures in PERFORMANCE.md.
+   Drawing raced against the other Rust port (December 30,
+   `tools/race/`); not yet on a real graphics card.
 8. **The browser** — played in Chrome and WebKit (December 28); Firefox
    untried. Phones held upright cut the main menu off at the sides, as
    upstream's did; a touch layout would be a design change.

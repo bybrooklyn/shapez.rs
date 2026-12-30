@@ -235,9 +235,22 @@ const REGISTRY: &[(u32, MetaBuilding, Variant, u8)] = &[
     (64, MetaBuilding::Block, Variant::Default, 0),
 ];
 
+/// Where each code is in [`REGISTRY`] (255: nowhere).
+const REGISTRY_INDEX: [u8; 65] = {
+    let mut index = [u8::MAX; 65];
+    let mut i = 0;
+    while i < REGISTRY.len() {
+        index[REGISTRY[i].0 as usize] = i as u8;
+        i += 1;
+    }
+    index
+};
+
 /// `getBuildingDataFromCode(code)`, or `None` for a code no building has.
+#[inline]
 pub fn try_building_data(code: BuildingCode) -> Option<BuildingData> {
-    let &(_, meta, variant, rotation_variant) = REGISTRY.iter().find(|(c, ..)| *c == code.0)?;
+    let index = *REGISTRY_INDEX.get(code.0 as usize)?;
+    let &(_, meta, variant, rotation_variant) = REGISTRY.get(index as usize)?;
     Some(BuildingData {
         meta,
         variant,
@@ -247,17 +260,9 @@ pub fn try_building_data(code: BuildingCode) -> Option<BuildingData> {
 }
 
 /// `getBuildingDataFromCode(code)`. Panics on unknown codes (upstream asserts).
+#[inline]
 pub fn building_data(code: BuildingCode) -> BuildingData {
-    let &(_, meta, variant, rotation_variant) = REGISTRY
-        .iter()
-        .find(|(c, ..)| *c == code.0)
-        .unwrap_or_else(|| panic!("Invalid building code: {}", code.0));
-    BuildingData {
-        meta,
-        variant,
-        rotation_variant,
-        tile_size: meta.dimensions(variant),
-    }
+    try_building_data(code).unwrap_or_else(|| panic!("Invalid building code: {}", code.0))
 }
 
 /// `getCodeFromBuildingData(metaBuilding, variant, rotationVariant)`.

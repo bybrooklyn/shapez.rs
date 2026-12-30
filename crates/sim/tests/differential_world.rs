@@ -30,7 +30,8 @@ use shapez_sim::geometry::{Rotation, TileRect, TileVec};
 use shapez_sim::item::Item;
 use shapez_sim::item_processor::OutItem;
 use shapez_sim::levels::{REGULAR_MODE_LEVELS, UpgradeId, upgrades};
-use shapez_sim::map::Layer;
+use shapez_sim::map::MapChunk;
+use shapez_sim::map::{Layer, MapChunk};
 use shapez_sim::save::{self, SaveExtras, msgpack};
 use shapez_sim::{Color, Improvements, MapResource, MetaBuilding, Shape, Variant, World};
 
@@ -879,9 +880,7 @@ fn run_scenario(scenario: &Value, stats: &mut Stats) -> Result<(), String> {
                     b.tick();
                 }
                 let all = |w: &World| format!("{:?} {:?} {:?}", w.entities, w.belts, w.wires);
-                if all(&a) != all(&b)
-                    || format!("{:?}", a.map.chunks()) != format!("{:?}", b.map.chunks())
-                {
+                if all(&a) != all(&b) || !same_chunks(a.map.chunks(), b.map.chunks()) {
                     return Err(format!("the snapshot's game differs after {ticks} ticks"));
                 }
             }
@@ -898,6 +897,19 @@ fn run_scenario(scenario: &Value, stats: &mut Stats) -> Result<(), String> {
     }
     stats.scenarios += 1;
     Ok(())
+}
+
+/// Whether two maps' chunks are the same in everything but their stamps,
+/// which no two chunks share.
+fn same_chunks(a: &[MapChunk], b: &[MapChunk]) -> bool {
+    let all = |chunk: &MapChunk| {
+        let text = format!("{chunk:?}");
+        let end = format!(", stamp: {} }}", chunk.stamp());
+        text.strip_suffix(&end)
+            .expect("stamp comes last")
+            .to_owned()
+    };
+    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| all(a) == all(b))
 }
 
 fn run_fixture(name: &str) -> Stats {

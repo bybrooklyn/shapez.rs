@@ -3,7 +3,7 @@
 
 use crate::atlas::Upload;
 use crate::camera::Camera;
-use crate::draw::{DrawList, Instance};
+use crate::draw::{DrawList, Instance, NEAREST};
 use crate::image::Image;
 
 /// A wgpu device and queue.
@@ -148,7 +148,12 @@ struct Globals {
 
 /// The sprite batch: one pipeline, one atlas texture, one instance buffer.
 pub struct SpriteRenderer {
-    pipeline: wgpu::RenderPipeline,
+    /// Draws the smoothed sprites, and the crisp ones ([`NEAREST`]).
+    smooth: wgpu::RenderPipeline,
+    crisp: wgpu::RenderPipeline,
+    /// The runs of either kind in the list being drawn: where each ends,
+    /// and whether it is crisp.
+    runs: Vec<(usize, bool)>,
     bind_group: wgpu::BindGroup,
     texture: wgpu::Texture,
     uniforms: wgpu::Buffer,
@@ -563,6 +568,102 @@ fn sprite_box(inst: &Instance, camera: &Camera, scale: f32) -> [f32; 4] {
     [x - ex, y - ey, x + ex, y + ey]
 }
 
+/// The color of a list that starts by filling the whole frame with one.
+fn background(list: &DrawList, camera: &Camera, scale: f32, size: [u32; 2]) -> Option<[f64; 4]> {
+    let first = list.instances.first()?;
+    let covers = |inst: &Instance| {
+        // `sprite_box` is a pixel larger each way.
+        let [x0, y0, x1, y1] = sprite_box(inst, camera, scale);
+        let near = 0.01;
+        x0 + 1.0 <= near
+            && y0 + 1.0 <= near
+            && x1 - 1.0 >= size[0] as f32 - near
+            && y1 - 1.0 >= size[1] as f32 - near
+    };
+    let plain = Some(first.uv) == list.white.map(|w| w.uv)
+        && first.color[3] == 1.0
+        && first.rotation == [1.0, 0.0]
+        && first.flags >> 1 == 0
+        // Something blurred under it would be the clear color.
+        && list.backdrop_blurs.first().is_none_or(|b| b.at > 0);
+    (plain && covers(first)).then(|| first.color.map(f64::from))
+}
+
+/// The first big opaque box drawn after `at` (a dialog's sheet): its place
+/// in the list and the whole pixels it covers, where nothing drawn before
+/// it shows.
+fn sheet(
+    list: &DrawList,
+    at: usize,
+    camera: &Camera,
+    scale: f32,
+    size: [u32; 2],
+) -> Option<(usize, [u32; 4])> {
+    let white = list.white?.uv;
+    (list.instances.iter().enumerate())
+        .skip(at)
+        // A sheet follows its backdrop closely.
+        .take(64)
+        .filter(|(_, inst)| {
+            inst.uv == white
+                && inst.color[3] == 1.0
+                && inst.rotation == [1.0, 0.0]
+                && inst.flags >> 1 == 0
+        })
+        .map(|(i, inst)| {
+            // `sprite_box` is a pixel larger each way; the pixels whose
+            // centers the rest surely covers are at most half in from it.
+            let [x0, y0, x1, y1] = sprite_box(inst, camera, scale);
+            let whole = |v: f32, most: u32| v.clamp(0.0, most as f32) as u32;
+            let covered = [
+                whole((x0 + 1.0).ceil(), size[0]),
+                whole((y0 + 1.0).ceil(), size[1]),
+                whole((x1 - 1.0).floor(), size[0]),
+                whole((y1 - 1.0).floor(), size[1]),
+            ];
+            (i, covered)
+        })
+        .find(|(_, [x0, y0, x1, y1])| {
+            let area = x1.saturating_sub(*x0) as u64 * y1.saturating_sub(*y0) as u64;
+            area * 8 >= size[0] as u64 * size[1] as u64
+        })
+}
+
+/// `hidden` cut by `x` pixels left and right and `y` above and below.
+fn shrink(hidden: Option<[u32; 4]>, x: u32, y: u32) -> Option<[u32; 4]> {
+    let [x0, y0, x1, y1] = hidden?;
+    let r = [x0 + x, y0 + y, x1.saturating_sub(x), y1.saturating_sub(y)];
+    (r[0] < r[2] && r[1] < r[3]).then_some(r)
+}
+
+/// What is left of a box without its `hidden` part: up to four boxes that
+/// don't overlap.
+fn around([x0, y0, x1, y1]: [u32; 4], hidden: Option<[u32; 4]>) -> impl Iterator<Item = [u32; 4]> {
+    let [hx0, hy0, hx1, hy1] = match hidden {
+        Some([a, b, c, d]) => [a.max(x0), b.max(y0), c.min(x1), d.min(y1)],
+        None => [x0; 4],
+    };
+    let boxes = if hx0 < hx1 && hy0 < hy1 {
+        [
+            [x0, y0, x1, hy0],
+            [x0, hy0, hx0, hy1],
+            [hx1, hy0, x1, hy1],
+            [x0, hy1, x1, y1],
+        ]
+    } else {
+        [[x0, y0, x1, y1], [0; 4], [0; 4], [0; 4]]
+    };
+    boxes.into_iter().filter(|b| b[0] < b[2] && b[1] < b[3])
+}
+
+/// Draws the pass's triangle in every box of [`around`].
+fn draw_around(pass: &mut wgpu::RenderPass<'_>, outer: [u32; 4], hidden: Option<[u32; 4]>) {
+    for [x0, y0, x1, y1] in around(outer, hidden) {
+        pass.set_scissor_rect(x0, y0, x1 - x0, y1 - y0);
+        pass.draw(0..3, 0..1);
+    }
+}
+
 /// The box around every sprite of `now` that differs from the same one in
 /// `before` (the bytes of last frame's list) or is drawn from an atlas
 /// area in `uploaded` (written since), where it was and where it is;
@@ -785,39 +886,43 @@ impl SpriteRenderer {
             0 => Float32x2, 1 => Float32x2, 2 => Float32x2,
             3 => Float32x4, 4 => Float32x4, 5 => Uint32
         ];
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("sprite"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                compilation_options: Default::default(),
-                buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: size_of::<Instance>() as u64,
-                    step_mode: wgpu::VertexStepMode::Instance,
-                    attributes: &attributes,
-                })],
-            },
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format,
-                    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
+        let pipeline = |entry: &str| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(entry),
+                layout: Some(&pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_main"),
+                    compilation_options: Default::default(),
+                    buffers: &[Some(wgpu::VertexBufferLayout {
+                        array_stride: size_of::<Instance>() as u64,
+                        step_mode: wgpu::VertexStepMode::Instance,
+                        attributes: &attributes,
+                    })],
+                },
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some(entry),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format,
+                        blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
         let capacity = 4096;
         let instances = Self::instance_buffer(device, capacity);
         SpriteRenderer {
-            pipeline,
+            smooth: pipeline("fs_smooth"),
+            crisp: pipeline("fs_crisp"),
+            runs: Vec::new(),
             bind_group,
             texture,
             uniforms,
@@ -922,13 +1027,27 @@ impl SpriteRenderer {
             gpu.queue
                 .write_buffer(&self.instances, 0, bytemuck::cast_slice(&list.instances));
         }
+        self.runs.clear();
+        for (i, inst) in list.instances.iter().enumerate() {
+            let crisp = inst.flags & NEAREST != 0;
+            match self.runs.last_mut() {
+                Some((end, kind)) if *kind == crisp => *end = i + 1,
+                _ => self.runs.push((i + 1, crisp)),
+            }
+        }
+        // The world starts with its background over the whole frame: cleared
+        // to instead, which costs a graphics card next to nothing.
+        let scale = size[0] as f32 / vw.max(1.0);
+        let (clear, skip) = match background(list, camera, scale, size) {
+            Some(color) => (color, 1),
+            None => (clear, 0),
+        };
         if list.backdrop_blurs.is_empty() {
             let mut pass = color_pass(encoder, "sprites", target, Some(clear));
-            self.sprites(&mut pass, 0, list.instances.len());
+            self.sprites(&mut pass, skip, list.instances.len());
             return;
         }
         // With blurs, the frame is drawn offscreen so it can be read back.
-        let scale = size[0] as f32 / vw.max(1.0);
         let blurs = &list.backdrop_blurs[..list.backdrop_blurs.len().min(MAX_BLURS)];
         for (i, b) in blurs.iter().enumerate() {
             let sigma = (b.sigma * scale).max(0.01);
@@ -1054,7 +1173,7 @@ impl SpriteRenderer {
         }
         let keep = keep == Keep::Fill;
         let targets = self.backdrop.targets.as_ref().unwrap();
-        let mut start = 0;
+        let mut start = skip;
         let mut first = Some(clear);
         // A last blur over the whole frame (the menus' and pages' backdrop)
         // writes straight onto the target, and what follows is drawn there:
@@ -1063,11 +1182,31 @@ impl SpriteRenderer {
         // the copy would have brought is the clear's.
         let mut direct = false;
         let last = blurs.len() - 1;
+        let frame = [0, 0, size[0], size[1]];
+        // An open dialog's sheet hides much of that blur: neither the blur
+        // nor what only it reads is drawn there.
+        let mut dialog = None;
         for (i, b) in blurs.iter().enumerate() {
             let at = b.at.min(list.instances.len());
+            let whole = b.rect.x * scale <= 0.0
+                && b.rect.y * scale <= 0.0
+                && (b.rect.x + b.rect.w) * scale >= size[0] as f32
+                && (b.rect.y + b.rect.h) * scale >= size[1] as f32;
+            direct = i == last
+                && whole
+                && b.overlay.is_none()
+                && b.radius * scale <= 0.0
+                && clear[3] >= 1.0;
+            let (halvings, _, _, radius) = blur_plan((b.sigma * scale).max(0.01));
+            if direct && !keep {
+                dialog = sheet(list, at, camera, scale, size);
+            }
+            let hidden = dialog.map(|(_, r)| r);
             {
+                let reach = ((radius + 2) << halvings) + 2;
+                let unread = shrink(hidden, reach, reach);
                 let mut pass = color_pass(encoder, "sprites", &targets.scene, first.take());
-                self.sprites(&mut pass, start, at);
+                self.sprites_around(&mut pass, start, at, frame, unread);
             }
             start = at;
             // The physical rectangle the blur covers.
@@ -1082,15 +1221,6 @@ impl SpriteRenderer {
             if x1 <= x0 || y1 <= y0 {
                 continue;
             }
-            let whole = b.rect.x * scale <= 0.0
-                && b.rect.y * scale <= 0.0
-                && (b.rect.x + b.rect.w) * scale >= size[0] as f32
-                && (b.rect.y + b.rect.h) * scale >= size[1] as f32;
-            direct = i == last
-                && whole
-                && b.overlay.is_none()
-                && b.radius * scale <= 0.0
-                && clear[3] >= 1.0;
             let (out, load) = if direct && keep {
                 (&targets.kept, Some(clear))
             } else if direct {
@@ -1117,13 +1247,13 @@ impl SpriteRenderer {
                 pass.draw(0..3, 0..1);
                 continue;
             }
-            let (halvings, _, _, radius) = blur_plan((b.sigma * scale).max(0.01));
             if halvings > 0 {
                 self.scaled_blur(
                     encoder,
                     targets,
                     i,
                     [x0, y0, x1, y1],
+                    hidden,
                     halvings,
                     radius,
                     (out, load),
@@ -1142,8 +1272,8 @@ impl SpriteRenderer {
                     &targets.from_scene,
                     &[(2 * i) as u32 * BLUR_STRIDE as u32],
                 );
-                pass.set_scissor_rect(x0, hy0, x1 - x0, hy1 - hy0);
-                pass.draw(0..3, 0..1);
+                let unread = shrink(hidden, 0, radius);
+                draw_around(&mut pass, [x0, hy0, x1, hy1], unread);
             }
             {
                 let mut pass = color_pass(encoder, "blur-v", out, load);
@@ -1157,8 +1287,7 @@ impl SpriteRenderer {
                     &targets.from_tmp,
                     &[(2 * i + 1) as u32 * BLUR_STRIDE as u32],
                 );
-                pass.set_scissor_rect(x0, y0, x1 - x0, y1 - y0);
-                pass.draw(0..3, 0..1);
+                draw_around(&mut pass, [x0, y0, x1, y1], hidden);
             }
         }
         if direct && keep {
@@ -1173,6 +1302,11 @@ impl SpriteRenderer {
         if direct {
             if start < list.instances.len() {
                 let mut pass = color_pass(encoder, "sprites", target, None);
+                if let Some((sheet, hidden)) = dialog {
+                    self.sprites_around(&mut pass, start, sheet, frame, Some(hidden));
+                    pass.set_scissor_rect(0, 0, size[0], size[1]);
+                    start = sheet;
+                }
                 self.sprites(&mut pass, start, list.instances.len());
             }
             return;
@@ -1189,7 +1323,7 @@ impl SpriteRenderer {
 
     /// Blur `i` over the physical rectangle `[x0, y0, x1, y1]` of the scene
     /// at half (`halvings` 1) or a quarter (2) of the size, `radius` of
-    /// those texels either side.
+    /// those texels either side, but for a `hidden` part.
     #[allow(clippy::too_many_arguments)]
     fn scaled_blur(
         &self,
@@ -1197,6 +1331,7 @@ impl SpriteRenderer {
         t: &BackdropTargets,
         i: usize,
         [x0, y0, x1, y1]: [u32; 4],
+        hidden: Option<[u32; 4]>,
         halvings: u32,
         radius: u32,
         (out, load): (&wgpu::TextureView, Option<[f64; 4]>),
@@ -1221,12 +1356,21 @@ impl SpriteRenderer {
         let ex1 = (rx1 + radius).min(sw);
         let ey1 = (ry1 + radius).min(sh);
         let uniform = |pass: usize| [(2 * i + pass) as u32 * BLUR_STRIDE as u32];
+        // The small texels only the hidden part's scaling-up would read,
+        // then those no pass around it reads.
+        let unused = shrink(
+            hidden.map(|[a, b, c, d]| [a.div_ceil(k), b.div_ceil(k), c / k, d / k]),
+            1,
+            1,
+        );
+        let unread = shrink(unused, radius, radius);
         let mut run = |label: &str,
                        pipeline: &wgpu::RenderPipeline,
                        target: &wgpu::TextureView,
                        from: &wgpu::BindGroup,
                        offset: [u32; 1],
                        [a, b, c, d]: [u32; 4],
+                       hidden: Option<[u32; 4]>,
                        load: Option<[f64; 4]>| {
             if c <= a || d <= b {
                 return;
@@ -1234,8 +1378,7 @@ impl SpriteRenderer {
             let mut pass = color_pass(encoder, label, target, load);
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, from, &offset);
-            pass.set_scissor_rect(a, b, c - a, d - b);
-            pass.draw(0..3, 0..1);
+            draw_around(&mut pass, [a, b, c, d], hidden);
         };
         let bd = &self.backdrop;
         // The half-size texels under the region the blur reads.
@@ -1252,6 +1395,7 @@ impl SpriteRenderer {
             &t.from_scene,
             uniform(0),
             m,
+            unread.map(|r| if halvings == 2 { r.map(|v| 2 * v) } else { r }),
             None,
         );
         // Where the blur runs: (a, its other) at that size.
@@ -1264,6 +1408,7 @@ impl SpriteRenderer {
                 &t.from_mid,
                 uniform(0),
                 e,
+                unread,
                 None,
             );
             let up = if whole { &bd.up4_whole } else { &bd.up4 };
@@ -1279,6 +1424,7 @@ impl SpriteRenderer {
             from_a,
             uniform(0),
             [rx0, ey0, rx1, ey1],
+            shrink(unused, 0, radius),
             None,
         );
         run(
@@ -1288,6 +1434,7 @@ impl SpriteRenderer {
             from_b,
             uniform(1),
             [rx0, ry0, rx1, ry1],
+            unused,
             None,
         );
         run(
@@ -1297,11 +1444,11 @@ impl SpriteRenderer {
             from_a,
             uniform(0),
             [x0, y0, x1, y1],
+            hidden,
             load,
         );
     }
 
-    /// Draws instances `start..end` of the uploaded list.
     /// Brings the kept whole-frame blur up to date where some sprites
     /// under it changed: the scene is redrawn in `scene_box` (cleared, then
     /// the sprites up to `at`, cut to the box) and blurred again into the
@@ -1359,6 +1506,7 @@ impl SpriteRenderer {
                 targets,
                 0,
                 out_box,
+                None,
                 halvings,
                 radius,
                 (&targets.kept, None),
@@ -1385,12 +1533,39 @@ impl SpriteRenderer {
         pass.draw(0..3, 0..1);
     }
 
+    /// [`SpriteRenderer::sprites`] in every box of [`around`].
+    fn sprites_around(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        start: usize,
+        end: usize,
+        frame: [u32; 4],
+        hidden: Option<[u32; 4]>,
+    ) {
+        for [x0, y0, x1, y1] in around(frame, hidden) {
+            pass.set_scissor_rect(x0, y0, x1 - x0, y1 - y0);
+            self.sprites(pass, start, end);
+        }
+    }
+
+    /// Draws instances `start..end` of the uploaded list.
     fn sprites(&self, pass: &mut wgpu::RenderPass<'_>, start: usize, end: usize) {
-        if start < end {
-            pass.set_pipeline(&self.pipeline);
-            pass.set_bind_group(0, &self.bind_group, &[]);
-            pass.set_vertex_buffer(0, self.instances.slice(..));
-            pass.draw(0..6, start as u32..end as u32);
+        if start >= end {
+            return;
+        }
+        pass.set_bind_group(0, &self.bind_group, &[]);
+        pass.set_vertex_buffer(0, self.instances.slice(..));
+        let mut from = start;
+        let first = self.runs.partition_point(|&(run_end, _)| run_end <= start);
+        // Past the list's end is the clearing sprite of a patched backdrop.
+        let rest = self.runs[first..].iter().copied().chain([(end, false)]);
+        for (run_end, crisp) in rest {
+            let to = run_end.min(end);
+            if from < to {
+                pass.set_pipeline(if crisp { &self.crisp } else { &self.smooth });
+                pass.draw(0..6, from as u32..to as u32);
+                from = to;
+            }
         }
     }
 }
@@ -1532,7 +1707,39 @@ pub fn render_offscreen_tiled(
 
 #[cfg(test)]
 mod tests {
-    use super::{blur_plan, blur_taps};
+    use super::{around, blur_plan, blur_taps, shrink};
+
+    #[test]
+    fn the_boxes_around_a_hidden_part_cover_the_rest_once() {
+        let outer = [2, 1, 20, 15];
+        for hidden in [
+            None,
+            Some([5, 4, 12, 9]),
+            Some([0, 0, 9, 30]),
+            Some([0, 0, 40, 40]),
+            Some([30, 3, 40, 9]),
+        ] {
+            let mut drawn = [[0; 24]; 24];
+            for [x0, y0, x1, y1] in around(outer, hidden) {
+                for row in &mut drawn[y0 as usize..y1 as usize] {
+                    for cell in &mut row[x0 as usize..x1 as usize] {
+                        *cell += 1;
+                    }
+                }
+            }
+            let inside = |[x0, y0, x1, y1]: [u32; 4], x: usize, y: usize| {
+                (x0..x1).contains(&(x as u32)) && (y0..y1).contains(&(y as u32))
+            };
+            for (y, row) in drawn.iter().enumerate() {
+                for (x, &n) in row.iter().enumerate() {
+                    let want = inside(outer, x, y) && !hidden.is_some_and(|h| inside(h, x, y));
+                    assert_eq!(n, want as i32, "{hidden:?} at {x}, {y}");
+                }
+            }
+        }
+        assert_eq!(shrink(Some([5, 4, 12, 9]), 3, 2), Some([8, 6, 9, 7]));
+        assert_eq!(shrink(Some([5, 4, 12, 9]), 4, 0), None);
+    }
 
     /// The folded taps give every texel the weight a plain Gaussian would.
     #[test]

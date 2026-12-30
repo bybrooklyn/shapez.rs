@@ -387,6 +387,61 @@ it was. fc10a35 changed neither. Another go an hour later, on a busier
 machine, gave 3.4 ms and 47 ms for their factory; the machine varies by
 about that much.
 
+## December 30: drawing, raced against the other Rust port
+
+Both games in their own windows, on the same factory (56,160 buildings
+packed tight) and the same nine views, vsync off: `tools/race/draw.sh`
+(see `tools/race/README.md`). This machine has no graphics card, so the
+frames were drawn in software and the whole frame is mostly that; it says
+how much there is to draw, not how fast a card draws it. Median of a frame
+in ms at 1280x720, best of three runs taken in turn:
+
+| View | Before | Now | Rival | Slowest 1%: before / now / rival | Processor: before / now / rival |
+|---|---|---|---|---|---|
+| factory | 31.0 | 16.3 | 66.5 | 38.6 / 20.4 / 74.6 | 10.4 / 5.7 / 21.8 |
+| factory, panning | 31.7 | 15.9 | 65.2 | 36.9 / 21.1 / 70.0 | 11.5 / 5.7 / 23.2 |
+| zoomed out | 37.8 | 21.7 | 74.3 | 46.9 / 30.2 / 78.5 | 13.5 / 8.8 / 24.8 |
+| zoomed out, panning | 38.5 | 20.2 | 78.3 | 46.3 / 24.9 / 83.4 | 14.4 / 7.3 / 29.9 |
+| map overview | 19.8 | 11.8 | 50.1 | 27.8 / 15.8 / 54.2 | 10.6 / 4.6 / 18.3 |
+| map overview, panning | 20.3 | 11.9 | 49.4 | 26.8 / 16.5 / 54.4 | 10.8 / 4.7 / 17.8 |
+| shop | 51.0 | 28.9 | 76.7 | 58.5 / 35.8 / 82.9 | 12.9 / 10.3 / 24.4 |
+| statistics | 55.4 | 29.6 | 78.1 | 60.8 / 37.6 / 86.7 | 13.7 / 11.0 / 24.3 |
+| pause menu | 16.3 | 11.9 | 72.5 | 24.5 / 21.5 / 79.0 | 6.0 / 3.6 / 21.3 |
+
+"Processor" is what every thread of the game spent on a frame, without the
+software drawing. What changed on our side:
+
+- **The buildings in view are worked out once.** Each frame looked at every
+  building of every chunk in view (looking up its sprite by name, ten passes
+  for the few with something moving on them) and at every belt path of the
+  map. Now each chunk's fixed part is kept until something is built or
+  turned in it (`render/scene_cache.rs`; chunks carry a stamp that changes
+  with their buildings). Building the draw list went from 1.4 to 0.15 ms in
+  the factory, 2.0 to 0.25 zoomed out and 4.3 to 0.1 on the overview
+  (`view_cost`).
+- **One atlas read a pixel, not two.** The sprite shader read the atlas both
+  smoothly and crisply and kept one. Two pipelines now, switched where the
+  list switches (once, or a dozen times on the overview).
+- **The background is the clear color** where it fills the frame, not a
+  sprite as large as the window.
+- **Nothing is blurred under a dialog.** The shop and the statistics blur
+  the running game behind them, and their sheet hides half of it. That half
+  is no longer drawn or blurred (`the_blur_left_out_under_a_dialog_never_shows`
+  compares every pixel).
+
+24 screens (`parity_shot`: zooms, themes, wires, dialogs) and the nine
+views' draw lists are byte for byte what they were, so the comparison with
+upstream in PARITY.md stands. Ticks, state hashes and memory are unchanged;
+a new game's first 60 frames take 1.8 s instead of 2.7.
+
+What is left: about 85% of the main thread's time in these views is the
+factory's ticks. Over all threads we spend 2 to 6 times less than the rival,
+but it spreads its work: its main thread is busy 2.2 to 4.2 ms a frame here
+and ours 3.0 to 7.1, ticks included (1.1 paused). On a fast graphics card
+that is where we could still be behind, in the frames that hold a tick, and
+it is the ticks that would have to give. The shop and the statistics remain
+the dearest views.
+
 ## Smoothness: why upstream felt more fluid
 
 Upstream advances the game by the time `requestAnimationFrame` hands it,

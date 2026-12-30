@@ -49,6 +49,8 @@ fn options() -> Result<WindowOptions, String> {
         new_game,
         continue_game,
         frames,
+        each_frame: None,
+        size: None,
     })
 }
 /// Writes `data` as text next to the savegame file it came from, as

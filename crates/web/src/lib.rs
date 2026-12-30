@@ -49,6 +49,8 @@ mod web {
             new_game: false,
             continue_game: false,
             frames: None,
+            each_frame: None,
+            size: None,
         }));
     }
 
