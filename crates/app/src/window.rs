@@ -581,7 +581,7 @@ fn refresh_hz(window: &Window) -> Option<f64> {
 /// Hands memory the allocator holds but no longer uses back to the system.
 /// The sprites waiting for their first upload take tens of megabytes at
 /// startup; glibc keeps that much heap after they're freed unless asked.
-fn release_freed_memory() {
+pub(crate) fn release_freed_memory() {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     // SAFETY: malloc_trim only returns free pages; it touches nothing in use.
     unsafe {

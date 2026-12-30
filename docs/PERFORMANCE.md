@@ -465,11 +465,18 @@ that one.
 | Desktop | Before | After | Shapez.rust |
 |---|---|---|---|
 | Launch to the menu (11 runs) | 0.46 s | **0.24 s** | 0.31 s |
-| A save of 9,936 buildings, from the click (11 runs) | 0.40 s | 0.30 s | **0.24 s** |
+| A save of 9,936 buildings, from the click (17 runs) | 0.40 s | 0.24 s | 0.25 s |
+| A save of 99,936 buildings, from the click (11 runs) | 0.57 s | **0.36 s** | 0.42 s |
 
-The desktop save is behind by the menu's fade: upstream fades a page out
-for 0.2 s before the next one starts, and so does shapez.rs. Shapez.rust
-switches at once. What comes after the fade is shorter here.
+Upstream fades a page out for 0.2 s before the next one starts, and so does
+shapez.rs; Shapez.rust switches at once. The save is read on a thread
+during that fade. The small save is level: another 15 runs had it at 0.26 s
+and Shapez.rust at 0.24 s, and with the fade it can't go under about
+0.23 s (0.03 s of it is the test's finger on the button). The large one was
+ahead in each of three rounds. Without the drawing, 60 times a second, the
+fade's frames take under 1 ms and start at most 4 ms late while the large
+save is read, and the game is up 0.20 s after the button is let go with the
+small one and 0.21 to 0.24 s with the large.
 
 The same factories through both games' own code in a page (3 runs; the
 simulation and the save's text are not this section's work):

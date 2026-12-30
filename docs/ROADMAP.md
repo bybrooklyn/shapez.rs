@@ -260,9 +260,9 @@ continue. What upstream has that this build lacks is listed in `PARITY.md`.
     engine hung on the visit after a game (an open IndexedDB write kept
     with the put-away page): fixed, and looked at again in WebKitGTK,
     going back to the page included. Raced against Shapez.rust in
-    PERFORMANCE.md: ahead on download and on starting, behind on opening a
-    save on the desktop (upstream's 0.2 s fade), and in a page on ticks,
-    save size and memory.
+    PERFORMANCE.md: ahead on download, on starting and on opening large
+    saves (read while the menu fades out), level on small ones, and behind
+    in a page on ticks, save size and memory.
 
 ### Done — Phase 2 (renderer, HUD, window: playable) (2026-12-06)
 
