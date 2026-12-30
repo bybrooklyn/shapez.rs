@@ -665,6 +665,35 @@ What round four changed in the simulation:
 Where we are still behind: V8 runs the rival's ticks on its own factory
 about a tenth faster than ours. Natively the two are level there.
 
+## December 30: round five, the rows still behind
+
+On `duet/round-five`, after round four's table above (same machine, same
+harness, medians):
+
+- **A small game's save** held the frame 0.75 ms on the busy 9,960-building
+  factory, against Shapez.rust's 0.5. Making the buildings' and the paths'
+  blocks in one go (the helper threads start once, not twice) and writing
+  the file's head in the background brought it to 0.50 to 0.60 ms (best
+  0.37); the big factories' pauses are unchanged.
+- **Ticks on the rival's factory**: machines and storages walked the
+  ejector table up to their own row every tick; they now keep the row,
+  with the table's generation. 0.31 to 0.29 ms natively, 0.34 to 0.33 in
+  V8 (WebAssembly built as the browser build is), where Shapez.rust takes
+  0.29 to 0.30. Letting an ejector whose every slot is jammed behind a
+  sleeping belt skip its turn was tried and dropped: on that factory only
+  a third of the ejectors are jammed so, and it gained nothing measurable.
+- **The first zoom out to the map overview** grows the picture texture.
+  The copy into the taller texture is now done 512 rows a frame from when
+  seven eighths are in use, and what is written meanwhile goes to both.
+  On the software GPU that frame went from 63 to 52 ms; the rest is wgpu
+  clearing the new texture before the first copy into it (a frame with an
+  8-row copy takes as long), which a graphics card does in well under a
+  millisecond. Without giving memory back, that clear can't be spread.
+- **Opening a small save on the desktop**: reading and loading the 9,936
+  building save takes 4.6 ms (Shapez.rust 15.4); the rest of the 0.24 s
+  from the click is upstream's 0.2 s fade, which shapez.rs keeps and
+  Shapez.rust doesn't have.
+
 ## Smoothness: why upstream felt more fluid
 
 Upstream advances the game by the time `requestAnimationFrame` hands it,
