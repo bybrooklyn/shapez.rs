@@ -211,11 +211,25 @@ pub struct EjectorSlot {
     pub cached_belt_path: Option<PathId>,
     /// The entity the slot ejects into (`cachedTargetEntity`).
     pub cached_target_entity: Option<EntityId>,
+    /// The sleep of `cached_belt_path` in which it refused this slot's
+    /// item: while that path sleeps on untouched, it would refuse again.
+    pub refused_in_sleep: RefusedInSleep,
     pub pos: TileVec,
     pub direction: Direction,
     /// What the slot ejected last (`lastItem`), for the shape tooltip.
     /// Not saved.
     pub last_item: Option<Item>,
+}
+
+/// [`EjectorSlot::refused_in_sleep`] (0: none). Bookkeeping that two
+/// equal slots may differ in, so it never makes them unequal.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RefusedInSleep(pub u64);
+
+impl PartialEq for RefusedInSleep {
+    fn eq(&self, _: &RefusedInSleep) -> bool {
+        true
+    }
 }
 
 /// `ItemEjectorComponent`.
@@ -243,6 +257,7 @@ impl EjectorSlots {
         cached_dest_slot: None,
         cached_target_entity: None,
         cached_belt_path: None,
+        refused_in_sleep: RefusedInSleep(0),
         last_item: None,
     };
 }
@@ -346,6 +361,7 @@ impl ItemEjector {
                 cached_dest_slot: None,
                 cached_target_entity: None,
                 cached_belt_path: None,
+                refused_in_sleep: RefusedInSleep(0),
                 last_item: None,
             })
             .collect();
@@ -975,7 +991,7 @@ type UidMap<V> = HashMap<EntityId, V, BuildUidHasher>;
 /// by one from 10000; other ports' saves start them at 1), with a hash map
 /// for any uid past it (a savegame's odd uids).
 #[derive(Debug, Clone, Default)]
-struct UidIndex {
+pub(crate) struct UidIndex {
     dense: Vec<u32>,
     sparse: UidMap<u32>,
     len: usize,
@@ -995,7 +1011,7 @@ impl UidIndex {
     }
 
     #[inline]
-    fn get(&self, uid: EntityId) -> Option<u32> {
+    pub(crate) fn get(&self, uid: EntityId) -> Option<u32> {
         match Self::dense_index(uid) {
             Some(i) => self.dense.get(i).copied().filter(|&s| s != Self::NONE),
             None => self.sparse.get(&uid).copied(),
@@ -1006,7 +1022,7 @@ impl UidIndex {
         self.get(uid).is_some()
     }
 
-    fn insert(&mut self, uid: EntityId, slot: u32) {
+    pub(crate) fn insert(&mut self, uid: EntityId, slot: u32) {
         let fresh = match Self::dense_index(uid) {
             Some(i) => {
                 if i >= self.dense.len() {
@@ -1021,7 +1037,19 @@ impl UidIndex {
         }
     }
 
-    fn remove(&mut self, uid: EntityId) -> Option<u32> {
+    /// Every uid present, dense ones first, ascending.
+    pub(crate) fn uids(&self) -> Vec<EntityId> {
+        let mut out: Vec<EntityId> = (0..self.dense.len())
+            .filter(|&i| self.dense[i] != Self::NONE)
+            .map(|i| EntityId(i as u64 + Self::BASE))
+            .collect();
+        let mut sparse: Vec<EntityId> = self.sparse.keys().copied().collect();
+        sparse.sort();
+        out.extend(sparse);
+        out
+    }
+
+    pub(crate) fn remove(&mut self, uid: EntityId) -> Option<u32> {
         let old = match Self::dense_index(uid) {
             Some(i) => self
                 .dense
