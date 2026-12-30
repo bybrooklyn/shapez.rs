@@ -75,6 +75,24 @@ impl<'a> Canvas<'a> {
         self.list.sprite(space, &region, rect, tint);
     }
 
+    /// [`Canvas::named_centered`] for a sprite already looked up.
+    fn region_centered(
+        &mut self,
+        space: Space,
+        region: &Region,
+        x: f32,
+        y: f32,
+        size: f32,
+        alpha: f32,
+    ) {
+        self.list.sprite(
+            space,
+            region,
+            Rect::new(x - size / 2.0, y - size / 2.0, size, size),
+            Rgba::WHITE.with_alpha(alpha),
+        );
+    }
+
     /// `drawCachedCentered(x, y, size)`.
     pub fn named_centered(
         &mut self,
@@ -119,16 +137,12 @@ impl<'a> Canvas<'a> {
         match item {
             Item::Shape(shape) => self.shape(space, shape, x, y, diameter, alpha),
             Item::Color(color) => {
-                let key = format!("colors/{}", color.name());
-                self.named_centered(space, &key, x, y, diameter * 0.6, alpha);
+                let region = self.assets.color(*color);
+                self.region_centered(space, &region, x, y, diameter * 0.6, alpha);
             }
             Item::Boolean(value) => {
-                let key = if *value {
-                    "wires/boolean_true"
-                } else {
-                    "wires/boolean_false"
-                };
-                self.named_centered(space, key, x, y, diameter, alpha);
+                let region = self.assets.boolean(*value);
+                self.region_centered(space, &region, x, y, diameter, alpha);
             }
         }
     }

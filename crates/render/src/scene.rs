@@ -17,10 +17,9 @@
 
 use std::collections::HashSet;
 use std::f32::consts::PI;
-use std::hash::{Hash, Hasher};
 
 use shapez_sim::building::{MetaBuilding, Variant, building_data};
-use shapez_sim::entity::{StaticMapEntity, UndergroundMode};
+use shapez_sim::entity::{Component, StaticMapEntity, UndergroundMode};
 use shapez_sim::item_processor::ProcessingRequirement;
 use shapez_sim::map::{CHUNK_SIZE, Layer};
 use shapez_sim::wires::{PinType, WireType, is_truthy_item};
@@ -31,7 +30,9 @@ use crate::camera::{Camera, TILE_SIZE};
 use crate::canvas::{Canvas, GAME_CANVAS_BOLD};
 use crate::draw::{Rect, Rgba, Space};
 use crate::format::format_big_number;
+use crate::hash::BuildFastHasher;
 use crate::image::{Image, premultiply};
+use crate::scene_cache::{Placed, SceneCache, place_on_bounds};
 use crate::strings;
 use crate::text::Align;
 
@@ -163,7 +164,7 @@ impl Default for ViewSettings {
     }
 }
 
-fn resource_item(resource: &MapResource) -> Item {
+pub(crate) fn resource_item(resource: &MapResource) -> Item {
     match resource {
         MapResource::Color(c) => Item::Color(*c),
         MapResource::Shape(s) => Item::Shape(*s),
@@ -428,7 +429,8 @@ pub fn overlay_matrix(entity: &Entity) -> Option<Matrix> {
     Some(rotated_matrix(base, entity.static_map.rotation))
 }
 
-fn live(world: &World, id: shapez_sim::EntityId) -> &Entity {
+#[inline]
+pub(crate) fn live(world: &World, id: shapez_sim::EntityId) -> &Entity {
     world.entities.get(id).expect("chunk lists a live entity")
 }
 
@@ -443,6 +445,8 @@ pub struct Scene {
     /// The tile under the mouse (`app.mousePosition`), which the
     /// simplified belts animate.
     pub mouse_tile: Option<(i32, i32)>,
+    /// What the last frames worked out and this one can use again.
+    cache: SceneCache,
 }
 
 impl Default for Scene {
@@ -466,6 +470,7 @@ impl Scene {
             wires_alpha: 0.0,
             settings: ViewSettings::default(),
             mouse_tile: None,
+            cache: SceneCache::default(),
         }
     }
 
@@ -502,8 +507,10 @@ impl Scene {
             }
             // `GoalAcceptorSystem.drawChunk` eases each drawn acceptor's
             // `displayPercentage` toward its fill by a fifth per frame.
+            // Only puzzles have any.
             let mut goals = Vec::new();
-            for cx in x0..=x1 {
+            let any = !world.entities.with(Component::GoalAcceptor).is_empty();
+            for cx in (x0..=x1).filter(|_| any) {
                 for cy in y0..=y1 {
                     if let Some(chunk) = world.map.chunk(cx, cy) {
                         goals.extend(chunk.contained_regular.iter().copied());
@@ -552,7 +559,7 @@ impl Scene {
 
     /// Draws the world. `realtime` is real seconds since the game started
     /// (`time.realtimeNow()`), which drives the belt animation.
-    pub fn draw(&self, canvas: &mut Canvas, world: &World, realtime: f64) {
+    pub fn draw(&mut self, canvas: &mut Canvas, world: &World, realtime: f64) {
         let view = WorldView::new(canvas, world);
         let hovered_path = self
             .mouse_tile
@@ -561,18 +568,25 @@ impl Scene {
             .and_then(|id| world.entities.get(id))
             .and_then(|e| e.belt)
             .and_then(|b| b.assigned_path);
+        let cache = &mut self.cache;
         let mut frame = Frame {
             canvas,
             world,
             visible: view.visible,
-            drawn: HashSet::new(),
+            drawn: HashSet::default(),
             settings: self.settings,
             hovered_path,
         };
         if self.overlay_alpha < 0.99 {
-            frame.draw_background(realtime);
-            frame.draw_belt_items();
-            frame.draw_foreground();
+            let chunks = visible_chunk_range(&frame.canvas.camera, 1);
+            cache.update_chunks(world, frame.canvas.assets, &self.settings.theme, chunks);
+            // Only paths with a belt in or next to a chunk in view can have
+            // an item there (upstream draws a chunk's paths, not all).
+            let (x0, y0, x1, y1) = chunks;
+            cache.update_paths(world, (x0 - 1, y0 - 1, x1 + 1, y1 + 1));
+            frame.draw_background(cache, realtime);
+            frame.draw_belt_items(cache);
+            frame.draw_foreground(cache);
             frame.draw_hubs();
             frame.draw_wires_overlay(self.wires_alpha);
             if world.current_layer == Layer::Wires {
@@ -580,7 +594,7 @@ impl Scene {
             }
         }
         if self.overlay_alpha > 0.01 {
-            frame.draw_overlay(self.overlay_alpha);
+            frame.draw_overlay(cache, self.overlay_alpha);
         }
     }
 }
@@ -594,12 +608,15 @@ impl Scene {
             canvas,
             world,
             visible: view.visible,
-            drawn: HashSet::new(),
+            drawn: HashSet::default(),
             settings: self.settings,
             hovered_path: None,
         };
-        frame.draw_background(realtime);
-        frame.draw_foreground();
+        let mut cache = SceneCache::default();
+        let chunks = visible_chunk_range(&frame.canvas.camera, 1);
+        cache.update_chunks(world, frame.canvas.assets, &self.settings.theme, chunks);
+        frame.draw_background(&cache, realtime);
+        frame.draw_foreground(&cache);
     }
 }
 
@@ -621,7 +638,7 @@ struct Frame<'c, 'a, 'w> {
     world: &'w World,
     visible: Rect,
     /// `drawnUids`: entities spanning several chunks are drawn once.
-    drawn: HashSet<(u8, u64)>,
+    drawn: HashSet<(u8, u64), BuildFastHasher>,
     settings: ViewSettings,
     /// With simplified belts, the path under the mouse.
     hovered_path: Option<shapez_sim::PathId>,
@@ -652,47 +669,22 @@ impl Frame<'_, '_, '_> {
         extrude: f32,
         alpha: f32,
     ) {
-        let bounds = sm.tile_space_bounds();
-        let culled = Rect::new(
-            bounds.x as f32 * TILE_SIZE - extrude * 4.0,
-            bounds.y as f32 * TILE_SIZE - extrude * 4.0,
-            bounds.w as f32 * TILE_SIZE + extrude * 8.0,
-            bounds.h as f32 * TILE_SIZE + extrude * 8.0,
-        );
-        if !culled.intersects(&self.visible) {
-            return;
-        }
-        let size = sm.tile_size();
-        let (sx, sy) = (size.x as f32, size.y as f32);
-        let wx = sm.origin.x as f32 * TILE_SIZE;
-        let wy = sm.origin.y as f32 * TILE_SIZE;
-        let rect = Rect::new(
-            wx - extrude * sx,
-            wy - extrude * sy,
-            TILE_SIZE * sx + 2.0 * extrude * sx,
-            TILE_SIZE * sy + 2.0 * extrude * sy,
-        );
-        let degrees = sm.rotation.degrees();
-        if degrees == 0 {
-            self.canvas
-                .sprite(Space::World, region, rect, Rgba::WHITE.with_alpha(alpha));
-        } else {
-            let pivot = (wx + HALF_TILE, wy + HALF_TILE);
-            let angle = degrees as f32 * PI / 180.0;
-            self.canvas.list.sprite_rotated(
-                Space::World,
-                region,
-                rect,
-                pivot,
-                angle,
-                Rgba::WHITE.with_alpha(alpha),
-            );
+        let mut placed = place_on_bounds(sm, region, extrude);
+        placed.sprite.color = Rgba::WHITE.with_alpha(alpha).premultiplied();
+        self.draw_placed(&placed);
+    }
+
+    /// A building's sprite, unless it's out of view.
+    #[inline]
+    fn draw_placed(&mut self, placed: &Placed) {
+        if placed.cull.intersects(&self.visible) {
+            self.canvas.list.instances.push(placed.sprite);
         }
     }
 
     // ---- 1. Background ------------------------------------------------
 
-    fn draw_background(&mut self, realtime: f64) {
+    fn draw_background(&mut self, cache: &SceneCache, realtime: f64) {
         let v = self.visible;
         self.canvas
             .fill(Space::World, v, self.settings.theme.background);
@@ -705,10 +697,10 @@ impl Frame<'_, '_, '_> {
         self.draw_zone();
         for (cx, cy) in self.chunks(1) {
             if resources {
-                self.draw_map_resources(cx, cy);
+                self.draw_map_resources(cache, cx, cy);
             }
-            self.draw_belt_underlays(cx, cy, realtime);
-            self.draw_belts(cx, cy, realtime);
+            self.draw_belt_underlays(cache, cx, cy, realtime);
+            self.draw_belts(cache, cx, cy, realtime);
         }
     }
 
@@ -747,41 +739,15 @@ impl Frame<'_, '_, '_> {
     /// half alpha (and the chunk border, when shown), then at half alpha
     /// each item unless a building covers it, or in low quality each
     /// patch's item.
-    fn draw_map_resources(&mut self, cx: i32, cy: i32) {
-        let Some(chunk) = self.world.map.chunk(cx, cy) else {
+    fn draw_map_resources(&mut self, cache: &SceneCache, cx: i32, cy: i32) {
+        let (Some(chunk), Some(view)) = (self.world.map.chunk(cx, cy), cache.chunk(cx, cy)) else {
             return;
         };
         let theme = self.settings.theme;
-        let mut backgrounds = Vec::new();
-        let mut items = Vec::new();
-        for x in 0..CHUNK_SIZE {
-            for y in 0..CHUNK_SIZE {
-                let (tx, ty) = (chunk.tile_x + x, chunk.tile_y + y);
-                let Some(resource) = chunk.lower_layer_at(tx, ty) else {
-                    continue;
-                };
-                let item = resource_item(resource);
-                let rect = Rect::new(
-                    tx as f32 * TILE_SIZE,
-                    ty as f32 * TILE_SIZE,
-                    TILE_SIZE,
-                    TILE_SIZE,
-                );
-                if let Some(color) = theme.resource_background(&item) {
-                    backgrounds.push((rect, color));
-                }
-                if chunk
-                    .layer_content(tx, ty, shapez_sim::Layer::Regular)
-                    .is_none()
-                {
-                    items.push((rect, item));
-                }
-            }
-        }
-        for (rect, color) in backgrounds {
-            self.canvas
-                .fill(Space::World, rect, Rgba::hex(color).with_alpha(0.5));
-        }
+        self.canvas
+            .list
+            .instances
+            .extend_from_slice(&view.backgrounds);
         if self.settings.chunk_borders {
             // A one-pixel line on the chunk's 16 px background, scaled up:
             // a tile wide, top and left.
@@ -815,13 +781,13 @@ impl Frame<'_, '_, '_> {
             }
             return;
         }
-        for (rect, item) in items {
+        for (rect, item) in &view.items {
             if !rect.intersects(&self.visible) {
                 continue;
             }
             let (x, y) = rect.center();
             self.canvas
-                .item(Space::World, &item, x, y, DEFAULT_ITEM_DIAMETER, 0.5);
+                .item(Space::World, item, x, y, DEFAULT_ITEM_DIAMETER, 0.5);
         }
     }
 
@@ -829,11 +795,14 @@ impl Frame<'_, '_, '_> {
     /// or a reader, its half towards each connected side (the whole tile
     /// when both are). Every underlay tile faces up locally: both tiles of
     /// the 2x1 balancer, the one tile of the merger, splitter and reader.
-    fn draw_belt_underlays(&mut self, cx: i32, cy: i32, realtime: f64) {
-        let Some(chunk) = self.world.map.chunk(cx, cy) else {
+    fn draw_belt_underlays(&mut self, cache: &SceneCache, cx: i32, cy: i32, realtime: f64) {
+        let Some(view) = cache.chunk(cx, cy) else {
             return;
         };
-        let (tx0, ty0) = (chunk.tile_x, chunk.tile_y);
+        let (tx0, ty0) = (cx * CHUNK_SIZE, cy * CHUNK_SIZE);
+        if view.underlays.is_empty() {
+            return;
+        }
         // `computeBeltUnderlayType` is cached upstream until a neighbour
         // changes, so working it out each frame gives the same answer.
         let speed = self.world.improvements.belt_base_speed().min(10.0);
@@ -845,7 +814,7 @@ impl Frame<'_, '_, '_> {
             index.rem_euclid(BELT_ANIM_COUNT as i64)
         ));
         let mut draws = Vec::new();
-        for &id in &chunk.contained_regular {
+        for &id in &view.underlays {
             let entity = live(self.world, id);
             let sm = &entity.static_map;
             let meta = building_data(sm.code).meta;
@@ -890,37 +859,34 @@ impl Frame<'_, '_, '_> {
     }
 
     /// `BeltSystem.drawChunk`: the animated belt sprites.
-    fn draw_belts(&mut self, cx: i32, cy: i32, realtime: f64) {
-        let Some(chunk) = self.world.map.chunk(cx, cy) else {
+    fn draw_belts(&mut self, cache: &SceneCache, cx: i32, cy: i32, realtime: f64) {
+        let Some(view) = cache.chunk(cx, cy) else {
             return;
         };
         let speed = self.world.improvements.belt_base_speed().min(10.0);
         let index = ((realtime * speed * BELT_ANIM_COUNT as f64 * 126.0 / 42.0)
             * ITEM_SPACING_ON_BELTS)
             .floor() as i64;
-        let animated = index.rem_euclid(BELT_ANIM_COUNT as i64);
-        let ids = chunk.contained_regular.clone();
-        for id in ids {
-            let entity = live(self.world, id);
-            let Some(belt) = entity.belt else {
+        let animated = index.rem_euclid(BELT_ANIM_COUNT as i64) as usize;
+        let pictures = self.canvas.assets.belts;
+        for belt in &view.belts {
+            if !belt.placed.cull.intersects(&self.visible) {
                 continue;
-            };
+            }
             // Simplified belts only move under the mouse.
             let frame = if self.settings.simplified_belts
-                && (self.hovered_path.is_none() || belt.assigned_path != self.hovered_path)
+                && (self.hovered_path.is_none()
+                    || live(self.world, belt.id)
+                        .belt
+                        .is_none_or(|b| b.assigned_path != self.hovered_path))
             {
                 0
             } else {
                 animated
             };
-            let dir = match belt.direction {
-                Direction::Left => "left",
-                Direction::Right => "right",
-                _ => "forward",
-            };
-            let region = self.canvas.assets.sprite(&format!("belt/{dir}_{frame}"));
-            let sm = entity.static_map;
-            self.draw_on_bounds(&sm, &region, 0.0);
+            let mut sprite = belt.placed.sprite;
+            sprite.uv = pictures[belt.picture][frame].uv;
+            self.canvas.list.instances.push(sprite);
         }
     }
 
@@ -928,32 +894,10 @@ impl Frame<'_, '_, '_> {
 
     /// `BeltPath.draw` for every path. Upstream batches runs of equal items
     /// into cached strips; drawing them one by one looks the same.
-    fn draw_belt_items(&mut self) {
+    fn draw_belt_items(&mut self, cache: &SceneCache) {
         let world = self.world;
-        let mut draws = Vec::new();
         let mut draws_faded = Vec::new();
-        // Only paths with a belt in or next to a chunk in view can have an
-        // item there (upstream draws a chunk's paths, not all of them).
-        // Placing every item of a big factory each frame cost milliseconds.
-        let mut in_view: HashSet<shapez_sim::PathId> = HashSet::new();
-        let (x0, y0, x1, y1) = visible_chunk_range(&self.canvas.camera, 1);
-        for cx in x0 - 1..=x1 + 1 {
-            for cy in y0 - 1..=y1 + 1 {
-                let Some(chunk) = world.map.chunk(cx, cy) else {
-                    continue;
-                };
-                in_view.extend(
-                    chunk
-                        .contained_regular
-                        .iter()
-                        .filter_map(|&id| world.entities.get(id)?.belt?.assigned_path),
-                );
-            }
-        }
-        for &path_id in world.belts.path_ids() {
-            if !in_view.contains(&path_id) {
-                continue;
-            }
+        for &path_id in &cache.paths.in_view {
             let path = world.belts.get(path_id);
             if path.items.is_empty() {
                 continue;
@@ -965,19 +909,22 @@ impl Frame<'_, '_, '_> {
             let mut current_pos = path.spacing_to_first_item;
             let mut index = 0;
             let mut track_pos = 0.0;
-            'path: for &id in &path.entity_path {
-                let entity = live(self.world, id);
-                let belt = entity.belt.expect("belt path entity is a belt");
-                let length = belt.effective_length_tiles();
-                while track_pos + length >= current_pos - 1e-5 {
-                    let local = belt.transform_belt_to_local_space(current_pos - track_pos);
-                    let pos = entity.static_map.local_pos_to_world(local);
-                    let (next_distance, item) = path.items[index];
-                    let x = pos.x as f32 * TILE_SIZE + HALF_TILE;
-                    let y = pos.y as f32 * TILE_SIZE + HALF_TILE;
-                    let r = DEFAULT_ITEM_DIAMETER;
-                    if Rect::new(x - r, y - r, 2.0 * r, 2.0 * r).intersects(&self.visible) {
-                        draws.push((item, x, y));
+            'path: for on in cache.paths.belts(path_id) {
+                let near = on.reach.intersects(&self.visible);
+                while track_pos + on.length >= current_pos - 1e-5 {
+                    let (next_distance, item) = &path.items[index];
+                    if near {
+                        let local = on
+                            .belt
+                            .transform_belt_to_local_space(current_pos - track_pos);
+                        let pos = on.sm.local_pos_to_world(local);
+                        let x = pos.x as f32 * TILE_SIZE + HALF_TILE;
+                        let y = pos.y as f32 * TILE_SIZE + HALF_TILE;
+                        let r = DEFAULT_ITEM_DIAMETER;
+                        if Rect::new(x - r, y - r, 2.0 * r, 2.0 * r).intersects(&self.visible) {
+                            self.canvas
+                                .item(Space::World, item, x, y, DEFAULT_ITEM_DIAMETER, 1.0);
+                        }
                     }
                     current_pos += next_distance;
                     index += 1;
@@ -985,12 +932,8 @@ impl Frame<'_, '_, '_> {
                         break 'path;
                     }
                 }
-                track_pos += length;
+                track_pos += on.length;
             }
-        }
-        for (item, x, y) in draws {
-            self.canvas
-                .item(Space::World, &item, x, y, DEFAULT_ITEM_DIAMETER, 1.0);
         }
         for (item, x, y) in draws_faded {
             self.canvas
@@ -1025,24 +968,24 @@ impl Frame<'_, '_, '_> {
 
     // ---- 3. Foreground ------------------------------------------------
 
-    fn draw_foreground(&mut self) {
+    fn draw_foreground(&mut self, cache: &SceneCache) {
         let chunks = self.chunks(1);
         for &(cx, cy) in &chunks {
             // Simplified belts skip the ejector's floating items.
             if !self.settings.simplified_belts {
-                self.draw_ejected_items(cx, cy);
-                self.draw_acceptor_animations(cx, cy);
+                self.draw_ejected_items(cache, cx, cy);
+                self.draw_acceptor_animations(cache, cx, cy);
             }
-            self.draw_miners(cx, cy);
+            self.draw_miners(cache, cx, cy);
         }
         for &(cx, cy) in &chunks {
-            self.draw_static_entities(cx, cy);
-            self.draw_levers(cx, cy);
-            self.draw_displays(cx, cy);
-            self.draw_storage(cx, cy);
-            self.draw_constant_producers(cx, cy);
-            self.draw_goal_acceptors(cx, cy);
-            self.draw_processor_overlays(cx, cy);
+            self.draw_static_entities(cache, cx, cy);
+            self.draw_levers(cache, cx, cy);
+            self.draw_displays(cache, cx, cy);
+            self.draw_storage(cache, cx, cy);
+            self.draw_constant_producers(cache, cx, cy);
+            self.draw_goal_acceptors(cache, cx, cy);
+            self.draw_processor_overlays(cache, cx, cy);
         }
     }
 
@@ -1081,12 +1024,12 @@ impl Frame<'_, '_, '_> {
 
     /// `ConstantProducerSystem.drawChunk`: the produced item, a tile
     /// toward the back.
-    fn draw_constant_producers(&mut self, cx: i32, cy: i32) {
-        let Some(chunk) = self.world.map.chunk(cx, cy) else {
+    fn draw_constant_producers(&mut self, cache: &SceneCache, cx: i32, cy: i32) {
+        let Some(view) = cache.chunk(cx, cy) else {
             return;
         };
         let mut draws = Vec::new();
-        for &id in &chunk.contained_regular {
+        for &id in &view.producers {
             let entity = live(self.world, id);
             if !entity.item_producer {
                 continue;
@@ -1106,12 +1049,12 @@ impl Frame<'_, '_, '_> {
 
     /// `GoalAcceptorSystem.drawChunk`: the wanted item at the back, the
     /// progress arc and the LED (green once enough items came).
-    fn draw_goal_acceptors(&mut self, cx: i32, cy: i32) {
-        let Some(chunk) = self.world.map.chunk(cx, cy) else {
+    fn draw_goal_acceptors(&mut self, cache: &SceneCache, cx: i32, cy: i32) {
+        let Some(view) = cache.chunk(cx, cy) else {
             return;
         };
         let mut draws = Vec::new();
-        for &id in &chunk.contained_regular {
+        for &id in &view.goals {
             let entity = live(self.world, id);
             let Some(goal) = &entity.goal_acceptor else {
                 continue;
@@ -1166,13 +1109,13 @@ impl Frame<'_, '_, '_> {
     }
 
     /// `ItemEjectorSystem.drawChunk`: items leaving a building.
-    fn draw_ejected_items(&mut self, cx: i32, cy: i32) {
-        let Some(chunk) = self.world.map.chunk(cx, cy) else {
+    fn draw_ejected_items(&mut self, cache: &SceneCache, cx: i32, cy: i32) {
+        let Some(view) = cache.chunk(cx, cy) else {
             return;
         };
-        let (tx0, ty0) = (chunk.tile_x, chunk.tile_y);
+        let (tx0, ty0) = (cx * CHUNK_SIZE, cy * CHUNK_SIZE);
         let mut draws = Vec::new();
-        for &id in &chunk.contained_regular {
+        for &id in &view.ejectors {
             let entity = live(self.world, id);
             let Some(ejector) = self.world.entities.ejector(id) else {
                 continue;
@@ -1218,13 +1161,13 @@ impl Frame<'_, '_, '_> {
 
     /// `ItemAcceptorSystem.drawChunk`: items handed to a building sliding
     /// the last half tile into it.
-    fn draw_acceptor_animations(&mut self, cx: i32, cy: i32) {
-        let Some(chunk) = self.world.map.chunk(cx, cy) else {
+    fn draw_acceptor_animations(&mut self, cache: &SceneCache, cx: i32, cy: i32) {
+        let Some(view) = cache.chunk(cx, cy) else {
             return;
         };
-        let (tx0, ty0) = (chunk.tile_x, chunk.tile_y);
+        let (tx0, ty0) = (cx * CHUNK_SIZE, cy * CHUNK_SIZE);
         let mut draws = Vec::new();
-        for &id in &chunk.contained_regular {
+        for &id in &view.acceptors {
             let entity = live(self.world, id);
             let Some(acceptor) = &entity.item_acceptor else {
                 continue;
@@ -1258,12 +1201,12 @@ impl Frame<'_, '_, '_> {
 
     /// `MinerSystem.drawChunk`: a resource-colored square hides the ejector
     /// animation under the miner, then the mined item.
-    fn draw_miners(&mut self, cx: i32, cy: i32) {
-        let Some(chunk) = self.world.map.chunk(cx, cy) else {
+    fn draw_miners(&mut self, cache: &SceneCache, cx: i32, cy: i32) {
+        let Some(view) = cache.chunk(cx, cy) else {
             return;
         };
         let mut draws = Vec::new();
-        for &id in &chunk.contained_regular {
+        for &id in &view.miners {
             let entity = live(self.world, id);
             let Some(miner) = &entity.miner else {
                 continue;
@@ -1297,33 +1240,25 @@ impl Frame<'_, '_, '_> {
 
     /// `StaticMapEntitySystem.drawChunk`: building sprites, extruded by
     /// 2 px per tile so neighbours overlap a little.
-    fn draw_static_entities(&mut self, cx: i32, cy: i32) {
-        let Some(chunk) = self.world.map.chunk(cx, cy) else {
+    fn draw_static_entities(&mut self, cache: &SceneCache, cx: i32, cy: i32) {
+        let Some(view) = cache.chunk(cx, cy) else {
             return;
         };
-        let ids = chunk.contained_regular.clone();
-        for id in ids {
-            let entity = live(self.world, id);
-            let Some(name) = static_sprite(entity) else {
-                continue;
-            };
-            if !self.drawn.insert((0, id.0)) {
-                continue;
+        for (placed, shared) in &view.statics {
+            if shared.is_none_or(|id| self.drawn.insert((0, id.0))) {
+                self.draw_placed(placed);
             }
-            let sm = entity.static_map;
-            let region = self.canvas.assets.sprite(&format!("buildings/{name}"));
-            self.draw_on_bounds(&sm, &region, 2.0);
         }
     }
 
     /// `StorageSystem.drawChunk`: the stored item, the overlay plate and
     /// the count, faded by `overlayOpacity`.
-    fn draw_storage(&mut self, cx: i32, cy: i32) {
-        let Some(chunk) = self.world.map.chunk(cx, cy) else {
+    fn draw_storage(&mut self, cache: &SceneCache, cx: i32, cy: i32) {
+        let Some(view) = cache.chunk(cx, cy) else {
             return;
         };
         let mut draws = Vec::new();
-        for &id in &chunk.contained_regular {
+        for &id in &view.storages {
             let entity = live(self.world, id);
             let Some(storage) = self.world.entities.storage(id) else {
                 continue;
@@ -1367,12 +1302,11 @@ impl Frame<'_, '_, '_> {
     }
 
     /// `LeverSystem.drawChunk`: the lever, up or down.
-    fn draw_levers(&mut self, cx: i32, cy: i32) {
-        let Some(chunk) = self.world.map.chunk(cx, cy) else {
+    fn draw_levers(&mut self, cache: &SceneCache, cx: i32, cy: i32) {
+        let Some(view) = cache.chunk(cx, cy) else {
             return;
         };
-        let ids = chunk.contained_regular.clone();
-        for id in ids {
+        for &id in &view.levers {
             let entity = live(self.world, id);
             let Some(toggled) = entity.lever else {
                 continue;
@@ -1390,12 +1324,12 @@ impl Frame<'_, '_, '_> {
 
     /// `DisplaySystem.drawChunk`: what a display's network carries, as a
     /// colored square or a shape (`getDisplayItem`).
-    fn draw_displays(&mut self, cx: i32, cy: i32) {
-        let Some(chunk) = self.world.map.chunk(cx, cy) else {
+    fn draw_displays(&mut self, cache: &SceneCache, cx: i32, cy: i32) {
+        let Some(view) = cache.chunk(cx, cy) else {
             return;
         };
         let mut draws = Vec::new();
-        for &id in &chunk.contained_regular {
+        for &id in &view.displays {
             let entity = live(self.world, id);
             if !entity.display {
                 continue;
@@ -1446,8 +1380,8 @@ impl Frame<'_, '_, '_> {
     /// `ItemProcessorOverlaysSystem.drawChunk`: the quad painter's and the
     /// filter's pulsing "disconnected" or "disabled" icon, and the belt
     /// reader's plate with its throughput.
-    fn draw_processor_overlays(&mut self, cx: i32, cy: i32) {
-        let Some(chunk) = self.world.map.chunk(cx, cy) else {
+    fn draw_processor_overlays(&mut self, cache: &SceneCache, cx: i32, cy: i32) {
+        let Some(view) = cache.chunk(cx, cy) else {
             return;
         };
         enum Overlay {
@@ -1455,7 +1389,7 @@ impl Frame<'_, '_, '_> {
             Reader(f64),
         }
         let mut draws = Vec::new();
-        for &id in &chunk.contained_regular {
+        for &id in &view.overlays {
             let entity = live(self.world, id);
             let processor = self.world.entities.processor(id);
             let quad = processor.is_some_and(|p| {
@@ -1548,12 +1482,13 @@ impl Frame<'_, '_, '_> {
     /// `HubSystem.draw`: the goal, drawn into a 128 px texture and stretched
     /// over the hub extruded by 8 px, so its text is 1.125x the size given.
     fn draw_hubs(&mut self) {
+        // Not a look at every building to find the one.
         let hubs: Vec<_> = self
             .world
             .entities
+            .with(Component::Hub)
             .iter()
-            .filter(|e| e.hub)
-            .map(|e| e.static_map)
+            .map(|&id| live(self.world, id).static_map)
             .collect();
         for sm in hubs {
             let bounds = Rect::new(
@@ -1880,21 +1815,15 @@ impl Frame<'_, '_, '_> {
     /// `MapChunkAggregate.drawOverlay` for every visible aggregate: a
     /// 3 px per tile silhouette map, drawn without smoothing, then one item
     /// per shape patch.
-    fn draw_overlay(&mut self, alpha: f32) {
+    fn draw_overlay(&mut self, cache: &mut SceneCache, alpha: f32) {
         let world = self.world;
         let settings = self.settings;
         let dims = CHUNK_WORLD * CHUNK_AGGREGATE_SIZE as f32;
         let zoom = self.canvas.camera.zoom;
         let wires = world.current_layer == Layer::Wires;
-        let key_of = |ax: i32, ay: i32| {
-            format!(
-                "agg/{ax}/{ay}/{:x}/{}{}{}",
-                aggregate_hash(world, ax, ay),
-                settings.chunk_borders as u8,
-                (settings.theme == Theme::DARK) as u8,
-                wires as u8
-            )
-        };
+        let look = settings.chunk_borders as u8
+            | ((settings.theme == Theme::DARK) as u8) << 1
+            | (wires as u8) << 2;
         self.canvas.assets.next_pool_frame();
         // The ring of aggregates just outside the view, made a few a frame
         // ahead of need: otherwise a whole row or column comes into view at
@@ -1910,28 +1839,30 @@ impl Frame<'_, '_, '_> {
                     if (x0..=x1).contains(&ax) && (y0..=y1).contains(&ay) {
                         continue;
                     }
+                    let kept = cache.aggregate(world, ax, ay, look, CHUNK_AGGREGATE_SIZE);
                     // Until `prepare` has made its chunks it would show
                     // something else once it is in view.
-                    if !aggregate_chunks_exist(world, ax, ay) {
+                    if !kept.complete {
                         continue;
                     }
-                    let key = key_of(ax, ay);
-                    if self.canvas.assets.pooled_touch(&key) || budget == 0 {
+                    if self.canvas.assets.pooled_touch(&kept.key) || budget == 0 {
                         continue;
                     }
                     budget -= 1;
-                    self.canvas
-                        .assets
-                        .pooled(&key, || aggregate_overlay(world, ax, ay, &settings, wires));
+                    self.canvas.assets.pooled(&kept.key, || {
+                        aggregate_overlay(world, ax, ay, &settings, wires)
+                    });
                 }
             }
         }
+        let scale = settings.map_resources_scale;
+        let patches = !wires && scale > 0.05 && zoom > 0.1;
+        let diameter = (70.0 / zoom.powf(0.35)) * (0.2 + 2.0 * scale);
         for (ax, ay) in self.chunks(CHUNK_AGGREGATE_SIZE) {
-            let key = key_of(ax, ay);
-            let region = self
-                .canvas
-                .assets
-                .pooled(&key, || aggregate_overlay(world, ax, ay, &settings, wires));
+            let kept = cache.aggregate(world, ax, ay, look, CHUNK_AGGREGATE_SIZE);
+            let region = self.canvas.assets.pooled(&kept.key, || {
+                aggregate_overlay(world, ax, ay, &settings, wires)
+            });
             let rect = Rect::new(ax as f32 * dims, ay as f32 * dims, dims, dims);
             self.canvas.list.sprite_crisp(
                 Space::World,
@@ -1939,36 +1870,10 @@ impl Frame<'_, '_, '_> {
                 rect,
                 Rgba::WHITE.with_alpha(alpha),
             );
-
-            let scale = settings.map_resources_scale;
-            if !wires && scale > 0.05 && zoom > 0.1 {
-                let diameter = (70.0 / zoom.powf(0.35)) * (0.2 + 2.0 * scale);
-                for dx in 0..CHUNK_AGGREGATE_SIZE {
-                    for dy in 0..CHUNK_AGGREGATE_SIZE {
-                        let Some(chunk) = world.map.chunk(
-                            ax * CHUNK_AGGREGATE_SIZE + dx,
-                            ay * CHUNK_AGGREGATE_SIZE + dy,
-                        ) else {
-                            continue;
-                        };
-                        let xoffs = rect.x + dx as f32 * CHUNK_WORLD;
-                        let yoffs = rect.y + dy as f32 * CHUNK_WORLD;
-                        for patch in &chunk.patches {
-                            let (MapResource::Shape(shape), Some((px, py))) =
-                                (patch.item, patch.pos)
-                            else {
-                                continue;
-                            };
-                            self.canvas.shape(
-                                Space::World,
-                                &shape,
-                                xoffs + px as f32 * TILE_SIZE,
-                                yoffs + py as f32 * TILE_SIZE,
-                                diameter,
-                                alpha,
-                            );
-                        }
-                    }
+            if patches {
+                for (shape, x, y) in &kept.patches {
+                    self.canvas
+                        .shape(Space::World, shape, *x, *y, diameter, alpha);
                 }
             }
         }
@@ -2005,36 +1910,6 @@ fn aggregate_chunks_exist(world: &World, ax: i32, ay: i32) -> bool {
                 .is_some()
         })
     })
-}
-
-/// A key for what an aggregate's overview shows: which chunks exist and
-/// every building in them.
-fn aggregate_hash(world: &World, ax: i32, ay: i32) -> u64 {
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    for dx in 0..CHUNK_AGGREGATE_SIZE {
-        for dy in 0..CHUNK_AGGREGATE_SIZE {
-            let chunk = world.map.chunk(
-                ax * CHUNK_AGGREGATE_SIZE + dx,
-                ay * CHUNK_AGGREGATE_SIZE + dy,
-            );
-            let Some(chunk) = chunk else {
-                0u8.hash(&mut h);
-                continue;
-            };
-            1u8.hash(&mut h);
-            chunk.contained_entities.len().hash(&mut h);
-            for &id in &chunk.contained_entities {
-                let e = world.entities.get(id).expect("live entity");
-                id.0.hash(&mut h);
-                e.static_map.code.0.hash(&mut h);
-                e.static_map.rotation.degrees().hash(&mut h);
-                e.static_map.origin.x.hash(&mut h);
-                e.static_map.origin.y.hash(&mut h);
-                e.belt.map(|b| b.direction.name()).hash(&mut h);
-            }
-        }
-    }
-    h.finish()
 }
 
 /// `generateOverlayBuffer` for an aggregate: 4x4 chunks at 3 px per tile.

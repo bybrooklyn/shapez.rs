@@ -39,7 +39,18 @@ pub struct WindowOptions {
     pub continue_game: bool,
     /// Close after this many frames (for smoke tests).
     pub frames: Option<u64>,
+    /// Called at the start of every frame, which then isn't held back to
+    /// the display's refresh; the window closes, saving nothing, when it
+    /// answers false. For timing frames (`examples/draw_race.rs`).
+    pub each_frame: Option<EachFrame>,
+    /// The window's first size in physical pixels, instead of 1280 x 720
+    /// logical ones.
+    pub size: Option<[u32; 2]>,
 }
+
+/// See [`WindowOptions::each_frame`]: the game, and the window's size in
+/// physical pixels.
+pub type EachFrame = fn(&mut Shell, [u32; 2]) -> bool;
 
 /// A file the player picked to import (`None`: cancelled), once it has
 /// been read.
@@ -207,14 +218,21 @@ impl App {
         }
     }
 
-    fn open_window(event_loop: &ActiveEventLoop) -> Result<Arc<Window>, String> {
+    fn open_window(
+        event_loop: &ActiveEventLoop,
+        size: Option<[u32; 2]>,
+    ) -> Result<Arc<Window>, String> {
         let attributes = Window::default_attributes()
             .with_title("shapez.rs")
             .with_min_inner_size(LogicalSize::new(640.0, 360.0));
         #[cfg(not(target_arch = "wasm32"))]
-        let attributes = attributes.with_inner_size(LogicalSize::new(1280.0, 720.0));
+        let attributes = match size {
+            Some([w, h]) => attributes.with_inner_size(winit::dpi::PhysicalSize::new(w, h)),
+            None => attributes.with_inner_size(LogicalSize::new(1280.0, 720.0)),
+        };
         #[cfg(target_arch = "wasm32")]
         let attributes = {
+            let _ = size;
             use winit::platform::web::WindowAttributesExtWebSys;
             // A canvas of its own, sized by the page's style sheet.
             attributes.with_append(true)
@@ -302,7 +320,11 @@ async fn start(window: Arc<Window>, options: WindowOptions) -> Result<Running, S
         width: size.width.max(1),
         height: size.height.max(1),
         color_space: wgpu::SurfaceColorSpace::Auto,
-        present_mode: wgpu::PresentMode::AutoVsync,
+        present_mode: if options.each_frame.is_some() {
+            wgpu::PresentMode::AutoNoVsync
+        } else {
+            wgpu::PresentMode::AutoVsync
+        },
         desired_maximum_frame_latency: 2,
         alpha_mode: caps
             .alpha_modes
@@ -752,7 +774,7 @@ impl ApplicationHandler for App {
             return;
         }
         self.starting = true;
-        let window = match App::open_window(event_loop) {
+        let window = match App::open_window(event_loop, self.options.size) {
             Ok(w) => w,
             Err(e) => {
                 *self.ready.borrow_mut() = Some(Err(e));
@@ -946,6 +968,15 @@ impl ApplicationHandler for App {
             // `onFrameEmitted` does nothing while the page is hidden.
             WindowEvent::RedrawRequested if !r.visible => {}
             WindowEvent::RedrawRequested => {
+                if let Some(each_frame) = self.options.each_frame {
+                    if !each_frame(&mut r.shell, [r.config.width, r.config.height]) {
+                        event_loop.exit();
+                        return;
+                    }
+                    r.redraw();
+                    r.window.request_redraw();
+                    return;
+                }
                 r.redraw();
                 if std::mem::take(&mut r.pick_savegame_after_frame) {
                     platform::pick_savegame(&r.window, r.picked.clone());

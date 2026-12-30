@@ -1,0 +1,149 @@
+diff --git a/crates/shapez_game/src/lib.rs b/crates/shapez_game/src/lib.rs
+index f0d1ddd..4721019 100644
+--- a/crates/shapez_game/src/lib.rs
++++ b/crates/shapez_game/src/lib.rs
+@@ -16,6 +16,7 @@ pub(crate) mod i18n;
+ pub(crate) mod input;
+ pub(crate) mod links;
+ pub(crate) mod persistence;
++pub(crate) mod race;
+ pub(crate) mod render;
+ pub(crate) mod screens;
+ pub(crate) mod sim;
+@@ -137,6 +138,7 @@ impl Plugin for GamePlugin {
+             hud::tutorial::TutorialPlugin,
+         ))
+         .add_systems(Startup, spawn_camera);
++        app.add_plugins(race::RacePlugin);
+         // Captures de `tools/visual-diff`.
+         #[cfg(feature = "capture")]
+         app.add_plugins(capture::CapturePlugin);
+diff --git a/crates/shapez_game/src/race.rs b/crates/shapez_game/src/race.rs
+new file mode 100644
+index 0000000..d663beb
+--- /dev/null
++++ b/crates/shapez_game/src/race.rs
+@@ -0,0 +1,123 @@
++//! The other side of shapez.rs's drawing race: times this game's own
++//! window, view by view, with vsync off. Added by `tools/race/rival.patch`
++//! of shapez.rs; not part of this project. Does nothing unless
++//! `RACE_FACTORY` names a savegame.
++
++use bevy::{prelude::*, window::PrimaryWindow, winit::WinitSettings};
++
++use crate::{
++    AppState,
++    hud::shop::OpenPanel,
++    input::camera::{MainCamera, Zoom, tile_to_world},
++    persistence::settings::{AutosaveInterval, Settings, Vsync},
++    sim::NextGame,
++    state::MenuOverlay,
++};
++
++mod meter;
++use meter::{Meter, Over};
++
++#[derive(Resource, Debug)]
++struct Race {
++    file: String,
++    loaded: bool,
++    meter: Option<Meter>,
++}
++
++#[derive(Debug, Default)]
++pub struct RacePlugin;
++
++impl Plugin for RacePlugin {
++    fn build(&self, app: &mut App) {
++        let Ok(file) = std::env::var("RACE_FACTORY") else {
++            return;
++        };
++        if let Some((w, h)) = std::env::var("RACE_SIZE").ok().and_then(|s| {
++            let (w, h) = s.split_once('x')?;
++            Some((w.parse().ok()?, h.parse().ok()?))
++        }) {
++            let mut windows = app
++                .world_mut()
++                .query_filtered::<&mut Window, With<PrimaryWindow>>();
++            for mut window in windows.iter_mut(app.world_mut()) {
++                window.resolution.set_physical_resolution(w, h);
++            }
++        }
++        app.insert_resource(Race {
++            file,
++            loaded: false,
++            meter: None,
++        })
++        .insert_resource(WinitSettings::continuous())
++        .add_systems(First, race);
++    }
++}
++
++/// Imports the factory and plays its first minute, so the belts are full.
++fn load(file: &str) -> shapez_sim::SimWorld {
++    let bytes = std::fs::read(file).expect("the factory file");
++    let data = serde_json::from_slice(&bytes).expect("the factory's JSON");
++    let (mut world, _) = shapez_save::legacy::convert::to_world(&data).expect("import");
++    for _ in 0..3600 {
++        world.tick();
++    }
++    println!("rival: {} buildings", world.buildings.len());
++    world
++}
++
++fn race(
++    mut race: ResMut<Race>,
++    state: Res<State<AppState>>,
++    mut next: ResMut<NextState<AppState>>,
++    mut game: ResMut<NextGame>,
++    mut settings: ResMut<Settings>,
++    mut zoom: ResMut<Zoom>,
++    mut panel: ResMut<OpenPanel>,
++    mut overlay: ResMut<MenuOverlay>,
++    window: Single<&Window, With<PrimaryWindow>>,
++    mut camera: Single<&mut Transform, With<MainCamera>>,
++    mut exit: MessageWriter<AppExit>,
++) {
++    if !race.loaded {
++        if *state.get() == AppState::MainMenu {
++            settings.vsync = Vsync::Disabled;
++            settings.sound_volume = 0.0;
++            settings.music_volume = 0.0;
++            settings.autosave_interval = AutosaveInterval::Disabled;
++            *game = NextGame::Load {
++                name: "race".to_owned(),
++                world: Box::new(load(&race.file)),
++            };
++            next.set(AppState::InGame);
++            race.loaded = true;
++        }
++        return;
++    }
++    if *state.get() != AppState::InGame {
++        return;
++    }
++    let size = [window.width(), window.height()];
++    let pixels = [window.physical_width(), window.physical_height()];
++    let meter = race.meter.get_or_insert_with(|| Meter::new("rival"));
++    let Some((view, [x, y])) = meter.frame(size, pixels) else {
++        exit.write(AppExit::Success);
++        return;
++    };
++    if zoom.0 != view.zoom {
++        zoom.0 = view.zoom;
++    }
++    let center = tile_to_world(x, y).extend(camera.translation.z);
++    if camera.translation != center {
++        camera.translation = center;
++    }
++    panel.set_if_neq(match view.over {
++        Over::Shop => OpenPanel::Shop,
++        Over::Statistics => OpenPanel::Statistics,
++        _ => OpenPanel::None,
++    });
++    overlay.set_if_neq(if view.over == Over::Pause {
++        MenuOverlay::Pause
++    } else {
++        MenuOverlay::None
++    });
++}

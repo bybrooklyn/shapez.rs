@@ -840,6 +840,7 @@ impl World {
                                 rotation_variant,
                             );
                         }
+                        self.map.building_changed(x, y);
                         // originalPath.onPathChanged(): a path removed because it
                         // only held this belt is detached and nothing observes it.
                         if self.belts.exists(original_path) {
