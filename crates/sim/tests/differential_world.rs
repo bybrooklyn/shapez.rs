@@ -30,7 +30,6 @@ use shapez_sim::geometry::{Rotation, TileRect, TileVec};
 use shapez_sim::item::Item;
 use shapez_sim::item_processor::OutItem;
 use shapez_sim::levels::{REGULAR_MODE_LEVELS, UpgradeId, upgrades};
-use shapez_sim::map::MapChunk;
 use shapez_sim::map::{Layer, MapChunk};
 use shapez_sim::save::{self, SaveExtras, msgpack};
 use shapez_sim::{Color, Improvements, MapResource, MetaBuilding, Shape, Variant, World};
