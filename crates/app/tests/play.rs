@@ -711,7 +711,7 @@ fn wires_layer_levers_and_constant_signals() {
     game.text_input(" Red ");
     press(&mut game, Key::Enter);
     assert!(!game.dialogs.is_open());
-    let value = |game: &Game, id| game.world.entities.get(id).unwrap().constant_signal;
+    let value = |game: &Game, id| game.world.entities.get(id).unwrap().constant_signal();
     assert_eq!(value(&game, signal), Some(Some(Item::Color(Color::Red))));
 
     // Escape on a newly placed one deletes it again (placing let go of
@@ -777,13 +777,13 @@ fn wires_layer_levers_and_constant_signals() {
         .expect("a lever");
     let l = tile_pos(&game, 6, 6);
     click(&mut game, l, MouseButton::Left);
-    assert_eq!(game.world.entities.get(lever).unwrap().lever, Some(true));
+    assert_eq!(game.world.entities.get(lever).unwrap().lever(), Some(true));
     click(&mut game, l, MouseButton::Right);
-    assert_eq!(game.world.entities.get(lever).unwrap().lever, Some(true));
+    assert_eq!(game.world.entities.get(lever).unwrap().lever(), Some(true));
     press(&mut game, Key::ch('E'));
     assert_eq!(game.world.current_layer, Layer::Regular);
     click(&mut game, l, MouseButton::Left);
-    assert_eq!(game.world.entities.get(lever).unwrap().lever, Some(false));
+    assert_eq!(game.world.entities.get(lever).unwrap().lever(), Some(false));
     click(&mut game, l, MouseButton::Right);
     assert!(game.world.entities.get(lever).is_none());
     let _ = std::fs::remove_dir_all(&dir);
@@ -1433,7 +1433,11 @@ fn reviewing_a_puzzle_opens_the_submit_form_and_retries_after_an_error() {
             .expect("fits")
     };
     let p = place(&mut game.world, MetaBuilding::ConstantProducer, 2);
-    game.world.entities.get_mut(p).unwrap().constant_signal = Some(Some(item));
+    game.world
+        .entities
+        .get_mut(p)
+        .unwrap()
+        .set_constant_signal(Some(Some(item)));
     place(&mut game.world, MetaBuilding::Belt, 1);
     place(&mut game.world, MetaBuilding::GoalAcceptor, 0);
     // The goal only takes its item while playing: run until it is green.

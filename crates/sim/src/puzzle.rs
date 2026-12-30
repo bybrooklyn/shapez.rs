@@ -330,13 +330,13 @@ impl World {
             .filter(|&id| {
                 self.entities
                     .get(id)
-                    .is_some_and(|e| e.wired_pins.is_some())
+                    .is_some_and(|e| e.wired_pins().is_some())
             })
             .collect();
         for id in ids {
             let value = {
                 let e = self.entities.get(id).expect("listed above");
-                let pins = e.wired_pins.as_ref().expect("listed above");
+                let pins = e.wired_pins().as_ref().expect("listed above");
                 self.wires
                     .slot_network(pins, 0)
                     .filter(|n| n.has_value())
@@ -370,7 +370,7 @@ impl World {
             if !e.item_producer {
                 continue;
             }
-            let Some(signal) = e.constant_signal else {
+            let Some(signal) = e.constant_signal() else {
                 continue;
             };
             let Some(ejector) = item_ejector else {
@@ -401,7 +401,7 @@ impl World {
             .entities
             .iter_mut_with(crate::entity::Component::GoalAcceptor)
         {
-            let Some(goal) = e.goal_acceptor.as_mut() else {
+            let Some(goal) = e.goal_acceptor_mut() else {
                 continue;
             };
             let Some((_, time)) = goal.last_delivery else {
@@ -432,13 +432,13 @@ impl World {
     /// `puzzleMenu.validation` translation key, or `None` when the puzzle
     /// can be submitted.
     pub fn validate_puzzle(&self) -> Option<&'static str> {
-        if !self.entities.iter().any(|e| e.constant_signal.is_some()) {
+        if !self.entities.iter().any(|e| e.constant_signal().is_some()) {
             return Some("noProducers");
         }
         let mut acceptors = self
             .entities
             .iter()
-            .filter_map(|e| e.goal_acceptor.as_ref())
+            .filter_map(|e| e.goal_acceptor().as_ref())
             .peekable();
         if acceptors.peek().is_none() {
             return Some("noGoalAcceptors");
@@ -548,14 +548,14 @@ impl World {
                 // `copyAdditionalStateTo`: constant signals, goal items and
                 // levers keep their state.
                 let placed = self.entities.get_mut(uid).expect("just placed");
-                if e.constant_signal.is_some() && placed.constant_signal.is_some() {
-                    placed.constant_signal = e.constant_signal;
+                if e.constant_signal().is_some() && placed.constant_signal().is_some() {
+                    placed.set_constant_signal(e.constant_signal());
                 }
-                if let (Some(from), Some(to)) = (&e.goal_acceptor, placed.goal_acceptor.as_mut()) {
+                if let (Some(from), Some(to)) = (e.goal_acceptor(), placed.goal_acceptor_mut()) {
                     to.item = from.item;
                 }
-                if e.lever.is_some() && placed.lever.is_some() {
-                    placed.lever = e.lever;
+                if e.lever().is_some() && placed.lever().is_some() {
+                    placed.set_lever(e.lever());
                 }
             }
         }
@@ -578,7 +578,7 @@ impl World {
         let ids: Vec<EntityId> = self.entities.iter().map(|e| e.uid).collect();
         for id in ids {
             let e = self.entities.get_mut(id).expect("listed");
-            if let Some(goal) = e.goal_acceptor.as_mut() {
+            if let Some(goal) = e.goal_acceptor_mut() {
                 goal.clear();
             }
             let meta = building_data(e.static_map.code).meta;
@@ -684,7 +684,7 @@ impl PuzzleGame {
         for e in world.entities.iter() {
             let pos = e.static_map.origin;
             let rotation = e.static_map.rotation;
-            if let Some(signal) = e.constant_signal {
+            if let Some(signal) = e.constant_signal() {
                 let item = signal.expect("emitter has no item");
                 buildings.push(PuzzleBuilding::Emitter {
                     item,
@@ -693,7 +693,7 @@ impl PuzzleGame {
                 });
                 continue;
             }
-            if let Some(goal) = &e.goal_acceptor {
+            if let Some(goal) = e.goal_acceptor() {
                 let item = goal.item.expect("goal is missing item");
                 buildings.push(PuzzleBuilding::Goal {
                     item,
@@ -758,9 +758,9 @@ impl PuzzleGame {
             };
             let e = world.entities.get_mut(uid).expect("just placed");
             match building {
-                PuzzleBuilding::Emitter { item, .. } => e.constant_signal = Some(Some(*item)),
+                PuzzleBuilding::Emitter { item, .. } => e.set_constant_signal(Some(Some(*item))),
                 PuzzleBuilding::Goal { item, .. } => {
-                    e.goal_acceptor.as_mut().expect("goal component").item = Some(*item);
+                    e.goal_acceptor_mut().expect("goal component").item = Some(*item);
                 }
                 PuzzleBuilding::Block { .. } => {}
             }
@@ -980,7 +980,11 @@ mod tests {
                 Variant::Default,
             )
             .expect("fits");
-        world.entities.get_mut(uid).unwrap().constant_signal = Some(item);
+        world
+            .entities
+            .get_mut(uid)
+            .unwrap()
+            .set_constant_signal(Some(item));
         uid
     }
 
@@ -1074,7 +1078,7 @@ mod tests {
             world
                 .entities
                 .iter()
-                .any(|e| e.constant_signal == Some(Some(red)))
+                .any(|e| e.constant_signal() == Some(Some(red)))
         );
         // Trimming again changes nothing.
         world.trim_zone();
@@ -1223,8 +1227,7 @@ mod tests {
             .entities
             .get_mut(g)
             .unwrap()
-            .goal_acceptor
-            .as_mut()
+            .goal_acceptor_mut()
             .unwrap()
             .item = wanted;
         world
@@ -1245,7 +1248,7 @@ mod tests {
         let g = world
             .entities
             .iter()
-            .find_map(|e| e.goal_acceptor.clone())
+            .find_map(|e| e.goal_acceptor().clone())
             .unwrap();
         assert_eq!(g.current_delivered_items, GOAL_ACCEPTOR_ITEMS_REQUIRED);
         assert!(g.is_satisfied());
@@ -1261,7 +1264,7 @@ mod tests {
         let g = world
             .entities
             .iter()
-            .find_map(|e| e.goal_acceptor.clone())
+            .find_map(|e| e.goal_acceptor().clone())
             .unwrap();
         assert_eq!(g.current_delivered_items, 0);
         assert!(!world.puzzle_completed);
@@ -1273,7 +1276,7 @@ mod tests {
         let g = world
             .entities
             .iter()
-            .find_map(|e| e.goal_acceptor.clone())
+            .find_map(|e| e.goal_acceptor().clone())
             .unwrap();
         assert_eq!(g.item, Some(shape("CuCuCuCu")));
         assert_eq!(g.current_delivered_items, GOAL_ACCEPTOR_ITEMS_REQUIRED);
@@ -1289,12 +1292,11 @@ mod tests {
         assert_eq!(g.current_delivered_items, 2);
         let mut world = World::new_puzzle(1, GameMode::puzzle_play(&[]));
         let uid = goal(&mut world, 0, 0, Rotation::R0);
-        *world
+        **world
             .entities
             .get_mut(uid)
             .unwrap()
-            .goal_acceptor
-            .as_deref_mut()
+            .goal_acceptor_mut()
             .unwrap() = g;
         // 5 / (3 * 2) seconds after the last delivery, the goal forgets it.
         for _ in 0..(300 * 2) {
@@ -1304,7 +1306,7 @@ mod tests {
             .entities
             .get(uid)
             .unwrap()
-            .goal_acceptor
+            .goal_acceptor()
             .clone()
             .unwrap();
         assert_eq!(g.current_delivered_items, 0);
@@ -1326,8 +1328,7 @@ mod tests {
             .entities
             .get_mut(g)
             .unwrap()
-            .goal_acceptor
-            .as_mut()
+            .goal_acceptor_mut()
             .unwrap()
             .item = Some(shape("CuCuCuCu"));
         world

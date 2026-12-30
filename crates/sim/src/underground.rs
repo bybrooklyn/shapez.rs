@@ -43,12 +43,12 @@ pub fn underground_optimal_direction(
         let Some(id) = map.layer_content_xy(tile.x, tile.y, Layer::Regular) else {
             continue;
         };
+        let Some(ub) = entities.underground(id) else {
+            continue;
+        };
         let contents = entities
             .get(id)
             .expect("map references unregistered entity");
-        let Some(ub) = &contents.underground_belt else {
-            continue;
-        };
         if ub.tier != tier {
             continue;
         }
@@ -70,10 +70,14 @@ pub fn underground_optimal_direction(
 
 impl World {
     /// The underground belt system's entity-signal checker.
-    pub(crate) fn underground_on_entity_signal(&mut self, entity: &crate::entity::Entity) {
+    pub(crate) fn underground_on_entity_signal(
+        &mut self,
+        entity: &crate::entity::Entity,
+        is_underground: bool,
+    ) {
         self.underground_stale_area.on_entity_signal(
             entity,
-            entity.underground_belt.is_some(),
+            is_underground,
             UNDERGROUND_STALE_TILES_AROUND,
         );
     }
@@ -84,11 +88,7 @@ impl World {
         for x in area.x..area.right() {
             for y in area.y..area.bottom() {
                 for id in self.map.layers_contents_multiple_xy(x, y) {
-                    if let Some(ub) = self
-                        .entities
-                        .get_mut(id)
-                        .and_then(|e| e.underground_belt.as_mut())
-                    {
+                    if let Some(ub) = self.entities.underground_mut(id) {
                         ub.cached_linked_entity = None;
                     }
                 }
@@ -112,14 +112,7 @@ impl World {
             let id = self
                 .entities
                 .with(crate::entity::Component::UndergroundBelt)[i];
-            let mode = self
-                .entities
-                .get(id)
-                .expect("listed")
-                .underground_belt
-                .as_ref()
-                .expect("listed")
-                .mode;
+            let mode = self.entities.underground(id).expect("listed").mode;
             match mode {
                 UndergroundMode::Sender => self.underground_handle_sender(id),
                 UndergroundMode::Receiver => self.underground_handle_receiver(id, now),
@@ -131,7 +124,7 @@ impl World {
     fn underground_find_receiver_for_sender(&self, id: EntityId) -> (Option<EntityId>, i32) {
         let entity = self.entities.get(id).expect("listed");
         let static_comp = &entity.static_map;
-        let tier = entity.underground_belt.as_ref().expect("listed").tier;
+        let tier = self.entities.underground(id).expect("listed").tier;
         let search_direction = static_comp.local_direction_to_world(Direction::Top);
         let search_vector = search_direction.to_vector();
         let target_rotation = search_direction.to_angle();
@@ -144,13 +137,13 @@ impl World {
             else {
                 continue;
             };
+            let Some(rub) = self.entities.underground(rid) else {
+                continue;
+            };
             let receiver = self
                 .entities
                 .get(rid)
                 .expect("map references unregistered entity");
-            let Some(rub) = &receiver.underground_belt else {
-                continue;
-            };
             if rub.tier != tier {
                 continue;
             }
@@ -169,10 +162,7 @@ impl World {
     fn underground_handle_sender(&mut self, id: EntityId) {
         let cached = self
             .entities
-            .get(id)
-            .expect("listed")
-            .underground_belt
-            .as_ref()
+            .underground(id)
             .expect("listed")
             .cached_linked_entity;
         let (receiver, distance) = match cached {
@@ -180,10 +170,7 @@ impl World {
             None => {
                 let c = self.underground_find_receiver_for_sender(id);
                 self.entities
-                    .get_mut(id)
-                    .expect("listed")
-                    .underground_belt
-                    .as_mut()
+                    .underground_mut(id)
                     .expect("listed")
                     .cached_linked_entity = Some(c);
                 c
@@ -194,10 +181,7 @@ impl World {
         };
         let pending = self
             .entities
-            .get(id)
-            .expect("listed")
-            .underground_belt
-            .as_ref()
+            .underground(id)
             .expect("listed")
             .pending_items
             .clone();
@@ -207,19 +191,13 @@ impl World {
             let now = self.time.now();
             let accepted = self
                 .entities
-                .get_mut(receiver)
-                .expect("stale tunnel link")
-                .underground_belt
-                .as_mut()
+                .underground_mut(receiver)
                 .expect("tunnel link to a non-tunnel")
                 .try_accept_tunneled_item(item, distance, speed, now);
             if accepted {
                 // fastArrayDelete(pendingItems, 0) on a one-element array.
                 self.entities
-                    .get_mut(id)
-                    .expect("listed")
-                    .underground_belt
-                    .as_mut()
+                    .underground_mut(id)
                     .expect("listed")
                     .pending_items
                     .remove(0);
@@ -230,11 +208,11 @@ impl World {
     /// `handleReceiver(entity, now)`.
     fn underground_handle_receiver(&mut self, id: EntityId, now: f64) {
         let crate::entity::PartsMut {
-            entity,
             item_ejector,
+            underground_belt,
             ..
         } = self.entities.parts_mut(id).expect("listed");
-        let ub = entity.underground_belt.as_mut().expect("listed");
+        let ub = underground_belt.expect("listed");
         let Some(&(item, time)) = ub.pending_items.first() else {
             return;
         };
@@ -259,7 +237,7 @@ impl World {
         let Some(entity) = self.entities.get(id) else {
             return;
         };
-        let Some(ub) = &entity.underground_belt else {
+        let Some(ub) = self.entities.underground(id) else {
             return;
         };
         if ub.mode != UndergroundMode::Receiver {
@@ -285,7 +263,7 @@ impl World {
                 .entities
                 .get(cid)
                 .expect("map references unregistered entity");
-            if let Some(cub) = &c.underground_belt {
+            if let Some(cub) = self.entities.underground(cid) {
                 if cub.tier == tier
                     && cub.mode == UndergroundMode::Sender
                     && c.static_map.rotation.to_direction() == direction
@@ -340,8 +318,10 @@ impl World {
             };
             let eb = self.entities.get(before).expect("registered");
             let ea = self.entities.get(after).expect("registered");
-            let (Some(ub_before), Some(ub_after)) = (&eb.underground_belt, &ea.underground_belt)
-            else {
+            let (Some(ub_before), Some(ub_after)) = (
+                self.entities.underground(before),
+                self.entities.underground(after),
+            ) else {
                 continue;
             };
             if ub_before.tier != ub_after.tier || ub_before.tier != tier {

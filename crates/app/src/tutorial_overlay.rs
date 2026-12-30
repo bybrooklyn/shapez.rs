@@ -117,7 +117,7 @@ fn draw_conveyor(canvas: &mut Canvas, world: &World, animation: f32, realtime: f
     let Some(miner) = world
         .entities
         .iter()
-        .filter(|e| e.miner.is_some())
+        .filter(|e| world.entities.miner(e.uid).is_some())
         .filter(|e| matches!(e.static_map.rotation, Rotation::R0 | Rotation::R90))
         .last()
     else {

@@ -582,7 +582,7 @@ impl Game {
         };
         let entity = self.world.entities.get(id).expect("map entity");
         let mut value = None;
-        if let Some(wire) = &entity.wire
+        if let Some(wire) = entity.wire()
             && let Some(net) = wire.linked_network
         {
             let network = self.world.wires.network(net);
@@ -590,7 +590,7 @@ impl Game {
                 value = network.current_value;
             }
         }
-        if let Some(signal) = entity.constant_signal {
+        if let Some(signal) = entity.constant_signal() {
             value = signal;
         }
         audio::play_ui(if value.is_some() {
@@ -623,7 +623,7 @@ impl Game {
             return false;
         };
         let entity = self.world.entities.get_mut(id).expect("map entity");
-        let Some(toggled) = entity.lever.as_mut() else {
+        let Some(toggled) = entity.lever_mut() else {
             return false;
         };
         match button {
@@ -667,7 +667,7 @@ impl Game {
             .world
             .entities
             .get(id)
-            .is_none_or(|e| e.constant_signal.is_none())
+            .is_none_or(|e| e.constant_signal().is_none())
         {
             return false;
         }
@@ -690,7 +690,7 @@ impl Game {
                 .world
                 .entities
                 .get(id)
-                .is_some_and(|e| e.constant_signal.is_some())
+                .is_some_and(|e| e.constant_signal().is_some())
             {
                 constant_signal::open(
                     &mut self.dialogs,
@@ -1078,7 +1078,7 @@ impl Game {
                     .world
                     .entities
                     .get_mut(entity)
-                    .and_then(|e| e.constant_signal.as_mut())
+                    .and_then(|e| e.constant_signal_mut())
                 {
                     *signal = answer.item;
                 }
@@ -1093,7 +1093,7 @@ impl Game {
                 .world
                 .entities
                 .get(entity)
-                .is_some_and(|e| e.constant_signal.is_some()) =>
+                .is_some_and(|e| e.constant_signal().is_some()) =>
             {
                 self.world.try_delete_building(entity);
             }
@@ -1519,7 +1519,7 @@ impl Game {
             .world
             .entities
             .iter()
-            .filter_map(|e| e.goal_acceptor.as_ref())
+            .filter_map(|e| e.goal_acceptor().as_ref())
         {
             if let Some(item @ Item::Shape(_)) = goal.item
                 && !items.iter().any(|i| i.equals(&item))

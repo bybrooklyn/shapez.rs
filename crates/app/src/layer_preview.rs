@@ -89,7 +89,7 @@ impl Window {
         for (dx, dy, e) in self.contents(world) {
             (dx, dy, e.static_map.code.0).hash(&mut h);
             e.static_map.rotation.degrees().hash(&mut h);
-            e.wire.as_ref().map(|w| w.wire_type.name()).hash(&mut h);
+            e.wire().as_ref().map(|w| w.wire_type.name()).hash(&mut h);
         }
         h.finish()
     }

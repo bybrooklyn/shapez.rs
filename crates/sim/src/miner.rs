@@ -21,14 +21,6 @@ fn resource_item(r: MapResource) -> Item {
 }
 
 impl World {
-    /// `MinerSystem.onEntityChanged(entity)` (listening to entityAdded,
-    /// entityChanged and entityDestroyed).
-    pub(crate) fn miner_on_entity_signal(&mut self, entity: &crate::entity::Entity) {
-        if entity.miner.as_ref().is_some_and(|m| m.chainable) {
-            self.miner_needs_recompute = true;
-        }
-    }
-
     /// `MinerSystem.update()`.
     pub(crate) fn miner_update(&mut self) {
         let mining_speed = self.improvements.miner_base_speed();
@@ -38,12 +30,12 @@ impl World {
             let id = self.entities.with(crate::entity::Component::Miner)[i];
             let needs_recompute = self.miner_needs_recompute;
             let (origin, cached) = {
-                let e = self.entities.get_mut(id).expect("listed");
-                let m = e.miner.as_mut().expect("listed");
+                let origin = self.entities.get(id).expect("listed").static_map.origin;
+                let m = self.entities.miners.get_mut(id).expect("listed");
                 if needs_recompute {
                     m.cached_chained_miner = ChainedMiner::Unknown;
                 }
-                (e.static_map.origin, m.cached_mined_item)
+                (origin, m.cached_mined_item)
             };
             if cached.is_none() {
                 let Some(below) = self.map.lower_layer_content_xy(origin.x, origin.y) else {
@@ -76,10 +68,7 @@ impl World {
     }
 
     fn miner_mut(&mut self, id: EntityId) -> &mut crate::entity::Miner {
-        self.entities
-            .get_mut(id)
-            .and_then(|e| e.miner.as_mut())
-            .expect("entity is not a miner")
+        self.entities.miner_mut(id).expect("entity is not a miner")
     }
 
     /// `findChainedMiner(entity)`. Looking up the lower layer can create
@@ -105,13 +94,7 @@ impl World {
             .map
             .layer_content_xy(target.x, target.y, Layer::Regular)
         {
-            let chainable = self
-                .entities
-                .get(tid)
-                .expect("map references unregistered entity")
-                .miner
-                .as_ref()
-                .is_some_and(|m| m.chainable);
+            let chainable = self.entities.miner(tid).is_some_and(|m| m.chainable);
             if chainable
                 && self
                     .map
@@ -146,12 +129,7 @@ impl World {
         let tid = self
             .map
             .layer_content_xy(target.x, target.y, Layer::Regular)?;
-        let chainable = self
-            .entities
-            .get(tid)?
-            .miner
-            .as_ref()
-            .is_some_and(|m| m.chainable);
+        let chainable = self.entities.miner(tid).is_some_and(|m| m.chainable);
         (chainable && lower(target.x, target.y)).then_some(tid)
     }
 
@@ -218,7 +196,7 @@ impl World {
             let pins = (storage.stored_item, storage.is_full());
             if storage.pins_written.0 != Some(pins) {
                 storage.pins_written.0 = Some(pins);
-                if let Some(wired) = entities.get_mut(id).expect("listed").wired_pins.as_mut() {
+                if let Some(wired) = entities.get_mut(id).expect("listed").wired_pins_mut() {
                     wired.slots[0].value = pins.0;
                     wired.slots[1].value = Some(Item::Boolean(pins.1));
                 }

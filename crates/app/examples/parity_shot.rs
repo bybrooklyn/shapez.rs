@@ -192,7 +192,7 @@ fn shot(dir: PathBuf, out: PathBuf, w: u32, h: u32) {
                 .world
                 .entities
                 .iter()
-                .find(|e| e.constant_signal.is_some())
+                .find(|e| e.constant_signal().is_some())
                 .map(|e| e.uid)
                 .expect("a constant signal");
             let now = game.realtime;
@@ -388,11 +388,11 @@ fn build_wires(world: &mut World) {
     if let Some(s) = world
         .entities
         .get_mut(signal)
-        .and_then(|e| e.constant_signal.as_mut())
+        .and_then(|e| e.constant_signal_mut())
     {
         *s = Some(shapez_sim::Item::Color(shapez_sim::Color::Red));
     }
-    if let Some(l) = world.entities.get_mut(lever).and_then(|e| e.lever.as_mut()) {
+    if let Some(l) = world.entities.get_mut(lever).and_then(|e| e.lever_mut()) {
         *l = true;
     }
 }

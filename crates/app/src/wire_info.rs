@@ -44,19 +44,19 @@ fn entity_networks(entity: &Entity, tile: (i32, i32)) -> Option<Vec<NetId>> {
             networks.push(id);
         }
     };
-    if let Some(wire) = &entity.wire {
+    if let Some(wire) = entity.wire() {
         can_connect = true;
         if let Some(n) = wire.linked_network {
             add(n);
         }
     }
-    if let Some(tunnel) = &entity.wire_tunnel {
+    if let Some(tunnel) = entity.wire_tunnel() {
         can_connect = true;
         for &n in &tunnel.linked_networks {
             add(n);
         }
     }
-    if let Some(pins) = &entity.wired_pins {
+    if let Some(pins) = entity.wired_pins() {
         for slot in &pins.slots {
             let pos = entity.static_map.local_tile_to_world(slot.pos);
             if (pos.x, pos.y) == tile {

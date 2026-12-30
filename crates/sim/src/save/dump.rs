@@ -171,7 +171,7 @@ fn opt_item_value(item: &Option<Item>) -> Value {
 /// The order in which a building's components with saved data were added
 /// upstream (`Entity.serialize()` keeps it).
 fn component_order(entity: &Entity) -> &'static [&'static str] {
-    if entity.belt_reader.is_some() {
+    if entity.belt_reader().is_some() {
         &[
             "StaticMapEntity",
             "WiredPins",
@@ -179,11 +179,11 @@ fn component_order(entity: &Entity) -> &'static [&'static str] {
             "ItemProcessor",
             "BeltReader",
         ]
-    } else if entity.filter.is_some() {
+    } else if entity.filter().is_some() {
         &["StaticMapEntity", "WiredPins", "ItemEjector", "Filter"]
-    } else if entity.constant_signal.is_some() {
+    } else if entity.constant_signal().is_some() {
         &["StaticMapEntity", "WiredPins", "ConstantSignal"]
-    } else if entity.lever.is_some() {
+    } else if entity.lever().is_some() {
         &["StaticMapEntity", "WiredPins", "Lever"]
     } else {
         &[
@@ -294,7 +294,7 @@ fn entity_value(entity: BuildingRef<'_>) -> Value {
                 .into(),
         ));
     }
-    if let Some(pins) = &entity.wired_pins {
+    if let Some(pins) = entity.wired_pins() {
         let slots = pins
             .slots
             .iter()
@@ -311,15 +311,15 @@ fn entity_value(entity: BuildingRef<'_>) -> Value {
                 .into(),
         ));
     }
-    if let Some(signal) = &entity.constant_signal {
+    if let Some(signal) = entity.constant_signal() {
         components.push((
             "ConstantSignal",
             Object::with_capacity(4)
-                .field("signal", opt_item_value(signal))
+                .field("signal", opt_item_value(&signal))
                 .into(),
         ));
     }
-    if let Some(toggled) = entity.lever {
+    if let Some(toggled) = entity.lever() {
         components.push((
             "Lever",
             Object::with_capacity(4)
@@ -327,7 +327,7 @@ fn entity_value(entity: BuildingRef<'_>) -> Value {
                 .into(),
         ));
     }
-    if let Some(reader) = &entity.belt_reader {
+    if let Some(reader) = entity.belt_reader() {
         components.push((
             "BeltReader",
             Object::with_capacity(4)
@@ -335,7 +335,7 @@ fn entity_value(entity: BuildingRef<'_>) -> Value {
                 .into(),
         ));
     }
-    if let Some(filter) = &entity.filter {
+    if let Some(filter) = entity.filter() {
         components.push((
             "Filter",
             Object::with_capacity(4)
@@ -526,7 +526,7 @@ fn put_component(out: &mut Vec<u8>, entity: &BuildingRef<'_>, id: &str) -> bool 
             put(out, "]}");
         }
         "WiredPins" => {
-            let Some(pins) = &entity.wired_pins else {
+            let Some(pins) = entity.wired_pins() else {
                 return false;
             };
             put(out, "\"WiredPins\":{\"slots\":[");
@@ -541,15 +541,15 @@ fn put_component(out: &mut Vec<u8>, entity: &BuildingRef<'_>, id: &str) -> bool 
             put(out, "]}");
         }
         "ConstantSignal" => {
-            let Some(signal) = &entity.constant_signal else {
+            let Some(signal) = entity.constant_signal() else {
                 return false;
             };
             put(out, "\"ConstantSignal\":{\"signal\":");
-            put_opt_item(out, signal);
+            put_opt_item(out, &signal);
             out.push(b'}');
         }
         "Lever" => {
-            let Some(toggled) = entity.lever else {
+            let Some(toggled) = entity.lever() else {
                 return false;
             };
             put(out, "\"Lever\":{\"toggled\":");
@@ -557,7 +557,7 @@ fn put_component(out: &mut Vec<u8>, entity: &BuildingRef<'_>, id: &str) -> bool 
             out.push(b'}');
         }
         "BeltReader" => {
-            let Some(reader) = &entity.belt_reader else {
+            let Some(reader) = entity.belt_reader() else {
                 return false;
             };
             put(out, "\"BeltReader\":{\"lastItem\":");
@@ -565,7 +565,7 @@ fn put_component(out: &mut Vec<u8>, entity: &BuildingRef<'_>, id: &str) -> bool 
             out.push(b'}');
         }
         "Filter" => {
-            let Some(filter) = &entity.filter else {
+            let Some(filter) = entity.filter() else {
                 return false;
             };
             put(out, "\"Filter\":{\"pendingItemsToLeaveThrough\":");
@@ -1073,15 +1073,15 @@ fn has_component(entity: &Building, id: &str) -> bool {
         "UndergroundBelt" => entity.underground_belt.is_some(),
         "Hub" => entity.hub,
         "Storage" => entity.storage.is_some(),
-        "WiredPins" => entity.wired_pins.is_some(),
-        "Wire" => entity.wire.is_some(),
-        "ConstantSignal" => entity.constant_signal.is_some(),
-        "LogicGate" => entity.logic_gate.is_some(),
-        "Lever" => entity.lever.is_some(),
-        "WireTunnel" => entity.wire_tunnel.is_some(),
+        "WiredPins" => entity.wired_pins().is_some(),
+        "Wire" => entity.wire().is_some(),
+        "ConstantSignal" => entity.constant_signal().is_some(),
+        "LogicGate" => entity.logic_gate().is_some(),
+        "Lever" => entity.lever().is_some(),
+        "WireTunnel" => entity.wire_tunnel().is_some(),
         "Display" => entity.display,
-        "BeltReader" => entity.belt_reader.is_some(),
-        "Filter" => entity.filter.is_some(),
+        "BeltReader" => entity.belt_reader().is_some(),
+        "Filter" => entity.filter().is_some(),
         _ => false,
     }
 }
@@ -1193,7 +1193,7 @@ impl Reader {
             "WiredPins" => {
                 self.only_keys(o, &["slots"])?;
                 let slots = self.field(o, "slots", |r, v| r.array(v))?;
-                let pins = entity.wired_pins.as_mut().expect("checked");
+                let pins = entity.wired_pins_mut().expect("checked");
                 let n = slots.len().min(pins.slots.len());
                 self.enter_key("slots");
                 for (i, value) in slots.iter().enumerate().take(n) {
@@ -1209,7 +1209,7 @@ impl Reader {
             "ConstantSignal" => {
                 self.only_keys(o, &["signal"])?;
                 let signal = self.field(o, "signal", |r, v| r.nullable_item(v))?;
-                entity.constant_signal = Some(signal);
+                entity.set_constant_signal(Some(signal));
                 Ok(())
             }
             "Lever" => {
@@ -1218,13 +1218,13 @@ impl Reader {
                     Value::Bool(b) => Ok(*b),
                     _ => r.fail("Not a boolean"),
                 })?;
-                entity.lever = Some(toggled);
+                entity.set_lever(Some(toggled));
                 Ok(())
             }
             "BeltReader" => {
                 self.only_keys(o, &["lastItem"])?;
                 let last = self.field(o, "lastItem", |r, v| r.nullable_item(v))?;
-                entity.belt_reader.as_mut().expect("checked").last_item = last;
+                entity.belt_reader_mut().expect("checked").last_item = last;
                 Ok(())
             }
             "Filter" => {
@@ -1248,7 +1248,7 @@ impl Reader {
                             .collect::<Result<Vec<_>>>()
                     })?);
                 }
-                let filter = entity.filter.as_mut().expect("checked");
+                let filter = entity.filter_mut().expect("checked");
                 filter.pending_items_to_reject = lists.pop().expect("two lists");
                 filter.pending_items_to_leave_through = lists.pop().expect("two lists");
                 Ok(())

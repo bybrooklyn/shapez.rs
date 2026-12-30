@@ -187,20 +187,20 @@ impl ChunkView {
                 ),
                 (&mut view.ejectors, world.entities.ejector(id).is_some()),
                 (&mut view.acceptors, entity.item_acceptor.is_some()),
-                (&mut view.miners, entity.miner.is_some()),
-                (&mut view.levers, entity.lever.is_some()),
+                (&mut view.miners, world.entities.miner(id).is_some()),
+                (&mut view.levers, entity.lever().is_some()),
                 (&mut view.displays, entity.display),
                 (&mut view.storages, world.entities.storage(id).is_some()),
                 (&mut view.producers, entity.item_producer),
-                (&mut view.goals, entity.goal_acceptor.is_some()),
+                (&mut view.goals, entity.goal_acceptor().is_some()),
                 (
                     &mut view.overlays,
                     match world.entities.processor(id) {
                         Some(p) => {
                             p.processing_requirement == Some(ProcessingRequirement::PainterQuad)
                         }
-                        None => entity.filter.is_some(),
-                    } || entity.belt_reader.is_some(),
+                        None => entity.filter().is_some(),
+                    } || entity.belt_reader().is_some(),
                 ),
             ] {
                 if has {

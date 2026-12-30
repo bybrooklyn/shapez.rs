@@ -33,10 +33,10 @@ fn fresh_copy(entity: &Entity, origin: TileVec) -> Building {
         data.rotation_variant,
         data.variant,
     );
-    if let (Some(dst), Some(src)) = (copy.constant_signal.as_mut(), &entity.constant_signal) {
-        *dst = *src;
+    if let (Some(dst), Some(src)) = (copy.constant_signal_mut(), entity.constant_signal()) {
+        *dst = src;
     }
-    if let (Some(dst), Some(src)) = (copy.lever.as_mut(), entity.lever) {
+    if let (Some(dst), Some(src)) = (copy.lever_mut(), entity.lever()) {
         *dst = src;
     }
     copy

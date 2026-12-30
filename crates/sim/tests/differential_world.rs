@@ -107,15 +107,15 @@ fn snapshot_wires(world: &World, out: &mut BTreeMap<String, Value>) {
         }
     }
     for e in world.entities.iter() {
-        if let Some(w) = &e.wire {
+        if let Some(w) = e.wire() {
             name(&mut order, w.linked_network);
         }
-        if let Some(t) = &e.wire_tunnel {
+        if let Some(t) = e.wire_tunnel() {
             for &n in &t.linked_networks {
                 name(&mut order, Some(n));
             }
         }
-        if let Some(p) = &e.wired_pins {
+        if let Some(p) = e.wired_pins() {
             for slot in &p.slots {
                 name(&mut order, slot.linked_network);
             }
@@ -155,7 +155,7 @@ fn snapshot_wires(world: &World, out: &mut BTreeMap<String, Value>) {
     };
     for e in world.entities.iter() {
         let uid = e.uid.0;
-        if let Some(p) = &e.wired_pins {
+        if let Some(p) = e.wired_pins() {
             let row: Vec<Value> = p
                 .slots
                 .iter()
@@ -163,7 +163,7 @@ fn snapshot_wires(world: &World, out: &mut BTreeMap<String, Value>) {
                 .collect();
             out.insert(format!("wl:{uid}"), Value::Array(row));
         }
-        if let Some(w) = &e.wire {
+        if let Some(w) = e.wire() {
             out.insert(
                 format!("wi:{uid}"),
                 json!([
@@ -173,7 +173,7 @@ fn snapshot_wires(world: &World, out: &mut BTreeMap<String, Value>) {
                 ]),
             );
         }
-        if let Some(t) = &e.wire_tunnel {
+        if let Some(t) = e.wire_tunnel() {
             let row: Vec<Value> = t
                 .linked_networks
                 .iter()
@@ -181,16 +181,16 @@ fn snapshot_wires(world: &World, out: &mut BTreeMap<String, Value>) {
                 .collect();
             out.insert(format!("wt:{uid}"), Value::Array(row));
         }
-        if let Some(sig) = &e.constant_signal {
-            out.insert(format!("cs:{uid}"), opt_item(sig));
+        if let Some(sig) = e.constant_signal() {
+            out.insert(format!("cs:{uid}"), opt_item(&sig));
         }
-        if let Some(t) = e.lever {
+        if let Some(t) = e.lever() {
             out.insert(format!("lv:{uid}"), json!(if t { 1 } else { 0 }));
         }
-        if let Some(g) = e.logic_gate {
+        if let Some(g) = e.logic_gate() {
             out.insert(format!("lg:{uid}"), json!(g.name()));
         }
-        if let Some(r) = &e.belt_reader {
+        if let Some(r) = e.belt_reader() {
             out.insert(
                 format!("br:{uid}"),
                 json!([
@@ -201,7 +201,7 @@ fn snapshot_wires(world: &World, out: &mut BTreeMap<String, Value>) {
                 ]),
             );
         }
-        if let Some(f) = &e.filter {
+        if let Some(f) = e.filter() {
             out.insert(
                 format!("fi:{uid}"),
                 json!([
@@ -301,7 +301,7 @@ fn snapshot(world: &World, goals: bool, wires: bool) -> BTreeMap<String, Value> 
     for e in world.entities.iter() {
         entity_rows(world, e, &path_ids, &mut out);
         if (goals || wires)
-            && let Some(pins) = &e.wired_pins
+            && let Some(pins) = e.wired_pins()
         {
             out.insert(
                 format!("wp:{}", e.uid.0),
@@ -378,7 +378,7 @@ fn entity_rows(
             json!([opt_item(&st.stored_item), st.stored_count]),
         );
     }
-    if let Some(ub) = &e.underground_belt {
+    if let Some(ub) = world.entities.underground(e.uid) {
         out.insert(
             format!("ub:{uid}"),
             json!([
@@ -393,7 +393,7 @@ fn entity_rows(
             ]),
         );
     }
-    if let Some(m) = &e.miner {
+    if let Some(m) = world.entities.miner(e.uid) {
         out.insert(
             format!("mi:{uid}"),
             json!([
@@ -622,7 +622,7 @@ fn run_scenario(scenario: &Value, stats: &mut Stats) -> Result<(), String> {
                 json!(world.delete_building_at_layer(TileVec::new(x, y), layer))
             }
             "signal" => match world.map.layer_content_xy(x, y, Layer::Wires) {
-                Some(id) => match world.entities.get_mut(id).unwrap().constant_signal.as_mut() {
+                Some(id) => match world.entities.get_mut(id).unwrap().constant_signal_mut() {
                     Some(sig) => {
                         *sig = op["item"].as_str().map(parse_item);
                         json!(true)
@@ -632,7 +632,7 @@ fn run_scenario(scenario: &Value, stats: &mut Stats) -> Result<(), String> {
                 None => json!(false),
             },
             "lever" => match world.map.layer_content_xy(x, y, Layer::Regular) {
-                Some(id) => match world.entities.get_mut(id).unwrap().lever.as_mut() {
+                Some(id) => match world.entities.get_mut(id).unwrap().lever_mut() {
                     Some(t) => {
                         *t = !*t;
                         json!(true)

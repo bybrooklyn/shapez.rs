@@ -497,7 +497,7 @@ impl World {
             // Only the quad painter reads its wires (`can_process`).
             let wire_inputs = if processor.processing_requirement.is_some() {
                 let entity = entities.get(id).expect("listed above");
-                self.wires.truthy_inputs(entity.wired_pins.as_ref())
+                self.wires.truthy_inputs(entity.wired_pins().as_ref())
             } else {
                 [false; 4]
             };
@@ -518,8 +518,7 @@ impl World {
                     entities
                         .get_mut(id)
                         .expect("listed above")
-                        .goal_acceptor
-                        .as_mut()
+                        .goal_acceptor_mut()
                         .expect("goal component")
                         .deliver(item, now, editor);
                 }
@@ -528,8 +527,7 @@ impl World {
                     let reader = entities
                         .get_mut(id)
                         .expect("listed above")
-                        .belt_reader
-                        .as_mut()
+                        .belt_reader_mut()
                         .expect("reader component");
                     reader.last_item_times.push(now);
                     reader.last_item = Some(items[0].item);

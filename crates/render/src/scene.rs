@@ -187,7 +187,11 @@ pub fn building_sprite(entity: &Entity) -> Option<String> {
     Some(match data.meta {
         MetaBuilding::Belt | MetaBuilding::Wire => return None,
         MetaBuilding::UndergroundBelt => {
-            let mode = match entity.underground_belt.as_ref().map(|u| u.mode) {
+            // Upstream's getSprite reads the code (its rotation variant),
+            // not the component.
+            let mode = match shapez_sim::building::UNDERGROUND_ROTATION_VARIANT_TO_MODE
+                .get(data.rotation_variant as usize)
+            {
                 Some(UndergroundMode::Receiver) => "exit",
                 _ => "entry",
             };
@@ -215,7 +219,7 @@ pub fn wire_sprite(set: &str, wire_type: WireType) -> String {
 /// `getSpriteSetAndOpacityForWire`: the set and the alpha a wire is drawn
 /// with, from its network.
 pub fn wire_sprite_and_opacity(world: &World, entity: &Entity) -> Option<(String, f32)> {
-    let wire = entity.wire.as_ref()?;
+    let wire = entity.wire().as_ref()?;
     let Some(net) = wire.linked_network else {
         return Some((wire_sprite(wire.variant.name(), wire.wire_type), 0.5));
     };
@@ -410,7 +414,7 @@ pub fn overlay_matrix(entity: &Entity) -> Option<Matrix> {
                 [0, 1, 0, 0, 1, 0, 1, 1, 1]
             }
         }
-        (MetaBuilding::Wire, _) => match entity.wire.as_ref()?.wire_type {
+        (MetaBuilding::Wire, _) => match entity.wire().as_ref()?.wire_type {
             WireType::Forward => [0, 1, 0, 0, 1, 0, 0, 1, 0],
             WireType::Split => [0, 0, 0, 1, 1, 1, 0, 1, 0],
             WireType::Turn => [0, 0, 0, 0, 1, 1, 0, 1, 0],
@@ -521,7 +525,7 @@ impl Scene {
                 if let Some(goal) = world
                     .entities
                     .get_mut(id)
-                    .and_then(|e| e.goal_acceptor.as_mut())
+                    .and_then(|e| e.goal_acceptor_mut())
                 {
                     let fill = (goal.current_delivered_items as f64
                         / shapez_sim::puzzle::GOAL_ACCEPTOR_ITEMS_REQUIRED as f64)
@@ -1034,7 +1038,7 @@ impl Frame<'_, '_, '_> {
             if !entity.item_producer {
                 continue;
             }
-            let Some(Some(item)) = entity.constant_signal else {
+            let Some(Some(item)) = entity.constant_signal() else {
                 continue;
             };
             let (x, y) = entity_center(entity);
@@ -1056,7 +1060,7 @@ impl Frame<'_, '_, '_> {
         let mut draws = Vec::new();
         for &id in &view.goals {
             let entity = live(self.world, id);
-            let Some(goal) = &entity.goal_acceptor else {
+            let Some(goal) = entity.goal_acceptor() else {
                 continue;
             };
             draws.push((
@@ -1208,7 +1212,7 @@ impl Frame<'_, '_, '_> {
         let mut draws = Vec::new();
         for &id in &view.miners {
             let entity = live(self.world, id);
-            let Some(miner) = &entity.miner else {
+            let Some(miner) = self.world.entities.miner(id) else {
                 continue;
             };
             let Some(item) = miner.cached_mined_item else {
@@ -1308,7 +1312,7 @@ impl Frame<'_, '_, '_> {
         };
         for &id in &view.levers {
             let entity = live(self.world, id);
-            let Some(toggled) = entity.lever else {
+            let Some(toggled) = entity.lever() else {
                 continue;
             };
             let key = if toggled {
@@ -1334,7 +1338,7 @@ impl Frame<'_, '_, '_> {
             if !entity.display {
                 continue;
             }
-            let Some(pins) = &entity.wired_pins else {
+            let Some(pins) = entity.wired_pins() else {
                 continue;
             };
             let Some(network) = self.world.wires.slot_network(pins, 0) else {
@@ -1395,8 +1399,8 @@ impl Frame<'_, '_, '_> {
             let quad = processor.is_some_and(|p| {
                 p.processing_requirement == Some(ProcessingRequirement::PainterQuad)
             });
-            let reader = entity.belt_reader.as_ref();
-            let filter = processor.is_none() && entity.filter.is_some();
+            let reader = entity.belt_reader().as_ref();
+            let filter = processor.is_none() && entity.filter().is_some();
             if !quad && reader.is_none() && !filter {
                 continue;
             }
@@ -1409,7 +1413,7 @@ impl Frame<'_, '_, '_> {
                 // painter only.
                 let mut connected = false;
                 let mut hidden = false;
-                if let Some(pins) = &entity.wired_pins {
+                if let Some(pins) = entity.wired_pins() {
                     for i in 0..pins.slots.len() {
                         let Some(network) = self.world.wires.slot_network(pins, i) else {
                             continue;
@@ -1738,7 +1742,7 @@ impl Frame<'_, '_, '_> {
         let mut draws = Vec::new();
         for &id in &chunk.contained_entities {
             let entity = live(self.world, id);
-            let Some(pins) = &entity.wired_pins else {
+            let Some(pins) = entity.wired_pins() else {
                 continue;
             };
             let sm = &entity.static_map;
