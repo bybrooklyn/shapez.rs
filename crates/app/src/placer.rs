@@ -10,7 +10,7 @@ use shapez_render::canvas::Canvas;
 use shapez_render::draw::{Rect, Rgba, Space};
 use shapez_render::scene::building_sprite;
 use shapez_sim::building::{MetaBuilding, Variant, building_data};
-use shapez_sim::entity::{Entity, EntityId, SlotPos, UndergroundMode};
+use shapez_sim::entity::{Building, Entity, EntityId, SlotPos, UndergroundMode};
 use shapez_sim::map::Layer;
 use shapez_sim::{Direction, Rotation, TileVec, World};
 
@@ -647,7 +647,7 @@ impl Placer {
 
     /// A fake entity of the current building at `tile` (the placer's
     /// `fakeEntity` after syncing rotation and variant).
-    fn fake_entity(&self, world: &World, tile: TileVec) -> (Entity, u8) {
+    fn fake_entity(&self, world: &World, tile: TileVec) -> (Building, u8) {
         let meta = self.current.expect("a building is selected");
         let (rotation, rotation_variant) = meta
             .compute_optimal_direction_and_rotation_variant_at_tile(
@@ -895,7 +895,7 @@ pub fn blueprint_sprite(entity: &Entity, rotation_variant: u8) -> String {
 
 /// `drawMatchingAcceptorsAndEjectors`: an arrow at every slot of the
 /// preview, red where something blocks it, faint where nothing is there.
-fn draw_matching_acceptors_and_ejectors(canvas: &mut Canvas, world: &World, fake: &Entity) {
+fn draw_matching_acceptors_and_ejectors(canvas: &mut Canvas, world: &World, fake: &Building) {
     let sm = fake.static_map;
     let mut acceptors: Vec<SlotPos> = fake
         .item_acceptor
@@ -936,7 +936,7 @@ fn draw_matching_acceptors_and_ejectors(canvas: &mut Canvas, world: &World, fake
         if let Some(id) = world.map.layer_content_xy(source.x, source.y, fake.layer) {
             let src = world.entities.get(id).expect("map entity");
             let local = src.static_map.world_to_local_tile(ws_tile);
-            let ejects_there = src.item_ejector.as_ref().is_some_and(|e| {
+            let ejects_there = world.entities.ejector(id).is_some_and(|e| {
                 e.slots.iter().any(|s| {
                     let d = s.direction.to_vector();
                     TileVec::new(s.pos.x + d.x, s.pos.y + d.y) == local

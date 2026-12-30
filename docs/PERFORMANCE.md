@@ -335,6 +335,51 @@ median 13.7 ms, 3 to 8 frames of 240 over 16.7 ms; the build from before
 the second pass gives 16 of 240 the same day, so the "about half over" of
 December 27 was a busier machine as much as the drawing.
 
+## December 30: saves
+
+A save used to write the game's text in the frame that saves and leave a
+file of about 180 bytes a building. Now the frame only copies what a save
+keeps into columns of bytes, split between the CPU's cores, and the writer
+thread compresses and writes them; a load reads them straight into the
+game and makes the map's chunks on every core (that was most of what was
+left of loading). See ARCHITECTURE.md, "Save pipeline".
+
+`examples/race` on 4 cores, medians of nine saves and fifteen loads, three
+runs each. "Before" is commit 98f20c7. The rival is Flyns157/Shapez.rust
+0.8.0, measured the same day with the same harness on another machine of
+the same kind (where "before" came out the same as here within 10%).
+
+| Their 99,936-building factory | Before | After | Rival |
+|---|---|---|---|
+| Pause (the frame that saves) | 19.6 ms | 2.7 ms | 8 ms |
+| All of a save's work | 37 ms | 10 ms | 93 ms |
+| Loading its own file | 314 ms | 39 ms | 153 ms |
+| File | 17.8 MB | 13 kB | 0.5 MB |
+
+| Other factories | Buildings | Pause | All its work | Loading | File |
+|---|---|---|---|---|---|
+| Theirs, small | 9,936 | 2.8 to 1.0 ms | 5.7 to 3.8 ms | 34 to 4 ms | 1.7 MB to 2.6 kB |
+| Everything at random | 91,701 | 22.9 to 4.0 ms | 39 to 52 ms | 335 to 49 ms | 17.7 MB to 382 kB |
+| Ours, 100x100 | 323,333 | 67 to 7.9 ms | 112 to 17 ms | 941 to 108 ms | 53 MB to 35 kB |
+
+"Everything at random" (`messy` in `tests/save_compact.rs`: every kind of
+building anywhere, wandering belts, 60 sorts of items) is as hard to
+compress as a factory gets; the neat ones are nearly all repetition. Its
+save is the one case that does more work than before, off the frame.
+
+In a page (Chrome 161, `bench`), which has no threads, a save's pause and
+the rest of its work, done in steps of at most 0.3 ms over the next frames:
+
+| Side | Buildings | Pause, before | After | The rest | Loading |
+|---|---|---|---|---|---|
+| 30 | 29,100 | 17 ms | 2 to 5 ms | 1 to 3 ms | 18 to 30 ms |
+| 60 | 116,400 | 64 ms | 7 ms | 3 ms | 53 ms |
+| 100 | 323,333 | 180 ms | 20 to 24 ms | 8 to 9 ms | 141 ms |
+
+Where the time goes now: the pause is mostly walking the entities in
+memory (80 ns each on one core), and a load is mostly first touches of new
+memory, so both shrink with `Entity` and `MapChunk`.
+
 ## Smoothness: why upstream felt more fluid
 
 Upstream advances the game by the time `requestAnimationFrame` hands it,

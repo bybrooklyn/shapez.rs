@@ -538,7 +538,13 @@ impl World {
                     if sm.rotation != rotation || new_type != wire.wire_type {
                         let entity = self.entities.get_mut(id).expect("map entity");
                         entity.static_map.rotation = rotation;
-                        MetaBuilding::Wire.update_variants(entity, rotation_variant, variant);
+                        MetaBuilding::Wire.update_variants(
+                            entity,
+                            None,
+                            None,
+                            rotation_variant,
+                            variant,
+                        );
                         entity.static_map.code =
                             code_from_building_data(MetaBuilding::Wire, variant, rotation_variant);
                         self.on_entity_changed(id);
@@ -930,14 +936,17 @@ impl World {
             * self.improvements.belt_base_speed()
             * crate::belt::ITEM_SPACING_ON_BELTS;
         let required = 1.0 - progress;
-        for entity in self
-            .entities
-            .iter_mut_with(crate::entity::Component::Filter)
-        {
+        for i in 0..self.entities.with(crate::entity::Component::Filter).len() {
+            let id = self.entities.with(crate::entity::Component::Filter)[i];
+            let crate::entity::PartsMut {
+                entity,
+                item_ejector,
+                ..
+            } = self.entities.parts_mut(id).expect("listed");
             let Some(filter) = entity.filter.as_mut() else {
                 continue;
             };
-            let ejector = entity.item_ejector.as_mut().expect("filter has an ejector");
+            let ejector = item_ejector.expect("filter has an ejector");
             let lists = [
                 &mut filter.pending_items_to_leave_through,
                 &mut filter.pending_items_to_reject,
@@ -1014,7 +1023,7 @@ fn compute_gate(gate: LogicGateType, p: &[Option<Item>]) -> GateResult {
             let Some(s) = shape(0) else {
                 return Pair(None, None);
             };
-            let Some(lower) = s.layers().first() else {
+            let Some(&lower) = s.layers().first() else {
                 return Pair(None, None);
             };
             let Some(top_right) = lower[0] else {

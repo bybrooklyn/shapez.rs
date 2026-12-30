@@ -30,9 +30,9 @@ pub fn color_below(world: &World, tile: (i32, i32), layer: Layer) -> Option<Colo
         .layer_content_xy(x, y, layer)
         .and_then(|id| world.entities.get(id));
     match contents {
-        Some(entity) if entity.miner.is_none() => entity
-            .item_ejector
-            .as_ref()?
+        Some(entity) if entity.miner.is_none() => world
+            .entities
+            .ejector(entity.uid)?
             .slots
             .iter()
             .find_map(|slot| match slot.item {

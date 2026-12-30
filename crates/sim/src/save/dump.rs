@@ -28,7 +28,7 @@ use std::fmt;
 use super::value::{Object, Value};
 use crate::analytics::CountMap;
 use crate::building::try_building_data;
-use crate::entity::{Entity, EntityId};
+use crate::entity::{Building, BuildingRef, Entity, EntityId};
 use crate::geometry::{Rotation, TileVec, Vec2};
 use crate::hub_goals::Improvements;
 use crate::item::{Item, ItemData};
@@ -213,17 +213,17 @@ fn pending_filter_items(items: &[PendingFilterItem], number: fn(f64) -> f64) -> 
 
 /// `Entity.serialize()`: the uid and every component whose saved form is
 /// not empty, in the order upstream adds them to the building.
-fn entity_value(entity: &Entity) -> Value {
+fn entity_value(entity: BuildingRef<'_>) -> Value {
     entity_value_with(entity, round4)
 }
 
 /// [`entity_value`] of a building read from a save, whose numbers are
 /// rounded already (rounding one again can move it).
-pub(super) fn saved_entity_value(entity: &Entity) -> Value {
+pub(super) fn saved_entity_value(entity: BuildingRef<'_>) -> Value {
     entity_value_with(entity, |n| n)
 }
 
-fn entity_value_with(entity: &Entity, number: fn(f64) -> f64) -> Value {
+fn entity_value_with(entity: BuildingRef<'_>, number: fn(f64) -> f64) -> Value {
     let sme = &entity.static_map;
     let mut components: Vec<(&'static str, Value)> = Vec::with_capacity(5);
     components.push((
@@ -359,7 +359,7 @@ fn entity_value_with(entity: &Entity, number: fn(f64) -> f64) -> Value {
                 .into(),
         ));
     }
-    let order = component_order(entity);
+    let order = component_order(entity.entity);
     let mut ordered = Object::with_capacity(components.len());
     for id in order {
         if let Some(at) = components.iter().position(|(k, _)| k == id) {
@@ -423,7 +423,7 @@ impl World {
         let mut dump = self.to_dump_without_lists(extras);
         if let Value::Object(o) = &mut dump {
             if let Some(v) = o.get_mut("entities") {
-                *v = Value::Array(self.entities.iter().map(entity_value).collect());
+                *v = Value::Array(self.entities.buildings().map(entity_value).collect());
             }
             if let Some(v) = o.get_mut("beltPaths") {
                 *v = Value::Array(self.belts.paths().map(belt_path_value).collect());
@@ -789,7 +789,7 @@ const DATALESS_COMPONENTS: &[&str] = &[
     "ItemProducer",
 ];
 
-fn has_component(entity: &Entity, id: &str) -> bool {
+fn has_component(entity: &Building, id: &str) -> bool {
     match id {
         "StaticMapEntity" => true,
         "Belt" => entity.belt.is_some(),
@@ -816,7 +816,7 @@ fn has_component(entity: &Entity, id: &str) -> bool {
 impl Reader {
     /// One component's saved data, applied to a freshly created entity
     /// (`component.deserialize(data)`).
-    fn component(&mut self, entity: &mut Entity, id: &str, value: &Value) -> Result<()> {
+    fn component(&mut self, entity: &mut Building, id: &str, value: &Value) -> Result<()> {
         if !KNOWN_COMPONENTS.contains(&id) {
             return self.fail("unknown component");
         }
@@ -986,7 +986,7 @@ impl Reader {
 
     /// `deserializeEntity(root, payload)`: creates the building from its
     /// code and position, then applies the saved component data.
-    fn entity(&mut self, value: &Value) -> Result<(EntityId, Entity)> {
+    fn entity(&mut self, value: &Value) -> Result<(EntityId, Building)> {
         let o = self.object(value)?;
         self.only_keys(o, &["uid", "components"])?;
         let uid = self.field(o, "uid", |r, v| r.uint(v))?;
@@ -1427,12 +1427,7 @@ impl<'a> Loader<'a> {
 
         // postLoadHook: the item ejector system rebuilds every cached link;
         // then the game counts as initialized.
-        let ejectors: Vec<EntityId> = world
-            .entities
-            .iter()
-            .filter(|e| e.item_ejector.is_some())
-            .map(|e| e.uid)
-            .collect();
+        let ejectors: Vec<EntityId> = world.entities.ejectors.uids().to_vec();
         for id in ejectors {
             world.ejector_recompute_single_entity_cache(id);
         }

@@ -182,7 +182,7 @@ fn messy(buildings: usize, sorts: usize, seed: u64) -> World {
             if let Some(on) = &mut e.lever {
                 *on = !*on;
             }
-            if let Some(storage) = &mut e.storage
+            if let Some(storage) = world.entities.storage_mut(id)
                 && storage.can_accept_item(&it)
             {
                 storage.take_item(it);
@@ -247,19 +247,16 @@ fn both_loaders_refuse_the_same_games() {
                 e.static_map.origin.x = [1 << 24, (1 << 24) + 1, i32::MIN][random.below(3)];
             }
             10 => {
-                let slots = world
-                    .entities
-                    .get_mut(id)
-                    .and_then(|e| e.item_ejector.as_mut());
+                let slots = world.entities.ejector_mut(id);
                 if let Some(slot) = slots.and_then(|e| e.slots.first_mut()) {
                     slot.progress = odd;
                 }
             }
             _ => {
-                let e = world.entities.get_mut(id).unwrap();
-                if let Some(p) = &mut e.item_processor {
+                if let Some(p) = world.entities.processor_mut(id) {
                     p.next_output_slot = [1 << 53, u64::MAX, 7][random.below(3)];
                 }
+                let e = world.entities.get_mut(id).unwrap();
                 if let Some(u) = &mut e.underground_belt {
                     for (_, time) in &mut u.pending_items {
                         *time = odd;

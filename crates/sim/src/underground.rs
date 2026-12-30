@@ -229,16 +229,17 @@ impl World {
 
     /// `handleReceiver(entity, now)`.
     fn underground_handle_receiver(&mut self, id: EntityId, now: f64) {
-        let entity = self.entities.get_mut(id).expect("listed");
+        let crate::entity::PartsMut {
+            entity,
+            item_ejector,
+            ..
+        } = self.entities.parts_mut(id).expect("listed");
         let ub = entity.underground_belt.as_mut().expect("listed");
         let Some(&(item, time)) = ub.pending_items.first() else {
             return;
         };
         if now > time {
-            let ejector = entity
-                .item_ejector
-                .as_mut()
-                .expect("receiver has an ejector");
+            let ejector = item_ejector.expect("receiver has an ejector");
             if let Some(slot) = ejector.first_free_slot() {
                 if ejector.try_eject(slot, item) {
                     ub.pending_items.remove(0);

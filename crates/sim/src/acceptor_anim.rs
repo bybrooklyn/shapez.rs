@@ -4,7 +4,8 @@
 //! (upstream doesn't save it); kept beside the entities so the components
 //! stay plain data.
 
-use std::collections::HashMap;
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, HashMap};
 
 use crate::belt::ITEM_SPACING_ON_BELTS;
 use crate::entity::EntityId;
@@ -20,16 +21,65 @@ pub struct ConsumptionAnimation {
     /// Upstream passes the acceptor slot's local direction from an ejector
     /// and the inverted local ejecting direction from a belt (the same).
     pub direction: Direction,
-    pub anim_progress: f64,
+    /// The animation clock ([`AcceptorAnimations::clock`]) at which its
+    /// progress was 0.
+    pub started: f64,
+}
+
+impl ConsumptionAnimation {
+    /// `animProgress`, 0..=1, at animation clock `clock`.
+    pub fn anim_progress(&self, clock: f64) -> f64 {
+        clock - self.started
+    }
 }
 
 /// Every acceptor's animations, by entity, plus the ticks the overview
 /// held back.
+///
+/// Upstream adds each tick's progress to every animation. Every animation
+/// moves at the same rate, so here one clock moves instead and each
+/// animation keeps the clock time it started at; the update then only
+/// visits the buildings whose oldest animation ran out, found in a heap
+/// ordered by start time.
 #[derive(Debug, Clone, Default)]
 pub struct AcceptorAnimations {
     pub by_entity: HashMap<EntityId, Vec<ConsumptionAnimation>, crate::entity::BuildUidHasher>,
     /// `accumulatedTicksWhileInMapOverview`.
     pub accumulated_ticks_in_overview: u32,
+    /// The progress every animation has made since the game started.
+    pub clock: f64,
+    /// Each animation's start, with its building, earliest first.
+    starts: BinaryHeap<Reverse<Start>>,
+}
+
+/// An animation's start clock and building, ordered by start.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Start(f64, EntityId);
+
+impl Eq for Start {}
+
+impl PartialOrd for Start {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Start {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.0.total_cmp(&other.0).then(self.1.cmp(&other.1))
+    }
+}
+
+impl AcceptorAnimations {
+    /// The building's animations with their progress now.
+    pub fn of(&self, id: EntityId) -> impl Iterator<Item = (f64, &ConsumptionAnimation)> {
+        let clock = self.clock;
+        self.by_entity
+            .get(&id)
+            .into_iter()
+            .flatten()
+            .map(move |a| (a.anim_progress(clock), a))
+    }
 }
 
 impl World {
@@ -46,7 +96,9 @@ impl World {
         if self.simplified_belts {
             return;
         }
-        self.acceptor_animations
+        let anims = &mut self.acceptor_animations;
+        let started = anims.clock - (remaining_progress * 2.0).min(1.0);
+        anims
             .by_entity
             .entry(target)
             .or_default()
@@ -54,8 +106,9 @@ impl World {
                 item,
                 slot_index,
                 direction,
-                anim_progress: (remaining_progress * 2.0).min(1.0),
+                started,
             });
+        anims.starts.push(Reverse(Start(started, target)));
     }
 
     /// `ItemAcceptorSystem.update()`: runs before the belts.
@@ -76,24 +129,36 @@ impl World {
             * ITEM_SPACING_ON_BELTS
             * ticks as f64;
         anims.accumulated_ticks_in_overview = 0;
-        let entities = &self.entities;
-        anims.by_entity.retain(|&id, list| {
+        anims.clock += progress;
+        let clock = anims.clock;
+        // The buildings with an animation past its end: upstream's loop over
+        // their list, which leaves every other list as it was.
+        while let Some(&Reverse(Start(started, id))) = anims.starts.peek() {
+            if clock - started <= 1.0 {
+                break;
+            }
+            anims.starts.pop();
+            let Some(list) = anims.by_entity.get_mut(&id) else {
+                continue;
+            };
             // A removed building takes its component, and its animations.
-            if entities.get(id).is_none() {
-                return false;
+            if self.entities.get(id).is_none() {
+                anims.by_entity.remove(&id);
+                continue;
             }
             // `fastArrayDelete`: the last entry takes the finished one's place.
             let mut i = 0;
             while i < list.len() {
-                list[i].anim_progress += progress;
-                if list[i].anim_progress > 1.0 {
+                if list[i].anim_progress(clock) > 1.0 {
                     list.swap_remove(i);
                 } else {
                     i += 1;
                 }
             }
-            !list.is_empty()
-        });
+            if list.is_empty() {
+                anims.by_entity.remove(&id);
+            }
+        }
     }
 }
 
@@ -110,17 +175,16 @@ mod tests {
         world.on_item_accepted(id, 0, Direction::Bottom, item, 0.0);
         let step = world.tickrate.delta_seconds * 2.0 * world.improvements.belt_base_speed() * 0.63;
         world.acceptor_update();
-        let anim = world.acceptor_animations.by_entity[&id][0];
-        assert!((anim.anim_progress - step).abs() < 1e-12);
+        let progress = |w: &World| w.acceptor_animations.of(id).next().unwrap().0;
+        assert!((progress(&world) - step).abs() < 1e-12);
 
         world.map_overview_active = true;
         world.acceptor_update();
         world.acceptor_update();
-        assert!((world.acceptor_animations.by_entity[&id][0].anim_progress - step).abs() < 1e-12);
+        assert!((progress(&world) - step).abs() < 1e-12);
         world.map_overview_active = false;
         world.acceptor_update();
-        let anim = world.acceptor_animations.by_entity[&id][0];
-        assert!((anim.anim_progress - 4.0 * step).abs() < 1e-12);
+        assert!((progress(&world) - 4.0 * step).abs() < 1e-12);
 
         while world.acceptor_animations.by_entity.contains_key(&id) {
             world.acceptor_update();

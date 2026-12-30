@@ -40,7 +40,7 @@ use crate::analytics::ProductionAnalytics;
 use crate::belt::BeltSystem;
 use crate::building::{MetaBuilding, Variant, building_data};
 use crate::ejector::StaleArea;
-use crate::entity::{Entity, EntityId, EntityManager};
+use crate::entity::{Building, Entity, EntityId, EntityManager};
 use crate::geometry::{Rotation, TileVec};
 use crate::hub_goals::{HubGoals, Improvements};
 use crate::levels::UpgradeId;
@@ -220,7 +220,7 @@ impl World {
     /// `freeEntityAreaBeforeBuild`, `map.placeStaticEntity` and
     /// `entityMgr.registerEntity` for an entity that fits
     /// ([`World::check_can_place_entity`]): returns its new uid.
-    pub fn place_entity(&mut self, entity: Entity) -> EntityId {
+    pub fn place_entity(&mut self, entity: Building) -> EntityId {
         self.free_entity_area_before_build(&entity);
         let uid = self.entities.generate_uid();
         let bounds = entity.static_map.tile_space_bounds();
@@ -318,6 +318,7 @@ impl World {
         };
         self.map.remove_static_entity(bounds, layer);
         let entity = self.entities.unregister(building).expect("checked above");
+        self.acceptor_animations.by_entity.remove(&building);
         self.on_entity_destroyed(&entity);
     }
 
@@ -327,18 +328,24 @@ impl World {
     /// miners drop what they hold. Storage keeps its contents (it has no
     /// `clear`).
     pub fn clear_building_contents(&mut self, building: EntityId) {
-        let Some(e) = self.entities.get_mut(building) else {
+        let Some(crate::entity::PartsMut {
+            entity: e,
+            item_ejector,
+            item_processor,
+            ..
+        }) = self.entities.parts_mut(building)
+        else {
             return;
         };
         let path = e.belt.as_ref().and_then(|b| b.assigned_path);
-        if let Some(ej) = e.item_ejector.as_mut() {
+        if let Some(ej) = item_ejector {
             for slot in &mut ej.slots {
                 slot.item = None;
                 slot.last_item = None;
                 slot.progress = 0.0;
             }
         }
-        if let Some(p) = e.item_processor.as_mut() {
+        if let Some(p) = item_processor {
             p.next_output_slot = 0;
             p.clear_inputs();
             p.ongoing_charges.clear();
@@ -383,7 +390,7 @@ impl World {
     }
 
     /// `EntityManager.registerEntity` + the `entityAdded` signal.
-    pub(crate) fn register_entity(&mut self, entity: Entity, uid: EntityId) {
+    pub(crate) fn register_entity(&mut self, entity: Building, uid: EntityId) {
         self.entities.register(entity, uid);
         if !self.game_initialized {
             // Nothing below listens while a game is loading.
@@ -398,20 +405,23 @@ impl World {
             .tile_space_bounds();
         self.belt_update_surrounding_placement(bounds);
         let entity = self.entities.get(uid).expect("just registered").clone();
-        self.notify_entity_watchers(&entity, true);
+        let has_ejector = self.entities.ejectors.row(uid).is_some();
+        self.notify_entity_watchers(&entity, has_ejector, true);
     }
 
     /// The `entityDestroyed` signal.
-    fn on_entity_destroyed(&mut self, entity: &Entity) {
+    fn on_entity_destroyed(&mut self, building: &Building) {
+        let entity = &building.entity;
         self.belt_on_entity_destroyed(entity);
         self.belt_update_surrounding_placement(entity.static_map.tile_space_bounds());
-        self.notify_entity_watchers(entity, true);
+        self.notify_entity_watchers(entity, building.item_ejector.is_some(), true);
     }
 
     /// The `entityChanged` signal.
     pub(crate) fn on_entity_changed(&mut self, id: EntityId) {
         let entity = self.entities.get(id).expect("changed entity").clone();
-        self.notify_entity_watchers(&entity, false);
+        let has_ejector = self.entities.ejectors.row(id).is_some();
+        self.notify_entity_watchers(&entity, has_ejector, false);
     }
 
     /// The listeners that only record that something changed: the stale-area
@@ -419,15 +429,18 @@ impl World {
     /// tile around) and of the underground belt system (nine tiles around),
     /// the miner system's chain flag and the wire system's stale area and
     /// recompute flag. `added_or_destroyed` is false for `entityChanged`.
-    fn notify_entity_watchers(&mut self, entity: &Entity, added_or_destroyed: bool) {
+    fn notify_entity_watchers(
+        &mut self,
+        entity: &Entity,
+        has_ejector: bool,
+        added_or_destroyed: bool,
+    ) {
         if !self.game_initialized {
             return;
         }
         self.ejector_stale_area.on_entity_signal(
             entity,
-            entity.item_ejector.is_some()
-                || entity.item_acceptor.is_some()
-                || entity.belt.is_some(),
+            has_ejector || entity.item_acceptor.is_some() || entity.belt.is_some(),
             1,
         );
         self.underground_on_entity_signal(entity);

@@ -31,7 +31,7 @@ use super::value::Value;
 use crate::belt::BeltPath;
 use crate::building::{BuildingCode, try_building_data};
 use crate::color::Color;
-use crate::entity::{Entity, EntityId};
+use crate::entity::{Building, BuildingRef, EntityId};
 use crate::geometry::{Direction, Rotation, TileRect, TileVec};
 use crate::item::Item;
 use crate::parallel::in_parallel;
@@ -356,7 +356,7 @@ const FILTER: u64 = 1 << 9;
 
 /// The components a save has data of for this building
 /// (`dump::component_order`).
-fn saved_components(e: &Entity) -> u64 {
+fn saved_components(e: BuildingRef<'_>) -> u64 {
     let bit = |on: bool, bit: u64| if on { bit } else { 0 };
     let all = bit(e.miner.is_some(), MINER)
         | bit(e.item_processor.is_some(), PROCESSOR)
@@ -397,7 +397,7 @@ fn from_quarter_turns(n: u8) -> Rotation {
 }
 
 impl Kind {
-    fn of(e: &Entity) -> Kind {
+    fn of(e: BuildingRef<'_>) -> Kind {
         let components = saved_components(e);
         Kind {
             code: e.static_map.code.0,
@@ -417,7 +417,7 @@ impl Kind {
 
     /// A building of this kind as `from_dump` makes it before it reads the
     /// saved data, if this game has such buildings.
-    fn prototype(&self) -> Result<Entity> {
+    fn prototype(&self) -> Result<Building> {
         let data = try_building_data(BuildingCode(self.code)).ok_or("an unknown building")?;
         let entity = data.meta.create_entity(
             TileVec::new(0, 0),
@@ -426,7 +426,7 @@ impl Kind {
             data.rotation_variant,
             data.variant,
         );
-        if Kind::of(&entity) == *self {
+        if Kind::of(entity.as_parts()) == *self {
             Ok(entity)
         } else {
             Err(BAD)
@@ -471,7 +471,7 @@ impl EntityColumns {
         }
     }
 
-    fn kind_number(&mut self, e: &Entity) -> usize {
+    fn kind_number(&mut self, e: BuildingRef<'_>) -> usize {
         let kind = Kind::of(e);
         let at = kind.code as usize * 16 + usize::from(kind.rotations);
         if at >= self.kind_index.len() {
@@ -495,7 +495,7 @@ impl EntityColumns {
         n
     }
 
-    fn put(&mut self, e: &Entity, numbers: Numbers) {
+    fn put(&mut self, e: BuildingRef<'_>, numbers: Numbers) {
         let kind = self.kind_number(e);
         put_uint(&mut self.kind, kind as u64);
         let components = self.kinds[kind].components;
@@ -630,7 +630,7 @@ fn ufloat_ok(n: f64) -> bool {
 
 /// The kinds a block names: the components each has data of, and a building
 /// of it.
-fn read_kinds(mut kinds: Column<'_>) -> Result<Vec<(u64, Entity)>> {
+fn read_kinds(mut kinds: Column<'_>) -> Result<Vec<(u64, Building)>> {
     let mut prototypes = Vec::new();
     while !kinds.bytes.is_empty() {
         let kind = Kind {
@@ -645,33 +645,54 @@ fn read_kinds(mut kinds: Column<'_>) -> Result<Vec<(u64, Entity)>> {
     Ok(prototypes)
 }
 
-/// The tiles a block's buildings stand on, read without the rest of them.
-/// `None` where one is farther out than a loader takes.
-fn read_areas(block: &Block) -> Result<Option<Vec<TileRect>>> {
-    let [_, kinds, mut kind, _, mut x, mut y, ..] = split::<ENTITY_COLUMNS>(&block.bytes)?;
-    let at_origin: Vec<TileRect> = read_kinds(kinds)?
-        .iter()
-        .map(|(_, e)| e.static_map.tile_space_bounds())
-        .collect();
-    if block.count as usize > kind.bytes.len() {
-        return Err(CUT);
-    }
-    let far = |n: i32| n.unsigned_abs() > MAX_COORDINATE.unsigned_abs();
-    let mut areas = Vec::with_capacity(block.count as usize);
-    for _ in 0..block.count {
-        let area = at_origin.get(kind.uint()? as usize).ok_or(BAD)?;
-        let (x, y) = (x.coordinate()?, y.coordinate()?);
-        if far(x) || far(y) {
-            return Ok(None);
+/// What a loader makes room for before it reads the buildings.
+#[derive(Default)]
+struct Room {
+    /// The tiles each building stands on.
+    areas: Vec<TileRect>,
+    /// How many have an ejector, a processor and a storage.
+    parts: [usize; 3],
+}
+
+impl Room {
+    /// Adds a block's buildings, read without the rest of them; `false`
+    /// where one is farther out than a loader takes.
+    fn add(&mut self, block: &Block) -> Result<bool> {
+        let [_, kinds, mut kind, _, mut x, mut y, ..] = split::<ENTITY_COLUMNS>(&block.bytes)?;
+        let kinds: Vec<_> = read_kinds(kinds)?
+            .iter()
+            .map(|(_, b)| {
+                let parts = [
+                    b.item_ejector.is_some(),
+                    b.item_processor.is_some(),
+                    b.storage.is_some(),
+                ];
+                (b.static_map.tile_space_bounds(), parts.map(usize::from))
+            })
+            .collect();
+        if block.count as usize > kind.bytes.len() {
+            return Err(CUT);
         }
-        areas.push(TileRect::new(area.x + x, area.y + y, area.w, area.h));
+        let far = |n: i32| n.unsigned_abs() > MAX_COORDINATE.unsigned_abs();
+        for _ in 0..block.count {
+            let (area, parts) = kinds.get(kind.uint()? as usize).ok_or(BAD)?;
+            let (x, y) = (x.coordinate()?, y.coordinate()?);
+            if far(x) || far(y) {
+                return Ok(false);
+            }
+            self.areas
+                .push(TileRect::new(area.x + x, area.y + y, area.w, area.h));
+            for (all, n) in self.parts.iter_mut().zip(parts) {
+                *all += n;
+            }
+        }
+        Ok(true)
     }
-    Ok(Some(areas))
 }
 
 /// A block's buildings as `from_dump` makes them from the same save, and
 /// whether it would take each of their numbers.
-fn read_entities(block: &Block) -> Result<(Vec<Entity>, bool)> {
+fn read_entities(block: &Block) -> Result<(Vec<Building>, bool)> {
     let [
         items,
         kinds,
@@ -967,7 +988,7 @@ impl World {
             let mut count = 0;
             for e in self
                 .entities
-                .iter_slots(i * BLOCK_ENTITIES..slots.min((i + 1) * BLOCK_ENTITIES))
+                .buildings_in(i * BLOCK_ENTITIES..slots.min((i + 1) * BLOCK_ENTITIES))
             {
                 columns.put(e, numbers);
                 count += 1;
@@ -1020,13 +1041,15 @@ impl World {
         let buildings = count(&snapshot.entities);
         let next_uid = loader.next_uid;
         let world = &mut loader.world;
-        world.entities.reserve(buildings);
-        let mut areas = Vec::with_capacity(buildings);
+        let mut room = Room::default();
         for block in &snapshot.entities {
-            areas.append(&mut read_areas(block).ok()??);
+            if !room.add(block).ok()? {
+                return None;
+            }
         }
-        world.map.create_chunks(&areas);
-        let mut areas = areas.into_iter();
+        world.entities.reserve(buildings, room.parts);
+        world.map.create_chunks(&room.areas);
+        let mut areas = room.areas.into_iter();
         let mut last_uid = None;
         // A few blocks at a time, so that the buildings are never all in
         // memory twice.
@@ -1139,7 +1162,9 @@ impl Snapshot {
         let mut entities = Vec::with_capacity(self.building_count());
         for block in &self.entities {
             match read_entities(block) {
-                Ok((all, _)) => entities.extend(all.iter().map(dump::saved_entity_value)),
+                Ok((all, _)) => {
+                    entities.extend(all.iter().map(|b| dump::saved_entity_value(b.as_parts())))
+                }
                 Err(_) => unread.entities += block.count as usize,
             }
         }

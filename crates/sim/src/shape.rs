@@ -13,8 +13,10 @@
 //! `RrRgRbRy:CwCwCwCw`), identical to upstream `getHash()` / `fromShortKey()`.
 //! This is the compatibility boundary used in saves, blueprints and the HUB.
 //!
-//! The in-memory form is a fixed `[Layer; 4]` plus a layer count: `Copy`, with
-//! no heap allocation, so a shape can ride a conveyor belt as a plain value.
+//! The in-memory form packs each quadrant into six bits (empty, or one of
+//! four sub-shapes times eight colors), three bytes a layer, plus a layer
+//! count: 13 bytes, `Copy`, with no heap allocation, so a shape rides a
+//! conveyor belt as a small plain value. [`Shape::layers`] unpacks it.
 
 use crate::color::Color;
 use core::fmt;
@@ -129,14 +131,67 @@ impl core::error::Error for ParseShapeError {}
 /// A canonical shapez shape: up to four layers, each with four quadrants.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Shape {
+    /// Per layer, its quadrants packed by [`pack_layer`]; zero past `len`.
+    packed: [[u8; 3]; MAX_LAYERS],
+    len: u8,
+}
+
+/// A quadrant in six bits: 0 when empty, else 1 + sub-shape * 8 + color.
+const fn pack_quadrant(q: Quadrant) -> u32 {
+    match q {
+        None => 0,
+        Some(p) => 1 + (p.sub as u32) * 8 + p.color as u32,
+    }
+}
+
+const fn unpack_quadrant(bits: u32) -> Quadrant {
+    if bits == 0 {
+        return None;
+    }
+    let v = bits - 1;
+    Some(Part {
+        sub: SubShape::ALL[(v / 8) as usize],
+        color: Color::ALL[(v % 8) as usize],
+    })
+}
+
+const fn pack_layer(layer: &Layer) -> [u8; 3] {
+    let v = pack_quadrant(layer[0])
+        | pack_quadrant(layer[1]) << 6
+        | pack_quadrant(layer[2]) << 12
+        | pack_quadrant(layer[3]) << 18;
+    [v as u8, (v >> 8) as u8, (v >> 16) as u8]
+}
+
+const fn unpack_layer(b: [u8; 3]) -> Layer {
+    let v = b[0] as u32 | (b[1] as u32) << 8 | (b[2] as u32) << 16;
+    [
+        unpack_quadrant(v & 63),
+        unpack_quadrant(v >> 6 & 63),
+        unpack_quadrant(v >> 12 & 63),
+        unpack_quadrant(v >> 18 & 63),
+    ]
+}
+
+/// A shape's layers, unpacked: derefs to the layers bottom to top.
+#[derive(Debug, Clone, Copy)]
+pub struct Layers {
     layers: [Layer; MAX_LAYERS],
     len: u8,
+}
+
+impl core::ops::Deref for Layers {
+    type Target = [Layer];
+
+    fn deref(&self) -> &[Layer] {
+        &self.layers[..self.len as usize]
+    }
 }
 
 impl Shape {
     /// The empty shape (zero layers). Matches `isEntirelyEmpty()` upstream.
     pub const EMPTY: Shape = Shape {
-        layers: [EMPTY_LAYER; MAX_LAYERS],
+        packed: [[0; 3]; MAX_LAYERS],
         len: 0,
     };
 
@@ -146,11 +201,13 @@ impl Shape {
     /// in debug if more than [`MAX_LAYERS`] layers are supplied.
     pub(crate) fn from_layers(src: &[Layer]) -> Shape {
         debug_assert!(src.len() <= MAX_LAYERS, "too many layers: {}", src.len());
-        let mut layers = [EMPTY_LAYER; MAX_LAYERS];
+        let mut packed = [[0; 3]; MAX_LAYERS];
         let len = src.len().min(MAX_LAYERS);
-        layers[..len].copy_from_slice(&src[..len]);
+        for (dst, layer) in packed.iter_mut().zip(&src[..len]) {
+            *dst = pack_layer(layer);
+        }
         Shape {
-            layers,
+            packed,
             len: len as u8,
         }
     }
@@ -158,10 +215,10 @@ impl Shape {
     /// `thisLayerOnly` in `HUDShapeViewer.renderForShape`: layer `index`
     /// alone, with empty layers under it (drawn at that layer's size).
     pub fn layer_only(&self, index: usize) -> Shape {
-        let mut layers = [EMPTY_LAYER; MAX_LAYERS];
-        layers[index] = self.layers[index];
+        let mut packed = [[0; 3]; MAX_LAYERS];
+        packed[index] = self.packed[index];
         Shape {
-            layers,
+            packed,
             len: index as u8 + 1,
         }
     }
@@ -171,9 +228,16 @@ impl Shape {
         self.len as usize
     }
 
-    /// The layers, bottom to top.
-    pub fn layers(&self) -> &[Layer] {
-        &self.layers[..self.len as usize]
+    /// The layers, bottom to top (unpacked).
+    pub fn layers(&self) -> Layers {
+        let mut layers = [EMPTY_LAYER; MAX_LAYERS];
+        for (dst, src) in layers.iter_mut().zip(&self.packed[..self.len as usize]) {
+            *dst = unpack_layer(*src);
+        }
+        Layers {
+            layers,
+            len: self.len,
+        }
     }
 
     /// Returns true if the shape has no layers.
@@ -280,7 +344,7 @@ impl Shape {
     /// two halves (left = [2,3], right = [0,1]).
     pub fn clone_filtered_by_quadrants(&self, include: &[usize]) -> Shape {
         let mut out: Vec<Layer> = Vec::with_capacity(self.len as usize);
-        for layer in self.layers() {
+        for layer in self.layers().iter() {
             let mut quads = *layer;
             let mut any = false;
             for (q, slot) in quads.iter_mut().enumerate() {
@@ -316,13 +380,13 @@ impl Shape {
     }
 
     fn map_layers(&self, f: impl Fn(&Layer) -> Layer) -> Shape {
-        let mut layers = [EMPTY_LAYER; MAX_LAYERS];
+        let mut packed = [[0; 3]; MAX_LAYERS];
         let n = self.len as usize;
-        for (dst, src) in layers.iter_mut().zip(&self.layers[..n]) {
-            *dst = f(src);
+        for (dst, src) in packed.iter_mut().zip(&self.packed[..n]) {
+            *dst = pack_layer(&f(&unpack_layer(*src)));
         }
         Shape {
-            layers,
+            packed,
             len: self.len,
         }
     }
@@ -401,7 +465,7 @@ impl Shape {
         // Build merged layers (may temporarily exceed MAX_LAYERS before the splice).
         let total = (merge_at + top.len as usize).max(self.len as usize);
         let mut merged: Vec<Layer> = Vec::with_capacity(total);
-        merged.extend_from_slice(self.layers());
+        merged.extend_from_slice(&self.layers());
         while merged.len() < merge_at + top.len as usize {
             merged.push(EMPTY_LAYER);
         }
@@ -443,6 +507,23 @@ mod tests {
 
     fn s(key: &str) -> Shape {
         Shape::parse(key).unwrap_or_else(|e| panic!("parse {key:?}: {e}"))
+    }
+
+    #[test]
+    fn every_quadrant_packs_and_unpacks_to_itself() {
+        assert_eq!(std::mem::size_of::<Shape>(), 13);
+        let mut all = vec![None];
+        for sub in SubShape::ALL {
+            for color in Color::ALL {
+                all.push(Some(Part { sub, color }));
+            }
+        }
+        for &a in &all {
+            for &b in &all {
+                let layer = [a, b, b, a];
+                assert_eq!(unpack_layer(pack_layer(&layer)), layer);
+            }
+        }
     }
 
     #[test]
