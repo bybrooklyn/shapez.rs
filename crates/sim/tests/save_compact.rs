@@ -5,16 +5,25 @@
 use shapez_sim::building::{BuildingCode, try_building_data};
 use shapez_sim::color::Color;
 use shapez_sim::geometry::{Direction, Rotation, TileVec};
+use shapez_sim::map::MapChunk;
 use shapez_sim::save::compact::{Snapshot, Unread};
 use shapez_sim::save::{SaveExtras, Value};
 use shapez_sim::{Item, MetaBuilding, Shape, Variant, World, bench};
 
-/// Everything in a world, as text (the chunk index, a hash map, aside).
+/// Everything in a world, as text (the chunk index, a hash map, aside, and
+/// the chunks' stamps, which no two chunks share).
 pub fn everything(world: &World) -> String {
+    let chunk = |chunk: &MapChunk| {
+        let text = format!("{chunk:?}");
+        let end = format!(", stamp: {} }}", chunk.stamp());
+        text.strip_suffix(&end)
+            .expect("stamp comes last")
+            .to_owned()
+    };
     let mut parts = vec![
         format!("{:?}", world.entities),
         format!("{:?}", world.belts),
-        format!("{:?}", world.map.chunks()),
+        world.map.chunks().iter().map(chunk).collect(),
         format!("{:?} {:?}", world.time, world.tickrate),
         format!("{:?} {:?}", world.improvements, world.hub_goals),
         format!("{:?}", world.wires),
