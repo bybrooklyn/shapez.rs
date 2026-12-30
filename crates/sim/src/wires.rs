@@ -1014,7 +1014,7 @@ fn compute_gate(gate: LogicGateType, p: &[Option<Item>]) -> GateResult {
             let Some(s) = shape(0) else {
                 return Pair(None, None);
             };
-            let Some(lower) = s.layers().first() else {
+            let Some(&lower) = s.layers().first() else {
                 return Pair(None, None);
             };
             let Some(top_right) = lower[0] else {
