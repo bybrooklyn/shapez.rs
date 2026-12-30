@@ -275,11 +275,11 @@ fn pad(image: &Image, gutter: u32, pw: u32, ph: u32) -> Image {
         let from = &image.data[sy * w * 4..][..w * 4];
         let (left, rest) = to.split_at_mut(g * 4);
         let (middle, right) = rest.split_at_mut(w * 4);
-        for px in left.chunks_exact_mut(4) {
+        for px in left.as_chunks_mut::<4>().0 {
             px.copy_from_slice(&from[..4]);
         }
         middle.copy_from_slice(from);
-        for px in right.chunks_exact_mut(4) {
+        for px in right.as_chunks_mut::<4>().0 {
             px.copy_from_slice(&from[(w - 1) * 4..]);
         }
     }

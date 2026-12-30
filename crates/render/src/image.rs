@@ -197,9 +197,11 @@ impl Image {
             let whole = if 2 * y + 1 < sh {
                 let bottom = row(2 * y + 1);
                 for ((o, t), b) in to
-                    .chunks_exact_mut(4)
-                    .zip(top.chunks_exact(8))
-                    .zip(bottom.chunks_exact(8))
+                    .as_chunks_mut::<4>()
+                    .0
+                    .iter_mut()
+                    .zip(top.as_chunks::<8>().0)
+                    .zip(bottom.as_chunks::<8>().0)
                 {
                     for c in 0..4 {
                         let sum = u16::from(t[c])
