@@ -181,7 +181,7 @@ impl World {
             let slot = &mut self.entities.ejector_mut(id).expect("ejector").slots[slot_index];
             slot.cached_target_entity = target_entity;
             slot.cached_belt_path = belt_path;
-            slot.cached_dest_slot = dest_slot;
+            slot.cached_dest_slot = dest_slot.map(|s| u8::try_from(s).expect("few acceptor slots"));
         }
     }
 
@@ -208,7 +208,7 @@ impl World {
                 }
                 let (belt_path, dest_slot, target) = (
                     slot.cached_belt_path,
-                    slot.cached_dest_slot,
+                    slot.cached_dest_slot.map(usize::from),
                     slot.cached_target_entity,
                 );
 
