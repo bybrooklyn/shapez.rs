@@ -343,26 +343,24 @@ the same way (gzip -6, no cache, a new browser each run, taking turns).
 Everything is drawn by a software GPU here (llvmpipe), so times that
 include drawing are longer than on a real one. Times are what the screen
 shows: the menu is there when its play button is, a game when its toolbar
-is. Medians; the machine is noisy, so differences under a tenth mean
-nothing.
+is. Medians, the builds taking turns; the machine is noisy, so differences
+under a tenth mean nothing.
 
 | Chrome 161, WebGL 2 | Before | After | Shapez.rust |
 |---|---|---|---|
 | Game module, compressed | 9.4 MB | **3.4 MB** | 13.3 MB |
 | All downloaded by an idle menu, without music | 24.9 MB | **8.4 MB** | 14.4 MB |
-| To the menu, local (6 runs) | 1.18 s | **0.57 s** | 1.38 s |
+| To the menu, local (7 runs) | 0.97 s | **0.63 s** | 1.44 s |
 | To the menu at 20 Mbit/s, 40 ms away (3 runs) | 5.1 s | **2.1 s** | 7.3 s |
-| New game, from the click that starts it (6 runs) | 0.85 s | **0.45 s** | 0.86 s |
+| New game, from the click that starts it (7 runs) | 0.75 s | **0.46 s** | 0.90 s |
 
-"Before" ran in the round before the last, where the build after was at
-0.72 s and Shapez.rust at 1.73 s to the menu: compare across a row with
-care. Its new game takes a second click, in a dialog; the time is from that
-one.
+Shapez.rust's new game takes a second click, in a dialog; the time is from
+that one.
 
 | Desktop | Before | After | Shapez.rust |
 |---|---|---|---|
-| Launch to the menu (9 runs) | 0.55 s | **0.28 s** | 0.35 s |
-| A save of 9,936 buildings, from the click (7 runs) | 0.39 s | 0.30 s | **0.25 s** |
+| Launch to the menu (11 runs) | 0.46 s | **0.24 s** | 0.31 s |
+| A save of 9,936 buildings, from the click (11 runs) | 0.40 s | 0.30 s | **0.24 s** |
 
 The desktop save is behind by the menu's fade: upstream fades a page out
 for 0.2 s before the next one starts, and so does shapez.rs. Shapez.rust
