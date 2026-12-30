@@ -199,7 +199,7 @@ fn noun(list: &str, n: usize) -> String {
     (if n == 1 { one } else { many }).to_owned()
 }
 
-fn unreadable(n: usize, list: &str) -> String {
+pub(crate) fn unreadable(n: usize, list: &str) -> String {
     format!("{n} {} could not be read", noun(list, n))
 }
 

@@ -221,7 +221,7 @@ fn small_game(ticks: u32) -> World {
 }
 
 #[test]
-fn a_folder_from_shapez_ce_opens_and_moves_to_text_when_saved() {
+fn a_folder_from_shapez_ce_opens_and_moves_to_our_file_when_saved() {
     let dir = temp_dir("legacy");
     std::fs::create_dir_all(&dir).unwrap();
     // A CE folder: the list and one game, both upstream's binary files.
@@ -288,7 +288,8 @@ fn a_damaged_save_is_repaired_and_kept_as_it_was() {
     let mut store = SaveStore::open(&dir).unwrap();
     let imported = store.import(&fixture("savegame_ce.bin")).unwrap();
     let path = store.path_of(&imported);
-    let text = std::fs::read_to_string(&path).unwrap();
+    // As a version that saved readable text left it.
+    let text = shapez_save::text::to_text(&store.read(&imported).unwrap());
     let n = text.lines().filter(|l| l.starts_with("{\"uid\":")).count();
     // Damage one building's line (not a belt's: belts are codes 1 to 3).
     let victim = text
@@ -316,6 +317,168 @@ fn a_damaged_save_is_repaired_and_kept_as_it_was() {
         .filter(|n| n.starts_with("damaged-"))
         .collect();
     assert_eq!(kept.len(), 1, "the damaged file is kept");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A game saved as readable text (versions up to December 2026) opens, and
+/// is today's file once saved again, with the text kept as its backup.
+#[test]
+fn an_older_text_save_opens_and_goes_on() {
+    let dir = temp_dir("older-text");
+    let mut store = SaveStore::open(&dir).unwrap();
+    let id = store.import(&fixture("savegame_ce.bin")).unwrap();
+    let path = store.path_of(&id);
+    let data = store.read(&id).unwrap();
+    let text = shapez_save::text::to_text(&data);
+    std::fs::write(&path, &text).unwrap();
+
+    let loaded = store.load(&id, 60.0).unwrap();
+    assert!(loaded.report.is_empty());
+    assert_eq!(store.read(&id).unwrap(), data);
+    store.save(&id, &loaded.world, &loaded.extras).unwrap();
+    store.flush().unwrap();
+    let saved = std::fs::read(&path).unwrap();
+    assert!(shapez_save::packed::is_packed(&saved));
+    assert!(saved.len() * 4 < text.len());
+    let previous = store.backups_of(&id).join("previous.shapez");
+    assert_eq!(std::fs::read_to_string(previous).unwrap(), text);
+    let again = store.load(&id, 60.0).unwrap();
+    assert_eq!(
+        again.world.to_dump(&again.extras),
+        World::from_dump(&loaded.world.to_dump(&loaded.extras), 60.0)
+            .map(|(w, e)| w.to_dump(&e))
+            .unwrap()
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A factory of `side` by `side` of the benchmark's loops, running.
+fn factory(side: i32, ticks: u32) -> World {
+    use shapez_sim::bench;
+    let mut world = World::with_defaults(7);
+    for op in &bench::build(side) {
+        bench::apply(&mut world, op);
+    }
+    for _ in 0..ticks {
+        world.tick();
+    }
+    world
+}
+
+/// Part of a big save lost: its last whole backup loads. Without one, what
+/// is left of it does.
+#[test]
+fn a_save_that_lost_a_block_falls_back_to_a_whole_backup() {
+    let dir = temp_dir("lost-block");
+    let mut store = SaveStore::open(&dir).unwrap();
+    let mut world = factory(12, 300);
+    let extras = SaveExtras::default();
+    let id = store.create(&world, &extras).unwrap();
+    let first = world.to_dump(&extras);
+    for _ in 0..60 {
+        world.tick();
+    }
+    store.save(&id, &world, &extras).unwrap();
+    store.flush().unwrap();
+    let path = store.path_of(&id);
+    let mut bytes = std::fs::read(&path).unwrap();
+    // In the middle: a block of buildings.
+    let at = bytes.len() / 2;
+    bytes[at] ^= 1;
+    std::fs::write(&path, &bytes).unwrap();
+
+    let loaded = store.load(&id, 60.0).unwrap();
+    assert_eq!(loaded.report.len(), 1, "{:?}", loaded.report);
+    assert!(
+        loaded.report[0].starts_with("part of the save file was lost, so the backup from"),
+        "{:?}",
+        loaded.report
+    );
+    let (expected, _) = World::from_dump(&first, 60.0).unwrap();
+    assert_eq!(
+        loaded.world.to_dump(&loaded.extras),
+        expected.to_dump(&extras)
+    );
+    let damaged = |store: &SaveStore| {
+        std::fs::read_dir(store.backups_of(&id))
+            .unwrap()
+            .filter_map(|e| e.unwrap().file_name().into_string().ok())
+            .filter(|n| n.starts_with("damaged-"))
+            .count()
+    };
+    assert_eq!(damaged(&store), 1, "the damaged file is kept");
+
+    std::fs::remove_dir_all(store.backups_of(&id)).unwrap();
+    let loaded = store.load(&id, 60.0).unwrap();
+    assert!(
+        loaded.report[0].contains("could not be read"),
+        "{:?}",
+        loaded.report
+    );
+    let left = loaded.world.entities.len();
+    assert!(left > 0 && left < world.entities.len(), "{left}");
+    assert_eq!(damaged(&store), 1);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Where a crash can stop a save: with the new file half written under its
+/// temporary name, and between the old file moving to the backups and the
+/// new one taking its place.
+#[test]
+fn a_crash_while_saving_never_loses_the_old_save() {
+    let dir = temp_dir("crash");
+    let mut store = SaveStore::open(&dir).unwrap();
+    let world = factory(3, 100);
+    let id = store.create(&world, &SaveExtras::default()).unwrap();
+    store.flush().unwrap();
+    let path = store.path_of(&id);
+    let bytes = std::fs::read(&path).unwrap();
+    let game = |store: &SaveStore| {
+        let l = store.load(&id, 60.0).unwrap();
+        (l.world.to_dump(&l.extras), l.report)
+    };
+    let (sound, _) = game(&store);
+
+    let name = path.file_name().unwrap().to_str().unwrap();
+    std::fs::write(
+        dir.join(format!(".{name}.1.tmp")),
+        &bytes[..bytes.len() / 2],
+    )
+    .unwrap();
+    assert_eq!(
+        game(&SaveStore::open(&dir).unwrap()),
+        (sound.clone(), vec![])
+    );
+
+    std::fs::rename(&path, store.backups_of(&id).join("previous.shapez")).unwrap();
+    let (dump, report) = game(&SaveStore::open(&dir).unwrap());
+    assert!(dump == sound);
+    assert!(
+        report[0].starts_with("the save file is missing"),
+        "{report:?}"
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A loaded game goes on exactly as the saved one's own dump would, whatever
+/// the factory: this is the state hash the benchmark checks.
+#[test]
+fn a_loaded_game_goes_on_like_the_saved_one() {
+    use shapez_sim::bench::state_hash;
+    let dir = temp_dir("goes-on");
+    let mut store = SaveStore::open(&dir).unwrap();
+    for (side, ticks) in [(1, 0), (4, 1000), (13, 777)] {
+        let world = factory(side, ticks);
+        let extras = SaveExtras::default();
+        let id = store.create(&world, &extras).unwrap();
+        let mut loaded = store.load(&id, 60.0).unwrap().world;
+        let (mut expected, _) = World::from_dump(&world.to_dump(&extras), 60.0).unwrap();
+        for _ in 0..600 {
+            loaded.tick();
+            expected.tick();
+        }
+        assert_eq!(state_hash(&loaded), state_hash(&expected), "side {side}");
+    }
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

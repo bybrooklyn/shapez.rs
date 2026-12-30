@@ -148,9 +148,16 @@ fn run(file: &str, ticks: usize) {
         let background_ms = ms(t);
         let size = std::fs::metadata(store.path_of(&id)).map_or(0, |m| m.len());
         println!(
-            "save: {frame_ms:.1} ms (main thread), {background_ms:.1} ms (background), {:.1} MB",
-            size as f64 / 1e6
+            "save: {frame_ms:.2} ms (main thread), {background_ms:.1} ms (background), {:.1} kB",
+            size as f64 / 1e3
         );
+    }
+    for _ in 0..5 {
+        let t = Instant::now();
+        let loaded = store.load(&id, 60.0).expect("load");
+        let load_ms = ms(t);
+        assert!(loaded.report.is_empty(), "{:?}", loaded.report);
+        println!("load of that save: {load_ms:.1} ms");
     }
     println!("rss at end {:.0} MB", rss_mb());
     let _ = std::fs::remove_dir_all(&dir);

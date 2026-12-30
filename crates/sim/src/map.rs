@@ -15,9 +15,11 @@
 //! insertion order (`chunksById` is a JS `Map`).
 
 use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hasher};
 
 use crate::entity::EntityId;
 use crate::geometry::TileRect;
+use crate::parallel::each_in_parallel;
 use crate::worldgen::{LowerLayer, MAP_CHUNK_SIZE, MapResource, Patch, generate_chunk};
 
 /// `globalConfig.mapChunkSize` as a signed tile count.
@@ -64,20 +66,30 @@ pub struct MapChunk {
 
 impl MapChunk {
     fn new(seed: i64, x: i32, y: i32) -> MapChunk {
-        let (lower_layer, patches) = generate_chunk(seed, x, y);
+        let mut chunk = MapChunk::empty(x, y);
+        chunk.generate(seed);
+        chunk
+    }
+
+    /// A chunk before its resources are made.
+    fn empty(x: i32, y: i32) -> MapChunk {
         MapChunk {
             x,
             y,
             tile_x: x * CHUNK_SIZE,
             tile_y: y * CHUNK_SIZE,
-            lower_layer,
-            patches,
+            lower_layer: Default::default(),
+            patches: Vec::new(),
             contents: [[None; MAP_CHUNK_SIZE]; MAP_CHUNK_SIZE],
             wire_contents: [[None; MAP_CHUNK_SIZE]; MAP_CHUNK_SIZE],
             contained_entities: Vec::new(),
             contained_regular: Vec::new(),
             contained_wires: Vec::new(),
         }
+    }
+
+    fn generate(&mut self, seed: i64) {
+        (self.lower_layer, self.patches) = generate_chunk(seed, self.x, self.y);
     }
 
     fn local(&self, world_x: i32, world_y: i32) -> (usize, usize) {
@@ -150,6 +162,27 @@ impl MapChunk {
             }
         }
     }
+
+    /// Puts an entity new to this chunk on tiles inside it; `false` if one
+    /// is taken.
+    fn fill_new(&mut self, entity: EntityId, tiles: TileRect, layer: Layer) -> bool {
+        let (lx, ly) = self.local(tiles.x, tiles.y);
+        let (grid, by_layer) = match layer {
+            Layer::Regular => (&mut self.contents, &mut self.contained_regular),
+            Layer::Wires => (&mut self.wire_contents, &mut self.contained_wires),
+        };
+        for column in &mut grid[lx..lx + tiles.w as usize] {
+            for slot in &mut column[ly..ly + tiles.h as usize] {
+                if slot.is_some() {
+                    return false;
+                }
+                *slot = Some(entity);
+            }
+        }
+        self.contained_entities.push(entity);
+        by_layer.push(entity);
+        true
+    }
 }
 
 /// Upstream `fastArrayDeleteValueIfContained`: remove by swapping the last
@@ -160,12 +193,34 @@ pub(crate) fn fast_array_delete_value_if_contained<T: PartialEq>(array: &mut Vec
     }
 }
 
+/// Hashes a chunk's coordinates by multiplying them (every tile looked up
+/// hashes one).
+#[derive(Debug, Default, Clone, Copy)]
+struct ChunkHasher(u64);
+
+impl Hasher for ChunkHasher {
+    fn finish(&self) -> u64 {
+        self.0 ^ (self.0 >> 32)
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.write_u32(u32::from(b));
+        }
+    }
+    fn write_i32(&mut self, n: i32) {
+        self.write_u32(n as u32);
+    }
+    fn write_u32(&mut self, n: u32) {
+        self.0 = (self.0.rotate_left(32) ^ u64::from(n)).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    }
+}
+
 /// The map (`BaseMap`).
 #[derive(Debug, Clone)]
 pub struct BaseMap {
     pub seed: i64,
     chunks: Vec<MapChunk>,
-    chunk_index: HashMap<(i32, i32), usize>,
+    chunk_index: HashMap<(i32, i32), usize, BuildHasherDefault<ChunkHasher>>,
 }
 
 impl BaseMap {
@@ -173,7 +228,7 @@ impl BaseMap {
         BaseMap {
             seed,
             chunks: Vec::new(),
-            chunk_index: HashMap::new(),
+            chunk_index: HashMap::default(),
         }
     }
 
@@ -201,6 +256,41 @@ impl BaseMap {
             }
         };
         &mut self.chunks[index]
+    }
+
+    /// Creates the chunks under each of `areas` that aren't there yet, in the
+    /// order placing something on them one by one would. Making a chunk
+    /// (its resources) is most of the work of loading a game, and on the
+    /// desktop this makes them on several threads.
+    pub(crate) fn create_chunks(&mut self, areas: &[TileRect]) {
+        let mut new = Vec::new();
+        let mut last = None;
+        for a in areas {
+            let (x0, y0) = Self::tile_to_chunk(a.x, a.y);
+            let (x1, y1) = Self::tile_to_chunk(a.right() - 1, a.bottom() - 1);
+            if last == Some((x0, y0, x1, y1)) {
+                continue;
+            }
+            last = Some((x0, y0, x1, y1));
+            for x in x0..=x1 {
+                for y in y0..=y1 {
+                    let next = self.chunks.len() + new.len();
+                    self.chunk_index.entry((x, y)).or_insert_with(|| {
+                        new.push((x, y));
+                        next
+                    });
+                }
+            }
+        }
+        let first = self.chunks.len();
+        let seed = self.seed;
+        self.chunks.reserve_exact(new.len());
+        self.chunks
+            .extend(new.iter().map(|&(x, y)| MapChunk::empty(x, y)));
+        // (A chunk's 256 tiles are worth about as many buildings.)
+        each_in_parallel(&mut self.chunks[first..], new.len() * 256, |_, chunk| {
+            chunk.generate(seed);
+        });
     }
 
     /// Tile -> chunk coordinate (`Math.floor(tile / mapChunkSize)`).
@@ -255,6 +345,36 @@ impl BaseMap {
                     .set_layer_content(x, y, Some(entity), layer);
             }
         }
+    }
+
+    /// [`BaseMap::place_static_entity`] for a building new to the map, as a
+    /// loading game places one: `false`, with part of it placed, if any of
+    /// its tiles is taken.
+    pub(crate) fn try_place_static_entity(
+        &mut self,
+        entity: EntityId,
+        bounds: TileRect,
+        layer: Layer,
+    ) -> bool {
+        // Nearly every building stands in one chunk, so it is looked up once
+        // for all of its tiles.
+        let mut dx = 0;
+        while dx < bounds.w {
+            let x = bounds.x + dx;
+            let w = (CHUNK_SIZE - x.rem_euclid(CHUNK_SIZE)).min(bounds.w - dx);
+            let mut dy = 0;
+            while dy < bounds.h {
+                let y = bounds.y + dy;
+                let h = (CHUNK_SIZE - y.rem_euclid(CHUNK_SIZE)).min(bounds.h - dy);
+                let chunk = self.chunk_at_tile_or_create(x, y);
+                if !chunk.fill_new(entity, TileRect::new(x, y, w, h), layer) {
+                    return false;
+                }
+                dy += h;
+            }
+            dx += w;
+        }
+        true
     }
 
     /// `removeStaticEntity`: clears every tile of the entity's bounds.

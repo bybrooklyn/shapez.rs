@@ -49,7 +49,7 @@ pub fn round4(n: f64) -> f64 {
 pub const MAX_COORDINATE: i32 = 1 << 24;
 
 /// `Number.MAX_SAFE_INTEGER`.
-const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
+pub(super) const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
 
 /// Parts of a savegame the simulation doesn't use but a game must keep:
 /// the camera, the real-time clock, pinned shapes, waypoints and mod data.
@@ -198,14 +198,14 @@ fn component_order(entity: &Entity) -> &'static [&'static str] {
     }
 }
 
-fn pending_filter_items(items: &[PendingFilterItem]) -> Value {
+fn pending_filter_items(items: &[PendingFilterItem], number: fn(f64) -> f64) -> Value {
     Value::Array(
         items
             .iter()
             .map(|p| {
                 Object::with_capacity(4)
                     .field("item", item_value(&p.item))
-                    .field("progress", round4(p.progress).into())
+                    .field("progress", number(p.progress).into())
                     .into()
             })
             .collect(),
@@ -215,6 +215,16 @@ fn pending_filter_items(items: &[PendingFilterItem]) -> Value {
 /// `Entity.serialize()`: the uid and every component whose saved form is
 /// not empty, in the order upstream adds them to the building.
 fn entity_value(entity: &Entity) -> Value {
+    entity_value_with(entity, round4)
+}
+
+/// [`entity_value`] of a building read from a save, whose numbers are
+/// rounded already (rounding one again can move it).
+pub(super) fn saved_entity_value(entity: &Entity) -> Value {
+    entity_value_with(entity, |n| n)
+}
+
+fn entity_value_with(entity: &Entity, number: fn(f64) -> f64) -> Value {
     let sme = &entity.static_map;
     let mut components: Vec<(&'static str, Value)> = Vec::with_capacity(5);
     components.push((
@@ -236,7 +246,7 @@ fn entity_value(entity: &Entity) -> Value {
         components.push((
             "Miner",
             Object::with_capacity(4)
-                .field("lastMiningTime", round4(miner.last_mining_time).into())
+                .field("lastMiningTime", number(miner.last_mining_time).into())
                 .field(
                     "itemChainBuffer",
                     Value::Array(miner.item_chain_buffer.iter().map(item_value).collect()),
@@ -259,7 +269,7 @@ fn entity_value(entity: &Entity) -> Value {
             .map(|slot| {
                 Object::with_capacity(4)
                     .field("item", opt_item_value(&slot.item))
-                    .field("progress", round4(slot.progress).into())
+                    .field("progress", number(slot.progress).into())
                     .into()
             })
             .collect();
@@ -284,7 +294,7 @@ fn entity_value(entity: &Entity) -> Value {
             .pending_items
             .iter()
             .map(|(item, remaining)| {
-                Value::Array(vec![item_value(item), round4(*remaining).into()])
+                Value::Array(vec![item_value(item), number(*remaining).into()])
             })
             .collect();
         components.push((
@@ -341,11 +351,11 @@ fn entity_value(entity: &Entity) -> Value {
             Object::with_capacity(4)
                 .field(
                     "pendingItemsToLeaveThrough",
-                    pending_filter_items(&filter.pending_items_to_leave_through),
+                    pending_filter_items(&filter.pending_items_to_leave_through, number),
                 )
                 .field(
                     "pendingItemsToReject",
-                    pending_filter_items(&filter.pending_items_to_reject),
+                    pending_filter_items(&filter.pending_items_to_reject, number),
                 )
                 .into(),
         ));
@@ -365,26 +375,46 @@ fn entity_value(entity: &Entity) -> Value {
 
 /// One of the dump's `beltPaths`.
 fn belt_path_value(path: &crate::belt::BeltPath) -> Value {
+    belt_path_value_with(
+        &path.entity_path,
+        &path.items,
+        path.spacing_to_first_item,
+        round4,
+    )
+}
+
+/// [`belt_path_value`] of a path read from a save.
+pub(super) fn saved_belt_path_value(
+    belts: &[EntityId],
+    items: &[(f64, Item)],
+    spacing: f64,
+) -> Value {
+    belt_path_value_with(belts, items, spacing, |n| n)
+}
+
+fn belt_path_value_with(
+    belts: &[EntityId],
+    items: &[(f64, Item)],
+    spacing: f64,
+    number: fn(f64) -> f64,
+) -> Value {
     Object::with_capacity(3)
         .field(
             "entityPath",
-            Value::Array(path.entity_path.iter().map(|e| e.0.into()).collect()),
+            Value::Array(belts.iter().map(|e| e.0.into()).collect()),
         )
         .field(
             "items",
             Value::Array(
-                path.items
+                items
                     .iter()
                     .map(|(distance, item)| {
-                        Value::Array(vec![round4(*distance).into(), item_value(item)])
+                        Value::Array(vec![number(*distance).into(), item_value(item)])
                     })
                     .collect(),
             ),
         )
-        .field(
-            "spacingToFirstItem",
-            round4(path.spacing_to_first_item).into(),
-        )
+        .field("spacingToFirstItem", number(spacing).into())
         .into()
 }
 
@@ -1335,6 +1365,27 @@ impl World {
         tick_rate: f64,
         adopt_stray_belts: bool,
     ) -> Result<(World, SaveExtras)> {
+        let mut loader = Loader::start(dump, tick_rate)?;
+        loader.lists(adopt_stray_belts)?;
+        loader.finish()
+    }
+}
+
+/// [`World::from_dump`] in three parts: everything before the buildings
+/// ([`Loader::start`]), the buildings and belt paths ([`Loader::lists`], or
+/// read from elsewhere into [`Loader::world`]), and the rest
+/// ([`Loader::finish`]).
+pub(super) struct Loader<'a> {
+    r: Reader,
+    top: &'a Object,
+    pub(super) world: World,
+    extras: SaveExtras,
+    /// `entityMgr.nextUid`: every building's uid is below it.
+    pub(super) next_uid: u64,
+}
+
+impl<'a> Loader<'a> {
+    pub(super) fn start(dump: &'a Value, tick_rate: f64) -> Result<Loader<'a>> {
         let mut r = Reader {
             path: Vec::new(),
             depth: 0,
@@ -1453,7 +1504,25 @@ impl World {
             *world.improvements.get_mut(id) = total;
         }
         world.hub_goals.compute_next_goal(world.map.seed);
+        Ok(Loader {
+            r,
+            top,
+            world,
+            extras,
+            next_uid,
+        })
+    }
 
+    /// `entities` and `beltPaths`.
+    fn lists(&mut self, adopt_stray_belts: bool) -> Result<()> {
+        let Loader {
+            r,
+            top,
+            world,
+            next_uid,
+            ..
+        } = self;
+        let (top, next_uid) = (*top, *next_uid);
         // Entities, in the saved order.
         let entities = r.field(top, "entities", |r, v| r.array(v))?;
         let mut seen = HashSet::new();
@@ -1601,7 +1670,18 @@ impl World {
                 world.belt_add_entity_to_paths(stray);
             }
         }
+        Ok(())
+    }
 
+    /// What follows the lists, and `GameCore.postLoadHook()`.
+    pub(super) fn finish(self) -> Result<(World, SaveExtras)> {
+        let Loader {
+            mut r,
+            top,
+            mut world,
+            mut extras,
+            ..
+        } = self;
         extras.pinned_shapes = r.field(top, "pinnedShapes", |r, v| {
             let o = r.object(v)?;
             r.field(o, "shapes", |r, v| {

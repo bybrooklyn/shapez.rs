@@ -536,6 +536,7 @@ struct Stats {
     chunks: usize,
     saves: usize,
     loads: usize,
+    snapshots: usize,
     save_bytes: usize,
 }
 
@@ -888,6 +889,39 @@ fn run_scenario(scenario: &Value, stats: &mut Stats) -> Result<(), String> {
                 "{list} lines differ from the dump:\n{}\n{}",
                 String::from_utf8_lossy(&got),
                 String::from_utf8_lossy(&want)
+            ));
+        }
+    }
+    // The save file's blocks give the same dump, and load to the same game.
+    let snapshot = world.snapshot(&SaveExtras::default());
+    if let Some(diff) = dump_diff(&snapshot.to_dump().0, &dump, "snapshot") {
+        return Err(diff);
+    }
+    match (
+        World::from_dump(&dump, 60.0),
+        World::from_snapshot(&snapshot, 60.0),
+    ) {
+        (Ok((mut a, _)), Some((mut b, _))) => {
+            for ticks in [0, 300] {
+                for _ in 0..ticks {
+                    a.tick();
+                    b.tick();
+                }
+                let all = |w: &World| format!("{:?} {:?} {:?}", w.entities, w.belts, w.wires);
+                if all(&a) != all(&b)
+                    || format!("{:?}", a.map.chunks()) != format!("{:?}", b.map.chunks())
+                {
+                    return Err(format!("the snapshot's game differs after {ticks} ticks"));
+                }
+            }
+            stats.snapshots += 1;
+        }
+        (Err(_), None) => {}
+        (a, b) => {
+            return Err(format!(
+                "from_dump: {:?}, from_snapshot loads: {}",
+                a.map(|_| "loads"),
+                b.is_some()
             ));
         }
     }

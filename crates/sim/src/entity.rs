@@ -835,6 +835,27 @@ impl EntityManager {
         self.slots.iter().flatten()
     }
 
+    /// How many slots there are: the entities and the holes between them.
+    pub(crate) fn slot_count(&self) -> usize {
+        self.slots.len()
+    }
+
+    /// The entities in some of the slots ([`EntityManager::slot_count`]),
+    /// for a walk over all of them split between threads.
+    pub(crate) fn iter_slots(
+        &self,
+        slots: std::ops::Range<usize>,
+    ) -> impl Iterator<Item = &Entity> {
+        self.slots[slots].iter().flatten()
+    }
+
+    /// Makes room for `n` more entities.
+    pub(crate) fn reserve(&mut self, n: usize) {
+        self.slots.reserve_exact(n);
+        self.slot_uids.reserve_exact(n);
+        self.slot_of.dense.reserve(n);
+    }
+
     /// All entities in upstream iteration order, mutably.
     pub fn iter_mut(&mut self) -> impl Iterator<Item = &mut Entity> {
         self.slots.iter_mut().flatten()

@@ -14,6 +14,7 @@
 pub mod file;
 pub mod fs;
 pub mod gzip;
+pub mod packed;
 pub mod settings;
 pub mod store;
 pub mod text;

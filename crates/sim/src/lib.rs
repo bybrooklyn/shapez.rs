@@ -23,6 +23,7 @@ pub mod item_processor;
 pub mod levels;
 pub mod map;
 pub mod miner;
+mod parallel;
 pub mod puzzle;
 pub mod rng;
 pub mod save;
