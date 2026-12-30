@@ -185,17 +185,17 @@ impl ChunkView {
                     &mut view.underlays,
                     matches!(meta, MetaBuilding::Balancer | MetaBuilding::Reader),
                 ),
-                (&mut view.ejectors, entity.item_ejector.is_some()),
+                (&mut view.ejectors, world.entities.ejector(id).is_some()),
                 (&mut view.acceptors, entity.item_acceptor.is_some()),
                 (&mut view.miners, entity.miner.is_some()),
                 (&mut view.levers, entity.lever.is_some()),
                 (&mut view.displays, entity.display),
-                (&mut view.storages, entity.storage.is_some()),
+                (&mut view.storages, world.entities.storage(id).is_some()),
                 (&mut view.producers, entity.item_producer),
                 (&mut view.goals, entity.goal_acceptor.is_some()),
                 (
                     &mut view.overlays,
-                    match &entity.item_processor {
+                    match world.entities.processor(id) {
                         Some(p) => {
                             p.processing_requirement == Some(ProcessingRequirement::PainterQuad)
                         }
