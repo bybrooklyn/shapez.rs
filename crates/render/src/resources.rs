@@ -7,17 +7,39 @@ use std::borrow::Cow;
 use std::path::PathBuf;
 
 thread_local! {
-    /// The fetched files that have arrived.
-    static FETCHED: std::cell::RefCell<std::collections::HashMap<&'static str, &'static [u8]>> =
+    /// The fetched files that have arrived and weren't read yet, and those
+    /// asked for and on their way.
+    static FETCHED: std::cell::RefCell<std::collections::HashMap<&'static str, Vec<u8>>> =
         std::cell::RefCell::new(std::collections::HashMap::new());
+    static WANTED: std::cell::RefCell<Vec<(&'static str, Wanted)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
 }
 
-/// A fetched file's bytes, once they've arrived.
-fn fetched(rel: &str) -> Option<&'static [u8]> {
-    if embedded::FETCHED.is_empty() {
-        return None;
+/// How far a wanted file is.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Wanted {
+    Asked,
+    Fetching,
+    /// It couldn't be had: not asked for again.
+    Failed,
+}
+
+/// A fetched file's bytes, once they've arrived. They are given out once
+/// (pictures are decoded and packed, not read again and again): a file
+/// wanted later is fetched again, from the browser's cache. Until it is
+/// here it's put down as wanted.
+fn fetched(rel: &str) -> Option<Vec<u8>> {
+    let i = embedded::FETCHED.binary_search(&rel).ok()?;
+    let name = embedded::FETCHED[i];
+    if let Some(bytes) = FETCHED.with_borrow_mut(|f| f.remove(name)) {
+        return Some(bytes);
     }
-    FETCHED.with_borrow(|f| f.get(rel).copied())
+    WANTED.with_borrow_mut(|w| {
+        if !w.iter().any(|(n, _)| *n == name) {
+            w.push((name, Wanted::Asked));
+        }
+    });
+    None
 }
 
 mod embedded {
@@ -50,7 +72,7 @@ impl Resources {
                 .binary_search_by(|(name, _)| (*name).cmp(rel))
                 .ok()
                 .map(|i| Cow::Borrowed(embedded::FILES[i].1))
-                .or_else(|| fetched(rel).map(Cow::Borrowed)),
+                .or_else(|| fetched(rel).map(Cow::Owned)),
             Resources::Dir(dir) => std::fs::read(dir.join(rel)).ok().map(Cow::Owned),
         }
     }
@@ -84,23 +106,38 @@ impl Resources {
     }
 
     /// The files the browser build fetches instead of building in (none
-    /// elsewhere), sorted: [`Resources::read`] finds each once
+    /// elsewhere), sorted. [`Resources::read`] finds one once
     /// [`Resources::store_fetched`] has it.
     pub fn fetched_names() -> &'static [&'static str] {
         embedded::FETCHED
     }
 
-    /// Keeps the bytes of a fetched file (one of
-    /// [`Resources::fetched_names`]) for the rest of the visit.
-    pub fn store_fetched(rel: &str, bytes: Vec<u8>) {
-        let Ok(i) = embedded::FETCHED.binary_search(&rel) else {
-            return;
-        };
-        FETCHED.with_borrow_mut(|f| {
-            // Leaked: they'd be in the module for good otherwise.
-            f.entry(embedded::FETCHED[i])
-                .or_insert_with(|| Box::leak(bytes.into_boxed_slice()));
+    /// The files [`Resources::read`] was asked for since the last call and
+    /// didn't have, to be fetched.
+    pub fn take_wanted() -> Vec<&'static str> {
+        WANTED.with_borrow_mut(|w| {
+            let asked = w.iter_mut().filter(|(_, how)| *how == Wanted::Asked);
+            asked
+                .map(|(name, how)| {
+                    *how = Wanted::Fetching;
+                    *name
+                })
+                .collect()
+        })
+    }
+
+    /// Hands over the bytes of a wanted file, or that it can't be had.
+    pub fn store_fetched(rel: &'static str, bytes: Option<Vec<u8>>) {
+        WANTED.with_borrow_mut(|w| match &bytes {
+            Some(_) => w.retain(|(name, _)| *name != rel),
+            None => w
+                .iter_mut()
+                .filter(|(name, _)| *name == rel)
+                .for_each(|(_, how)| *how = Wanted::Failed),
         });
+        if let Some(bytes) = bytes {
+            FETCHED.with_borrow_mut(|f| f.insert(rel, bytes));
+        }
     }
 }
 

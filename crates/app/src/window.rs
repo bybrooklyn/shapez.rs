@@ -684,6 +684,8 @@ impl Running {
         self.poll_pad(dt);
         self.shell.frame(dt);
         self.shell.draw();
+        #[cfg(target_arch = "wasm32")]
+        web::fetch_wanted_pictures();
         if let Some(audio) = &mut self.audio {
             audio.set_volumes(
                 self.shell.settings.range("soundVolume"),
@@ -844,7 +846,7 @@ impl ApplicationHandler for App {
         {
             // The GPU is asked for in the background; the game is picked up
             // at the next event (the window asks for a redraw to make one).
-            web::fetch_left_out_pictures();
+            web::cache_left_out_pictures();
             let poke = window.clone();
             wasm_bindgen_futures::spawn_local(async move {
                 *ready.borrow_mut() = Some(start(window, options).await);

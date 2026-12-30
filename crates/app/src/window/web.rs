@@ -4,6 +4,8 @@
 use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;
 
+use shapez_render::resources::Resources;
+
 use super::Picked;
 
 /// `link.download = name; link.click()` on a blob of `bytes`.
@@ -112,15 +114,14 @@ pub fn pick_file(accept: &str, picked: Picked) {
     input.click();
 }
 
-/// Fetches the pictures the browser build leaves out of the module
-/// ([`Resources::fetched_names`], copied next to the page by
-/// `tools/web/build.sh`), one after another in the background; each can be
-/// drawn once it has arrived. The first tutorial animations come first (a
-/// new game shows one at once), then the buildings' pictures.
-///
-/// [`Resources::fetched_names`]: shapez_render::resources::Resources::fetched_names
-pub fn fetch_left_out_pictures() {
-    use shapez_render::resources::Resources;
+/// Has the browser fetch the pictures the browser build leaves out of the
+/// module ([`Resources::fetched_names`], copied next to the page by
+/// `tools/web/build.sh`) into its cache, one after another in the
+/// background, so each is there at once when it's wanted
+/// ([`fetch_wanted_pictures`]). The page itself keeps none of them: they
+/// are 13 MB, and a visit shows a few. The first tutorial animations come
+/// first (a new game shows one at once), then the buildings' pictures.
+pub fn cache_left_out_pictures() {
     let mut names = Resources::fetched_names().to_vec();
     if names.is_empty() {
         return;
@@ -129,9 +130,9 @@ pub fn fetch_left_out_pictures() {
     wasm_bindgen_futures::spawn_local(async move {
         let mut failed = 0;
         for name in names {
-            match fetch_bytes(name).await {
-                Some(bytes) => Resources::store_fetched(name, bytes),
-                None => failed += 1,
+            // Read to its end, as only a whole answer is cached.
+            if fetch_buffer(name).await.is_none() {
+                failed += 1;
             }
         }
         if failed > 0 {
@@ -143,6 +144,15 @@ pub fn fetch_left_out_pictures() {
             );
         }
     });
+}
+
+/// Fetches the left-out pictures the game asked for since the last frame.
+pub fn fetch_wanted_pictures() {
+    for name in Resources::take_wanted() {
+        wasm_bindgen_futures::spawn_local(async move {
+            Resources::store_fetched(name, fetch_bytes(name).await);
+        });
+    }
 }
 
 /// Fetches the fonts for Chinese, Japanese and Korean text
@@ -168,6 +178,12 @@ pub fn fetch_fallback_fonts() {
 
 /// The bytes at `url` (relative to the page), if it answers 200.
 async fn fetch_bytes(url: &str) -> Option<Vec<u8>> {
+    let buffer = fetch_buffer(url).await?;
+    Some(js_sys::Uint8Array::new(&buffer).to_vec())
+}
+
+/// [`fetch_bytes`], left outside the module's memory.
+async fn fetch_buffer(url: &str) -> Option<wasm_bindgen::JsValue> {
     use wasm_bindgen_futures::JsFuture;
     let window = web_sys::window()?;
     let response: web_sys::Response = JsFuture::from(window.fetch_with_str(url))
@@ -178,6 +194,5 @@ async fn fetch_bytes(url: &str) -> Option<Vec<u8>> {
     if !response.ok() {
         return None;
     }
-    let buffer = JsFuture::from(response.array_buffer().ok()?).await.ok()?;
-    Some(js_sys::Uint8Array::new(&buffer).to_vec())
+    JsFuture::from(response.array_buffer().ok()?).await.ok()
 }
