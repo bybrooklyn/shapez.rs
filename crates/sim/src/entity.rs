@@ -779,6 +779,17 @@ impl<T> Table<T> {
         self.row_of.get(uid).map(|r| r as usize)
     }
 
+    /// [`Table::row`] for uids asked in ascending order (walking another
+    /// table): moves `cursor` forward instead of looking the uid up, so
+    /// the walk reads this table front to back too.
+    #[inline]
+    pub fn row_after(&self, uid: EntityId, cursor: &mut usize) -> Option<usize> {
+        while *cursor < self.uids.len() && self.uids[*cursor] < uid {
+            *cursor += 1;
+        }
+        (self.uids.get(*cursor) == Some(&uid)).then_some(*cursor)
+    }
+
     #[inline]
     pub fn get(&self, uid: EntityId) -> Option<&T> {
         self.row(uid).map(|r| &self.rows[r])
