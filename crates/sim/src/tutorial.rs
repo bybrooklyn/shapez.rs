@@ -31,7 +31,6 @@ pub fn current_hint(world: &World) -> Option<&'static str> {
             .with(Component::Miner)
             .iter()
             .filter_map(|&id| world.entities.get(id))
-            .filter(|e| e.miner.is_some())
     };
     let level = world.hub_goals.level;
     let hints: &[(&'static str, &dyn Fn() -> bool)] = match level {
@@ -85,7 +84,7 @@ fn miner_feeds_hub(world: &World) -> bool {
             .is_some_and(|e| e.hub);
         to_hub
             && world.entities.iter().any(|e| {
-                e.miner.is_some()
+                world.entities.miner(e.uid).is_some()
                     && world
                         .entities
                         .ejector(e.uid)

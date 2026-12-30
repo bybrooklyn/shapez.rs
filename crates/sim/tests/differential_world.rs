@@ -30,7 +30,7 @@ use shapez_sim::geometry::{Rotation, TileRect, TileVec};
 use shapez_sim::item::Item;
 use shapez_sim::item_processor::OutItem;
 use shapez_sim::levels::{REGULAR_MODE_LEVELS, UpgradeId, upgrades};
-use shapez_sim::map::Layer;
+use shapez_sim::map::{Layer, MapChunk};
 use shapez_sim::save::{self, SaveExtras, msgpack};
 use shapez_sim::{Color, Improvements, MapResource, MetaBuilding, Shape, Variant, World};
 
@@ -107,15 +107,15 @@ fn snapshot_wires(world: &World, out: &mut BTreeMap<String, Value>) {
         }
     }
     for e in world.entities.iter() {
-        if let Some(w) = &e.wire {
+        if let Some(w) = e.wire() {
             name(&mut order, w.linked_network);
         }
-        if let Some(t) = &e.wire_tunnel {
+        if let Some(t) = e.wire_tunnel() {
             for &n in &t.linked_networks {
                 name(&mut order, Some(n));
             }
         }
-        if let Some(p) = &e.wired_pins {
+        if let Some(p) = e.wired_pins() {
             for slot in &p.slots {
                 name(&mut order, slot.linked_network);
             }
@@ -155,7 +155,7 @@ fn snapshot_wires(world: &World, out: &mut BTreeMap<String, Value>) {
     };
     for e in world.entities.iter() {
         let uid = e.uid.0;
-        if let Some(p) = &e.wired_pins {
+        if let Some(p) = e.wired_pins() {
             let row: Vec<Value> = p
                 .slots
                 .iter()
@@ -163,7 +163,7 @@ fn snapshot_wires(world: &World, out: &mut BTreeMap<String, Value>) {
                 .collect();
             out.insert(format!("wl:{uid}"), Value::Array(row));
         }
-        if let Some(w) = &e.wire {
+        if let Some(w) = e.wire() {
             out.insert(
                 format!("wi:{uid}"),
                 json!([
@@ -173,7 +173,7 @@ fn snapshot_wires(world: &World, out: &mut BTreeMap<String, Value>) {
                 ]),
             );
         }
-        if let Some(t) = &e.wire_tunnel {
+        if let Some(t) = e.wire_tunnel() {
             let row: Vec<Value> = t
                 .linked_networks
                 .iter()
@@ -181,16 +181,16 @@ fn snapshot_wires(world: &World, out: &mut BTreeMap<String, Value>) {
                 .collect();
             out.insert(format!("wt:{uid}"), Value::Array(row));
         }
-        if let Some(sig) = &e.constant_signal {
-            out.insert(format!("cs:{uid}"), opt_item(sig));
+        if let Some(sig) = e.constant_signal() {
+            out.insert(format!("cs:{uid}"), opt_item(&sig));
         }
-        if let Some(t) = e.lever {
+        if let Some(t) = e.lever() {
             out.insert(format!("lv:{uid}"), json!(if t { 1 } else { 0 }));
         }
-        if let Some(g) = e.logic_gate {
+        if let Some(g) = e.logic_gate() {
             out.insert(format!("lg:{uid}"), json!(g.name()));
         }
-        if let Some(r) = &e.belt_reader {
+        if let Some(r) = e.belt_reader() {
             out.insert(
                 format!("br:{uid}"),
                 json!([
@@ -201,7 +201,7 @@ fn snapshot_wires(world: &World, out: &mut BTreeMap<String, Value>) {
                 ]),
             );
         }
-        if let Some(f) = &e.filter {
+        if let Some(f) = e.filter() {
             out.insert(
                 format!("fi:{uid}"),
                 json!([
@@ -301,7 +301,7 @@ fn snapshot(world: &World, goals: bool, wires: bool) -> BTreeMap<String, Value> 
     for e in world.entities.iter() {
         entity_rows(world, e, &path_ids, &mut out);
         if (goals || wires)
-            && let Some(pins) = &e.wired_pins
+            && let Some(pins) = e.wired_pins()
         {
             out.insert(
                 format!("wp:{}", e.uid.0),
@@ -378,7 +378,7 @@ fn entity_rows(
             json!([opt_item(&st.stored_item), st.stored_count]),
         );
     }
-    if let Some(ub) = &e.underground_belt {
+    if let Some(ub) = world.entities.underground(e.uid) {
         out.insert(
             format!("ub:{uid}"),
             json!([
@@ -393,7 +393,7 @@ fn entity_rows(
             ]),
         );
     }
-    if let Some(m) = &e.miner {
+    if let Some(m) = world.entities.miner(e.uid) {
         out.insert(
             format!("mi:{uid}"),
             json!([
@@ -535,6 +535,7 @@ struct Stats {
     chunks: usize,
     saves: usize,
     loads: usize,
+    snapshots: usize,
     save_bytes: usize,
 }
 
@@ -622,7 +623,7 @@ fn run_scenario(scenario: &Value, stats: &mut Stats) -> Result<(), String> {
                 json!(world.delete_building_at_layer(TileVec::new(x, y), layer))
             }
             "signal" => match world.map.layer_content_xy(x, y, Layer::Wires) {
-                Some(id) => match world.entities.get_mut(id).unwrap().constant_signal.as_mut() {
+                Some(id) => match world.entities.get_mut(id).unwrap().constant_signal_mut() {
                     Some(sig) => {
                         *sig = op["item"].as_str().map(parse_item);
                         json!(true)
@@ -632,7 +633,7 @@ fn run_scenario(scenario: &Value, stats: &mut Stats) -> Result<(), String> {
                 None => json!(false),
             },
             "lever" => match world.map.layer_content_xy(x, y, Layer::Regular) {
-                Some(id) => match world.entities.get_mut(id).unwrap().lever.as_mut() {
+                Some(id) => match world.entities.get_mut(id).unwrap().lever_mut() {
                     Some(t) => {
                         *t = !*t;
                         json!(true)
@@ -861,37 +862,53 @@ fn run_scenario(scenario: &Value, stats: &mut Stats) -> Result<(), String> {
         }
         stats.chunks += 1;
     }
-    // The save file's two long lists, written straight to text, are the
-    // dump's own values as JSON, line for line.
     let dump = world.to_dump(&SaveExtras::default());
-    for (list, write) in [
-        (
-            "entities",
-            World::write_entity_lines as fn(&World, &mut Vec<u8>),
-        ),
-        ("beltPaths", World::write_belt_path_lines),
-    ] {
-        let mut want = Vec::new();
-        if let save::Value::Object(o) = &dump
-            && let Some(save::Value::Array(values)) = o.get(list)
-        {
-            for v in values {
-                shapez_sim::save::json::stringify_onto(&mut want, v);
-                want.extend_from_slice(b",\n");
+    // The save file's blocks give the same dump, and load to the same game.
+    let snapshot = world.snapshot(&SaveExtras::default());
+    if let Some(diff) = dump_diff(&snapshot.to_dump().0, &dump, "snapshot") {
+        return Err(diff);
+    }
+    match (
+        World::from_dump(&dump, 60.0),
+        World::from_snapshot(&snapshot, 60.0),
+    ) {
+        (Ok((mut a, _)), Some((mut b, _))) => {
+            for ticks in [0, 300] {
+                for _ in 0..ticks {
+                    a.tick();
+                    b.tick();
+                }
+                let all = |w: &World| format!("{:?} {:?} {:?}", w.entities, w.belts, w.wires);
+                if all(&a) != all(&b) || !same_chunks(a.map.chunks(), b.map.chunks()) {
+                    return Err(format!("the snapshot's game differs after {ticks} ticks"));
+                }
             }
+            stats.snapshots += 1;
         }
-        let mut got = Vec::new();
-        write(&world, &mut got);
-        if got != want {
+        (Err(_), None) => {}
+        (a, b) => {
             return Err(format!(
-                "{list} lines differ from the dump:\n{}\n{}",
-                String::from_utf8_lossy(&got),
-                String::from_utf8_lossy(&want)
+                "from_dump: {:?}, from_snapshot loads: {}",
+                a.map(|_| "loads"),
+                b.is_some()
             ));
         }
     }
     stats.scenarios += 1;
     Ok(())
+}
+
+/// Whether two maps' chunks are the same in everything but their stamps,
+/// which no two chunks share.
+fn same_chunks(a: &[MapChunk], b: &[MapChunk]) -> bool {
+    let all = |chunk: &MapChunk| {
+        let text = format!("{chunk:?}");
+        let end = format!(", stamp: {} }}", chunk.stamp());
+        text.strip_suffix(&end)
+            .expect("stamp comes last")
+            .to_owned()
+    };
+    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| all(a) == all(b))
 }
 
 fn run_fixture(name: &str) -> Stats {

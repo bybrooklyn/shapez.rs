@@ -36,6 +36,9 @@ fn options() -> Result<WindowOptions, String> {
                 println!("       shapez --bench [SIDE] [TICKS]   (headless benchmark)");
                 println!("       shapez --bench-ops [SIDE]       (the benchmark's build as JSON)");
                 println!("       shapez --repair FILE            (repair a damaged savegame file)");
+                println!(
+                    "       shapez --text FILE              (write a savegame out as readable text)"
+                );
                 std::process::exit(0);
             }
             other => return Err(format!("unknown argument {other}")),
@@ -50,9 +53,39 @@ fn options() -> Result<WindowOptions, String> {
         size: None,
     })
 }
-/// `shapez --repair FILE`: loads a savegame file (shapez.rs's text or
+/// Writes `data` as text next to the savegame file it came from, as
+/// `NAME-{what}.shapez`, which the game imports like any other.
+fn write_text(
+    path: &std::path::Path,
+    what: &str,
+    data: &shapez_save::SavegameData,
+) -> Result<(), String> {
+    let stem = path
+        .file_stem()
+        .map_or("savegame".into(), |s| s.to_string_lossy());
+    let out = path.with_file_name(format!("{stem}-{what}.{}", shapez_save::text::EXTENSION));
+    std::fs::write(&out, shapez_save::text::to_text(data))
+        .map_err(|e| format!("{}: {e}", out.display()))?;
+    println!("wrote {}", out.display());
+    Ok(())
+}
+
+/// `shapez --text FILE`: a savegame file (shapez.rs's or upstream's) as
+/// JSON with a line per building, to read, compare or edit.
+fn text(file: Option<&str>) -> Result<(), String> {
+    let path = std::path::Path::new(file.ok_or("--text needs a savegame file")?);
+    let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let (data, left_out) =
+        shapez_save::store::read_file(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+    for line in &left_out {
+        println!("- {line}");
+    }
+    write_text(path, "text", &data)
+}
+
+/// `shapez --repair FILE`: loads a savegame file (shapez.rs's or
 /// upstream's), repairing what can be, and writes the result next to it as
-/// `NAME-repaired.shapez`, saying what was changed.
+/// text, `NAME-repaired.shapez`, saying what was changed.
 fn repair(file: Option<&str>) -> Result<(), String> {
     let path = std::path::Path::new(file.ok_or("--repair needs a savegame file")?);
     let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -69,17 +102,10 @@ fn repair(file: Option<&str>) -> Result<(), String> {
         last_update: shapez_save::store::now_ms(),
         mods: Vec::new(),
     };
-    let stem = path
-        .file_stem()
-        .map_or("savegame".into(), |s| s.to_string_lossy());
-    let out = path.with_file_name(format!("{stem}-repaired.{}", shapez_save::text::EXTENSION));
-    std::fs::write(&out, shapez_save::text::to_text(&data))
-        .map_err(|e| format!("{}: {e}", out.display()))?;
-    println!("wrote {}", out.display());
-    Ok(())
+    write_text(path, "repaired", &data)
 }
 
-/// `--bench`, `--bench-ops` and `--repair`, which run without a window;
+/// `--bench`, `--bench-ops`, `--repair` and `--text`, which run without a window;
 /// returns whether one of them ran.
 fn headless() -> bool {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -92,8 +118,9 @@ fn headless() -> bool {
             println!("{report}");
             true
         }
-        Some("--repair") => {
-            if let Err(e) = repair(args.get(1).map(String::as_str)) {
+        Some(command @ ("--repair" | "--text")) => {
+            let run = if command == "--text" { text } else { repair };
+            if let Err(e) = run(args.get(1).map(String::as_str)) {
                 eprintln!("shapez: {e}");
                 std::process::exit(1);
             }

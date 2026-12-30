@@ -275,16 +275,14 @@ mod tests {
         // 9 loops, each a machine, a tunnel pair and 13 + 3 + 4 + 6 + 3
         // belts.
         let belts = world.entities.iter().filter(|e| e.belt.is_some()).count();
-        let tunnels = world
-            .entities
-            .iter()
-            .filter(|e| e.underground_belt.is_some())
-            .count();
+        let tunnels = world.entities.undergrounds.uids().len();
         assert_eq!(tunnels, 18);
         let receivers = world
             .entities
+            .undergrounds
+            .uids()
             .iter()
-            .filter_map(|e| e.underground_belt.as_ref())
+            .filter_map(|&uid| world.entities.underground(uid))
             .filter(|u| u.mode == crate::entity::UndergroundMode::Receiver)
             .count();
         assert_eq!(receivers, 9, "each tunnel is a sender and a receiver");

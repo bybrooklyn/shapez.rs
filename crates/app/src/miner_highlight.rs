@@ -25,11 +25,7 @@ const TEXT: Rgba = Rgba::hex(0xffffff);
 const TEXT_CAPPED: Rgba = Rgba::hex(0xef5072);
 
 fn chainable_miner(world: &World, id: EntityId) -> bool {
-    world
-        .entities
-        .get(id)
-        .and_then(|e| e.miner.as_ref())
-        .is_some_and(|m| m.chainable)
+    world.entities.miner(id).is_some_and(|m| m.chainable)
 }
 
 /// `findConnectedMiners(entity, seenUids)`: the miner, the one it feeds

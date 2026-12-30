@@ -95,6 +95,14 @@ pub struct World {
     pub puzzle_complete_signal: bool,
 }
 
+/// What the entity-signal listeners need of a building's table components.
+#[derive(Clone, Copy)]
+struct TableParts {
+    ejector: bool,
+    underground: bool,
+    chainable_miner: bool,
+}
+
 impl World {
     /// A fresh, initialized world at the given tick rate (the setting
     /// `refreshRate`, default 60) and upgrade levels.
@@ -332,6 +340,8 @@ impl World {
             entity: e,
             item_ejector,
             item_processor,
+            underground_belt,
+            miner,
             ..
         }) = self.entities.parts_mut(building)
         else {
@@ -352,20 +362,20 @@ impl World {
             p.bonus_time = 0.0;
             p.queued_ejects.clear();
         }
-        if let Some(u) = e.underground_belt.as_mut() {
+        if let Some(u) = underground_belt {
             u.pending_items.clear();
         }
-        if let Some(m) = e.miner.as_mut() {
+        if let Some(m) = miner {
             m.item_chain_buffer.clear();
         }
-        if let Some(f) = e.filter.as_mut() {
+        if let Some(f) = e.filter_mut() {
             f.pending_items_to_leave_through.clear();
             f.pending_items_to_reject.clear();
         }
-        if let Some(g) = e.goal_acceptor.as_mut() {
+        if let Some(g) = e.goal_acceptor_mut() {
             g.clear();
         }
-        if let Some(r) = e.belt_reader.as_mut() {
+        if let Some(r) = e.belt_reader_mut() {
             r.last_item_times.clear();
             r.last_item = None;
             r.last_throughput = 0.0;
@@ -392,6 +402,10 @@ impl World {
     /// `EntityManager.registerEntity` + the `entityAdded` signal.
     pub(crate) fn register_entity(&mut self, entity: Building, uid: EntityId) {
         self.entities.register(entity, uid);
+        if !self.game_initialized {
+            // Nothing below listens while a game is loading.
+            return;
+        }
         self.belt_on_entity_added(uid);
         let bounds = self
             .entities
@@ -401,8 +415,8 @@ impl World {
             .tile_space_bounds();
         self.belt_update_surrounding_placement(bounds);
         let entity = self.entities.get(uid).expect("just registered").clone();
-        let has_ejector = self.entities.ejectors.row(uid).is_some();
-        self.notify_entity_watchers(&entity, has_ejector, true);
+        let parts = self.table_parts_of(uid);
+        self.notify_entity_watchers(&entity, parts, true);
     }
 
     /// The `entityDestroyed` signal.
@@ -410,14 +424,29 @@ impl World {
         let entity = &building.entity;
         self.belt_on_entity_destroyed(entity);
         self.belt_update_surrounding_placement(entity.static_map.tile_space_bounds());
-        self.notify_entity_watchers(entity, building.item_ejector.is_some(), true);
+        let parts = TableParts {
+            ejector: building.item_ejector.is_some(),
+            underground: building.underground_belt.is_some(),
+            chainable_miner: building.miner.as_ref().is_some_and(|m| m.chainable),
+        };
+        self.notify_entity_watchers(entity, parts, true);
     }
 
     /// The `entityChanged` signal.
     pub(crate) fn on_entity_changed(&mut self, id: EntityId) {
         let entity = self.entities.get(id).expect("changed entity").clone();
-        let has_ejector = self.entities.ejectors.row(id).is_some();
-        self.notify_entity_watchers(&entity, has_ejector, false);
+        let parts = self.table_parts_of(id);
+        self.notify_entity_watchers(&entity, parts, false);
+    }
+
+    /// Which of the entity-signal listeners' table components the
+    /// registered building has.
+    fn table_parts_of(&self, uid: EntityId) -> TableParts {
+        TableParts {
+            ejector: self.entities.ejectors.row(uid).is_some(),
+            underground: self.entities.undergrounds.row(uid).is_some(),
+            chainable_miner: self.entities.miner(uid).is_some_and(|m| m.chainable),
+        }
     }
 
     /// The listeners that only record that something changed: the stale-area
@@ -428,9 +457,10 @@ impl World {
     fn notify_entity_watchers(
         &mut self,
         entity: &Entity,
-        has_ejector: bool,
+        parts: TableParts,
         added_or_destroyed: bool,
     ) {
+        let has_ejector = parts.ejector;
         if !self.game_initialized {
             return;
         }
@@ -439,8 +469,11 @@ impl World {
             has_ejector || entity.item_acceptor.is_some() || entity.belt.is_some(),
             1,
         );
-        self.underground_on_entity_signal(entity);
-        self.miner_on_entity_signal(entity);
+        self.underground_on_entity_signal(entity, parts.underground);
+        if parts.chainable_miner {
+            // MinerSystem.onEntityChanged
+            self.miner_needs_recompute = true;
+        }
         self.wires_on_entity_signal(entity, added_or_destroyed);
     }
 
@@ -478,12 +511,7 @@ impl World {
         let goal = crate::Item::Shape(self.hub_goals.current_goal.definition);
         for entity in self.entities.iter_mut_with(crate::entity::Component::Hub) {
             if entity.hub {
-                entity
-                    .wired_pins
-                    .as_mut()
-                    .expect("hub has wired pins")
-                    .slots[0]
-                    .value = Some(goal);
+                entity.wired_pins_mut().expect("hub has wired pins").slots[0].value = Some(goal);
             }
         }
     }

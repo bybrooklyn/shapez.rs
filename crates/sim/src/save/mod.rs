@@ -7,6 +7,8 @@
 //!   JavaScript's object key order),
 //! - [`msgpack`]: the encoding upstream uses (`@msgpack/msgpack`), byte for
 //!   byte,
+//! - [`compact`]: the same game as blocks of bytes, what shapez.rs's own
+//!   save files hold,
 //! - `dump`: [`World::to_dump`](crate::World::to_dump) and
 //!   [`World::from_dump`](crate::World::from_dump),
 //! - `repair`: [`World::from_dump_repairing`](crate::World::from_dump_repairing),
@@ -15,6 +17,7 @@
 //! Files, compression and the savegame list live in the `shapez-save`
 //! crate, which needs no simulation.
 
+pub mod compact;
 mod dump;
 pub mod json;
 pub mod msgpack;

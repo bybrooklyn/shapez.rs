@@ -25,7 +25,6 @@
 use std::collections::HashSet;
 use std::fmt;
 
-use super::json;
 use super::value::{Object, Value};
 use crate::analytics::CountMap;
 use crate::building::try_building_data;
@@ -49,7 +48,7 @@ pub fn round4(n: f64) -> f64 {
 pub const MAX_COORDINATE: i32 = 1 << 24;
 
 /// `Number.MAX_SAFE_INTEGER`.
-const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
+pub(super) const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
 
 /// Parts of a savegame the simulation doesn't use but a game must keep:
 /// the camera, the real-time clock, pinned shapes, waypoints and mod data.
@@ -171,7 +170,7 @@ fn opt_item_value(item: &Option<Item>) -> Value {
 /// The order in which a building's components with saved data were added
 /// upstream (`Entity.serialize()` keeps it).
 fn component_order(entity: &Entity) -> &'static [&'static str] {
-    if entity.belt_reader.is_some() {
+    if entity.belt_reader().is_some() {
         &[
             "StaticMapEntity",
             "WiredPins",
@@ -179,11 +178,11 @@ fn component_order(entity: &Entity) -> &'static [&'static str] {
             "ItemProcessor",
             "BeltReader",
         ]
-    } else if entity.filter.is_some() {
+    } else if entity.filter().is_some() {
         &["StaticMapEntity", "WiredPins", "ItemEjector", "Filter"]
-    } else if entity.constant_signal.is_some() {
+    } else if entity.constant_signal().is_some() {
         &["StaticMapEntity", "WiredPins", "ConstantSignal"]
-    } else if entity.lever.is_some() {
+    } else if entity.lever().is_some() {
         &["StaticMapEntity", "WiredPins", "Lever"]
     } else {
         &[
@@ -198,14 +197,14 @@ fn component_order(entity: &Entity) -> &'static [&'static str] {
     }
 }
 
-fn pending_filter_items(items: &[PendingFilterItem]) -> Value {
+fn pending_filter_items(items: &[PendingFilterItem], number: fn(f64) -> f64) -> Value {
     Value::Array(
         items
             .iter()
             .map(|p| {
                 Object::with_capacity(4)
                     .field("item", item_value(&p.item))
-                    .field("progress", round4(p.progress).into())
+                    .field("progress", number(p.progress).into())
                     .into()
             })
             .collect(),
@@ -215,6 +214,16 @@ fn pending_filter_items(items: &[PendingFilterItem]) -> Value {
 /// `Entity.serialize()`: the uid and every component whose saved form is
 /// not empty, in the order upstream adds them to the building.
 fn entity_value(entity: BuildingRef<'_>) -> Value {
+    entity_value_with(entity, round4)
+}
+
+/// [`entity_value`] of a building read from a save, whose numbers are
+/// rounded already (rounding one again can move it).
+pub(super) fn saved_entity_value(entity: BuildingRef<'_>) -> Value {
+    entity_value_with(entity, |n| n)
+}
+
+fn entity_value_with(entity: BuildingRef<'_>, number: fn(f64) -> f64) -> Value {
     let sme = &entity.static_map;
     let mut components: Vec<(&'static str, Value)> = Vec::with_capacity(5);
     components.push((
@@ -236,7 +245,7 @@ fn entity_value(entity: BuildingRef<'_>) -> Value {
         components.push((
             "Miner",
             Object::with_capacity(4)
-                .field("lastMiningTime", round4(miner.last_mining_time).into())
+                .field("lastMiningTime", number(miner.last_mining_time).into())
                 .field(
                     "itemChainBuffer",
                     Value::Array(miner.item_chain_buffer.iter().map(item_value).collect()),
@@ -259,7 +268,7 @@ fn entity_value(entity: BuildingRef<'_>) -> Value {
             .map(|slot| {
                 Object::with_capacity(4)
                     .field("item", opt_item_value(&slot.item))
-                    .field("progress", round4(slot.progress).into())
+                    .field("progress", number(slot.progress).into())
                     .into()
             })
             .collect();
@@ -284,7 +293,7 @@ fn entity_value(entity: BuildingRef<'_>) -> Value {
             .pending_items
             .iter()
             .map(|(item, remaining)| {
-                Value::Array(vec![item_value(item), round4(*remaining).into()])
+                Value::Array(vec![item_value(item), number(*remaining).into()])
             })
             .collect();
         components.push((
@@ -294,7 +303,7 @@ fn entity_value(entity: BuildingRef<'_>) -> Value {
                 .into(),
         ));
     }
-    if let Some(pins) = &entity.wired_pins {
+    if let Some(pins) = entity.wired_pins() {
         let slots = pins
             .slots
             .iter()
@@ -311,15 +320,15 @@ fn entity_value(entity: BuildingRef<'_>) -> Value {
                 .into(),
         ));
     }
-    if let Some(signal) = &entity.constant_signal {
+    if let Some(signal) = entity.constant_signal() {
         components.push((
             "ConstantSignal",
             Object::with_capacity(4)
-                .field("signal", opt_item_value(signal))
+                .field("signal", opt_item_value(&signal))
                 .into(),
         ));
     }
-    if let Some(toggled) = entity.lever {
+    if let Some(toggled) = entity.lever() {
         components.push((
             "Lever",
             Object::with_capacity(4)
@@ -327,7 +336,7 @@ fn entity_value(entity: BuildingRef<'_>) -> Value {
                 .into(),
         ));
     }
-    if let Some(reader) = &entity.belt_reader {
+    if let Some(reader) = entity.belt_reader() {
         components.push((
             "BeltReader",
             Object::with_capacity(4)
@@ -335,17 +344,17 @@ fn entity_value(entity: BuildingRef<'_>) -> Value {
                 .into(),
         ));
     }
-    if let Some(filter) = &entity.filter {
+    if let Some(filter) = entity.filter() {
         components.push((
             "Filter",
             Object::with_capacity(4)
                 .field(
                     "pendingItemsToLeaveThrough",
-                    pending_filter_items(&filter.pending_items_to_leave_through),
+                    pending_filter_items(&filter.pending_items_to_leave_through, number),
                 )
                 .field(
                     "pendingItemsToReject",
-                    pending_filter_items(&filter.pending_items_to_reject),
+                    pending_filter_items(&filter.pending_items_to_reject, number),
                 )
                 .into(),
         ));
@@ -365,314 +374,47 @@ fn entity_value(entity: BuildingRef<'_>) -> Value {
 
 /// One of the dump's `beltPaths`.
 fn belt_path_value(path: &crate::belt::BeltPath) -> Value {
+    belt_path_value_with(
+        &path.entity_path,
+        &path.items,
+        path.spacing_to_first_item,
+        round4,
+    )
+}
+
+/// [`belt_path_value`] of a path read from a save.
+pub(super) fn saved_belt_path_value(
+    belts: &[EntityId],
+    items: &[(f64, Item)],
+    spacing: f64,
+) -> Value {
+    belt_path_value_with(belts, items, spacing, |n| n)
+}
+
+fn belt_path_value_with<'a>(
+    belts: &[EntityId],
+    items: impl IntoIterator<Item = &'a (f64, Item)>,
+    spacing: f64,
+    number: fn(f64) -> f64,
+) -> Value {
     Object::with_capacity(3)
         .field(
             "entityPath",
-            Value::Array(path.entity_path.iter().map(|e| e.0.into()).collect()),
+            Value::Array(belts.iter().map(|e| e.0.into()).collect()),
         )
         .field(
             "items",
             Value::Array(
-                path.items
-                    .iter()
+                items
+                    .into_iter()
                     .map(|(distance, item)| {
-                        Value::Array(vec![round4(*distance).into(), item_value(item)])
+                        Value::Array(vec![number(*distance).into(), item_value(item)])
                     })
                     .collect(),
             ),
         )
-        .field(
-            "spacingToFirstItem",
-            round4(path.spacing_to_first_item).into(),
-        )
+        .field("spacingToFirstItem", number(spacing).into())
         .into()
-}
-
-// The two long lists written straight to text. A save's lines are what
-// `json::stringify` writes for `entity_value` and `belt_path_value`, byte
-// for byte (`differential_world` checks every scenario), without building
-// the value first: no allocation per building, so a big factory's save
-// takes a fraction of the time.
-
-fn put(out: &mut Vec<u8>, s: &str) {
-    out.extend_from_slice(s.as_bytes());
-}
-
-fn put_r4(out: &mut Vec<u8>, n: f64) {
-    json::write_number(out, round4(n));
-}
-
-fn put_item(out: &mut Vec<u8>, item: &Item) {
-    put(out, "{\"$\":");
-    json::write_string(out, item.registry_id());
-    put(out, ",\"data\":");
-    match item {
-        Item::Shape(shape) => {
-            out.push(b'"');
-            shape.write_short_key(out);
-            out.push(b'"');
-        }
-        Item::Color(color) => json::write_string(out, color.name()),
-        Item::Boolean(b) => out.push(if *b { b'1' } else { b'0' }),
-    }
-    out.push(b'}');
-}
-
-fn put_opt_item(out: &mut Vec<u8>, item: &Option<Item>) {
-    match item {
-        Some(item) => put_item(out, item),
-        None => put(out, "null"),
-    }
-}
-
-fn put_filter_items(out: &mut Vec<u8>, items: &[PendingFilterItem]) {
-    out.push(b'[');
-    for (i, p) in items.iter().enumerate() {
-        if i > 0 {
-            out.push(b',');
-        }
-        put(out, "{\"item\":");
-        put_item(out, &p.item);
-        put(out, ",\"progress\":");
-        put_r4(out, p.progress);
-        out.push(b'}');
-    }
-    out.push(b']');
-}
-
-/// Whether `entity_value` writes component `id` for `entity`, and if so
-/// writes it (as `"id":{...}`).
-fn put_component(out: &mut Vec<u8>, entity: &BuildingRef<'_>, id: &str) -> bool {
-    match id {
-        "StaticMapEntity" => {
-            let sme = &entity.static_map;
-            put(out, "\"StaticMapEntity\":{\"origin\":{\"x\":");
-            put_r4(out, f64::from(sme.origin.x));
-            put(out, ",\"y\":");
-            put_r4(out, f64::from(sme.origin.y));
-            put(out, "},\"rotation\":");
-            put_r4(out, f64::from(sme.rotation.degrees()));
-            put(out, ",\"originalRotation\":");
-            put_r4(out, f64::from(sme.original_rotation.degrees()));
-            put(out, ",\"code\":");
-            json::write_number(out, u64::from(sme.code.0) as f64);
-            out.push(b'}');
-        }
-        "Miner" => {
-            let Some(miner) = &entity.miner else {
-                return false;
-            };
-            put(out, "\"Miner\":{\"lastMiningTime\":");
-            put_r4(out, miner.last_mining_time);
-            put(out, ",\"itemChainBuffer\":[");
-            for (i, item) in miner.item_chain_buffer.iter().enumerate() {
-                if i > 0 {
-                    out.push(b',');
-                }
-                put_item(out, item);
-            }
-            put(out, "]}");
-        }
-        "ItemProcessor" => {
-            let Some(processor) = &entity.item_processor else {
-                return false;
-            };
-            put(out, "\"ItemProcessor\":{\"nextOutputSlot\":");
-            json::write_number(out, processor.next_output_slot as f64);
-            out.push(b'}');
-        }
-        "ItemEjector" => {
-            let Some(ejector) = &entity.item_ejector else {
-                return false;
-            };
-            put(out, "\"ItemEjector\":{\"slots\":[");
-            for (i, slot) in ejector.slots.iter().enumerate() {
-                if i > 0 {
-                    out.push(b',');
-                }
-                put(out, "{\"item\":");
-                put_opt_item(out, &slot.item);
-                put(out, ",\"progress\":");
-                put_r4(out, slot.progress);
-                out.push(b'}');
-            }
-            put(out, "]}");
-        }
-        "Storage" => {
-            let Some(storage) = &entity.storage else {
-                return false;
-            };
-            put(out, "\"Storage\":{\"storedCount\":");
-            json::write_number(out, storage.stored_count as f64);
-            put(out, ",\"storedItem\":");
-            put_opt_item(out, &storage.stored_item);
-            out.push(b'}');
-        }
-        "UndergroundBelt" => {
-            let Some(underground) = &entity.underground_belt else {
-                return false;
-            };
-            put(out, "\"UndergroundBelt\":{\"pendingItems\":[");
-            for (i, (item, remaining)) in underground.pending_items.iter().enumerate() {
-                if i > 0 {
-                    out.push(b',');
-                }
-                out.push(b'[');
-                put_item(out, item);
-                out.push(b',');
-                put_r4(out, *remaining);
-                out.push(b']');
-            }
-            put(out, "]}");
-        }
-        "WiredPins" => {
-            let Some(pins) = &entity.wired_pins else {
-                return false;
-            };
-            put(out, "\"WiredPins\":{\"slots\":[");
-            for (i, slot) in pins.slots.iter().enumerate() {
-                if i > 0 {
-                    out.push(b',');
-                }
-                put(out, "{\"value\":");
-                put_opt_item(out, &slot.value);
-                out.push(b'}');
-            }
-            put(out, "]}");
-        }
-        "ConstantSignal" => {
-            let Some(signal) = &entity.constant_signal else {
-                return false;
-            };
-            put(out, "\"ConstantSignal\":{\"signal\":");
-            put_opt_item(out, signal);
-            out.push(b'}');
-        }
-        "Lever" => {
-            let Some(toggled) = entity.lever else {
-                return false;
-            };
-            put(out, "\"Lever\":{\"toggled\":");
-            put(out, if toggled { "true" } else { "false" });
-            out.push(b'}');
-        }
-        "BeltReader" => {
-            let Some(reader) = &entity.belt_reader else {
-                return false;
-            };
-            put(out, "\"BeltReader\":{\"lastItem\":");
-            put_opt_item(out, &reader.last_item);
-            out.push(b'}');
-        }
-        "Filter" => {
-            let Some(filter) = &entity.filter else {
-                return false;
-            };
-            put(out, "\"Filter\":{\"pendingItemsToLeaveThrough\":");
-            put_filter_items(out, &filter.pending_items_to_leave_through);
-            put(out, ",\"pendingItemsToReject\":");
-            put_filter_items(out, &filter.pending_items_to_reject);
-            out.push(b'}');
-        }
-        _ => return false,
-    }
-    true
-}
-
-/// `entity_value`'s JSON onto `out`.
-fn put_entity(out: &mut Vec<u8>, entity: &BuildingRef<'_>) {
-    put(out, "{\"uid\":");
-    json::write_number(out, entity.uid.0 as f64);
-    put(out, ",\"components\":{");
-    let mut first = true;
-    for id in component_order(entity.entity) {
-        let mark = out.len();
-        if !first {
-            out.push(b',');
-        }
-        if put_component(out, entity, id) {
-            first = false;
-        } else {
-            out.truncate(mark);
-        }
-    }
-    put(out, "}}");
-}
-
-/// `belt_path_value`'s JSON onto `out`.
-fn put_belt_path(out: &mut Vec<u8>, path: &crate::belt::BeltPath) {
-    put(out, "{\"entityPath\":[");
-    for (i, e) in path.entity_path.iter().enumerate() {
-        if i > 0 {
-            out.push(b',');
-        }
-        json::write_number(out, e.0 as f64);
-    }
-    put(out, "],\"items\":[");
-    for (i, (distance, item)) in path.items.iter().enumerate() {
-        if i > 0 {
-            out.push(b',');
-        }
-        out.push(b'[');
-        put_r4(out, *distance);
-        out.push(b',');
-        put_item(out, item);
-        out.push(b']');
-    }
-    put(out, "],\"spacingToFirstItem\":");
-    put_r4(out, path.spacing_to_first_item);
-    out.push(b'}');
-}
-
-/// Each value's JSON followed by `,` and a newline, in order: the lines of
-/// the save file's two long lists. Every value is written and dropped
-/// before the next is made, so a save never holds the whole game as a tree
-/// (on a big factory that tree was larger than the game). On the desktop
-/// the list is split between the CPU's cores; each thread writes its own
-/// part, allocating from an arena of its own. A page has no threads, and a
-/// short list isn't worth starting any.
-fn write_lines<T: Sync>(items: &[&T], f: fn(&mut Vec<u8>, &T), out: &mut Vec<u8>) {
-    fn write_part<T>(items: &[&T], f: fn(&mut Vec<u8>, &T), out: &mut Vec<u8>) {
-        for item in items {
-            f(out, item);
-            out.extend_from_slice(b",\n");
-        }
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    const PER_THREAD: usize = 8192;
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        let threads = std::thread::available_parallelism()
-            .map_or(1, |n| n.get())
-            .min(8)
-            .min(items.len() / PER_THREAD);
-        if threads > 1 {
-            let size = items.len().div_ceil(threads);
-            let parts: Vec<Vec<u8>> = std::thread::scope(|scope| {
-                let handles: Vec<_> = items
-                    .chunks(size)
-                    .map(|chunk| {
-                        scope.spawn(move || {
-                            let mut part = Vec::with_capacity(chunk.len() * 160);
-                            write_part(chunk, f, &mut part);
-                            part
-                        })
-                    })
-                    .collect();
-                handles
-                    .into_iter()
-                    .map(|h| h.join().expect("a save thread panicked"))
-                    .collect()
-            });
-            out.reserve(parts.iter().map(Vec::len).sum());
-            for part in parts {
-                out.extend_from_slice(&part);
-            }
-            return;
-        }
-    }
-    out.reserve(items.len() * 160);
-    write_part(items, f, out);
 }
 
 impl World {
@@ -690,24 +432,9 @@ impl World {
         dump
     }
 
-    /// The dump's `entities`, a line each: see [`World::to_dump_without_lists`].
-    pub fn write_entity_lines(&self, out: &mut Vec<u8>) {
-        let all: Vec<BuildingRef<'_>> = self.entities.buildings().collect();
-        let refs: Vec<&BuildingRef<'_>> = all.iter().collect();
-        write_lines(&refs, put_entity, out);
-    }
-
-    /// The dump's `beltPaths`, a line each: see [`World::to_dump_without_lists`].
-    pub fn write_belt_path_lines(&self, out: &mut Vec<u8>) {
-        let all: Vec<&crate::belt::BeltPath> = self.belts.paths().collect();
-        write_lines(&all, put_belt_path, out);
-    }
-
-    /// [`World::to_dump`] with `entities` and `beltPaths` left empty: the
-    /// save file writes those two a line at a time
-    /// ([`World::write_entity_lines`], [`World::write_belt_path_lines`]),
-    /// which is the same text as the dump's.
-    pub fn to_dump_without_lists(&self, extras: &SaveExtras) -> Value {
+    /// [`World::to_dump`] with `entities` and `beltPaths` left empty: what
+    /// [`World::snapshot`] holds beside its blocks.
+    pub(super) fn to_dump_without_lists(&self, extras: &SaveExtras) -> Value {
         let camera = Object::new()
             .with("zoomLevel", round4(extras.camera.zoom_level).into())
             .with(
@@ -1073,15 +800,15 @@ fn has_component(entity: &Building, id: &str) -> bool {
         "UndergroundBelt" => entity.underground_belt.is_some(),
         "Hub" => entity.hub,
         "Storage" => entity.storage.is_some(),
-        "WiredPins" => entity.wired_pins.is_some(),
-        "Wire" => entity.wire.is_some(),
-        "ConstantSignal" => entity.constant_signal.is_some(),
-        "LogicGate" => entity.logic_gate.is_some(),
-        "Lever" => entity.lever.is_some(),
-        "WireTunnel" => entity.wire_tunnel.is_some(),
+        "WiredPins" => entity.wired_pins().is_some(),
+        "Wire" => entity.wire().is_some(),
+        "ConstantSignal" => entity.constant_signal().is_some(),
+        "LogicGate" => entity.logic_gate().is_some(),
+        "Lever" => entity.lever().is_some(),
+        "WireTunnel" => entity.wire_tunnel().is_some(),
         "Display" => entity.display,
-        "BeltReader" => entity.belt_reader.is_some(),
-        "Filter" => entity.filter.is_some(),
+        "BeltReader" => entity.belt_reader().is_some(),
+        "Filter" => entity.filter().is_some(),
         _ => false,
     }
 }
@@ -1193,7 +920,7 @@ impl Reader {
             "WiredPins" => {
                 self.only_keys(o, &["slots"])?;
                 let slots = self.field(o, "slots", |r, v| r.array(v))?;
-                let pins = entity.wired_pins.as_mut().expect("checked");
+                let pins = entity.wired_pins_mut().expect("checked");
                 let n = slots.len().min(pins.slots.len());
                 self.enter_key("slots");
                 for (i, value) in slots.iter().enumerate().take(n) {
@@ -1209,7 +936,7 @@ impl Reader {
             "ConstantSignal" => {
                 self.only_keys(o, &["signal"])?;
                 let signal = self.field(o, "signal", |r, v| r.nullable_item(v))?;
-                entity.constant_signal = Some(signal);
+                entity.set_constant_signal(Some(signal));
                 Ok(())
             }
             "Lever" => {
@@ -1218,13 +945,13 @@ impl Reader {
                     Value::Bool(b) => Ok(*b),
                     _ => r.fail("Not a boolean"),
                 })?;
-                entity.lever = Some(toggled);
+                entity.set_lever(Some(toggled));
                 Ok(())
             }
             "BeltReader" => {
                 self.only_keys(o, &["lastItem"])?;
                 let last = self.field(o, "lastItem", |r, v| r.nullable_item(v))?;
-                entity.belt_reader.as_mut().expect("checked").last_item = last;
+                entity.belt_reader_mut().expect("checked").last_item = last;
                 Ok(())
             }
             "Filter" => {
@@ -1248,7 +975,7 @@ impl Reader {
                             .collect::<Result<Vec<_>>>()
                     })?);
                 }
-                let filter = entity.filter.as_mut().expect("checked");
+                let filter = entity.filter_mut().expect("checked");
                 filter.pending_items_to_reject = lists.pop().expect("two lists");
                 filter.pending_items_to_leave_through = lists.pop().expect("two lists");
                 Ok(())
@@ -1336,6 +1063,27 @@ impl World {
         tick_rate: f64,
         adopt_stray_belts: bool,
     ) -> Result<(World, SaveExtras)> {
+        let mut loader = Loader::start(dump, tick_rate)?;
+        loader.lists(adopt_stray_belts)?;
+        loader.finish()
+    }
+}
+
+/// [`World::from_dump`] in three parts: everything before the buildings
+/// ([`Loader::start`]), the buildings and belt paths ([`Loader::lists`], or
+/// read from elsewhere into [`Loader::world`]), and the rest
+/// ([`Loader::finish`]).
+pub(super) struct Loader<'a> {
+    r: Reader,
+    top: &'a Object,
+    pub(super) world: World,
+    extras: SaveExtras,
+    /// `entityMgr.nextUid`: every building's uid is below it.
+    pub(super) next_uid: u64,
+}
+
+impl<'a> Loader<'a> {
+    pub(super) fn start(dump: &'a Value, tick_rate: f64) -> Result<Loader<'a>> {
         let mut r = Reader {
             path: Vec::new(),
             depth: 0,
@@ -1454,11 +1202,29 @@ impl World {
             *world.improvements.get_mut(id) = total;
         }
         world.hub_goals.compute_next_goal(world.map.seed);
+        Ok(Loader {
+            r,
+            top,
+            world,
+            extras,
+            next_uid,
+        })
+    }
 
+    /// `entities` and `beltPaths`.
+    fn lists(&mut self, adopt_stray_belts: bool) -> Result<()> {
+        let Loader {
+            r,
+            top,
+            world,
+            next_uid,
+            ..
+        } = self;
+        let (top, next_uid) = (*top, *next_uid);
         // Entities, in the saved order.
         let entities = r.field(top, "entities", |r, v| r.array(v))?;
         let mut seen = HashSet::new();
-        world.entities.reserve(entities.len());
+        world.entities.reserve(entities.len(), [0; 5]);
         r.enter_key("entities");
         for (i, value) in entities.iter().enumerate() {
             r.index(i, value, |r, v| {
@@ -1603,7 +1369,18 @@ impl World {
                 world.belt_add_entity_to_paths(stray);
             }
         }
+        Ok(())
+    }
 
+    /// What follows the lists, and `GameCore.postLoadHook()`.
+    pub(super) fn finish(self) -> Result<(World, SaveExtras)> {
+        let Loader {
+            mut r,
+            top,
+            mut world,
+            mut extras,
+            ..
+        } = self;
         extras.pinned_shapes = r.field(top, "pinnedShapes", |r, v| {
             let o = r.object(v)?;
             r.field(o, "shapes", |r, v| {

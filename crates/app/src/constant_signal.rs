@@ -77,10 +77,10 @@ pub fn open(
     let Some(e) = world.entities.get(entity) else {
         return;
     };
-    let Some(signal) = e.constant_signal else {
+    let Some(signal) = e.constant_signal() else {
         return;
     };
-    let wired = e.wired_pins.is_some();
+    let wired = e.wired_pins().is_some();
     let label = t("dialogs.editSignal.descShortKey");
     let form = Form::new(
         items(world, pinned, wired),

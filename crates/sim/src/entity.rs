@@ -612,11 +612,24 @@ pub struct Entity {
     pub static_map: StaticMapEntity,
     pub belt: Option<BeltComponent>,
     pub item_acceptor: Option<ItemAcceptor>,
-    pub underground_belt: Option<UndergroundBelt>,
-    pub miner: Option<Miner>,
     /// `HubComponent` (a marker; the hub system feeds the current goal to
     /// its wire output).
     pub hub: bool,
+    /// The wire layer's components and the puzzle goal, apart (see
+    /// [`Wiring`]).
+    pub wiring: WiringBox,
+    /// `DisplayComponent` (a marker).
+    pub display: bool,
+    /// `ItemProducerComponent` (a marker: item and constant producers).
+    pub item_producer: bool,
+}
+
+/// The components only wire-layer buildings (and puzzle goals) have, kept
+/// in a box of their own: most buildings are belts, which have none of
+/// them, so the entity stays small. Read them through the entity's
+/// accessors of the same names.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Wiring {
     /// `WiredPinsComponent`: the building's wire pins and what they emit.
     pub wired_pins: Option<crate::wires::WiredPins>,
     /// `WireComponent`.
@@ -633,12 +646,118 @@ pub struct Entity {
     pub belt_reader: Option<Box<crate::wires::BeltReader>>,
     /// `FilterComponent`.
     pub filter: Option<Box<crate::wires::Filter>>,
-    /// `DisplayComponent` (a marker).
-    pub display: bool,
     /// `GoalAcceptorComponent` (puzzles).
     pub goal_acceptor: Option<Box<crate::puzzle::GoalAcceptor>>,
-    /// `ItemProducerComponent` (a marker: item and constant producers).
-    pub item_producer: bool,
+}
+
+impl Wiring {
+    /// None of the components.
+    pub const NONE: Wiring = Wiring {
+        wired_pins: None,
+        wire: None,
+        wire_tunnel: None,
+        constant_signal: None,
+        lever: None,
+        logic_gate: None,
+        belt_reader: None,
+        filter: None,
+        goal_acceptor: None,
+    };
+}
+
+/// An entity's [`Wiring`], boxed only once it has one of the components.
+/// Compares by contents: no box and an empty box are equal.
+#[derive(Debug, Clone, Default)]
+pub struct WiringBox(Option<Box<Wiring>>);
+
+impl WiringBox {
+    #[inline]
+    pub fn get(&self) -> &Wiring {
+        self.0.as_deref().unwrap_or(&Wiring::NONE)
+    }
+
+    #[inline]
+    pub fn get_mut(&mut self) -> Option<&mut Wiring> {
+        self.0.as_deref_mut()
+    }
+
+    /// The box, made if missing (to set a component).
+    pub fn make_mut(&mut self) -> &mut Wiring {
+        self.0.get_or_insert_with(|| Box::new(Wiring::NONE))
+    }
+}
+
+impl PartialEq for WiringBox {
+    fn eq(&self, other: &Self) -> bool {
+        self.get() == other.get()
+    }
+}
+
+macro_rules! wiring_accessors {
+    ($($name:ident, $name_mut:ident, $set:ident: $ty:ty;)*) => {
+        impl Entity {
+            $(
+                #[inline]
+                pub fn $name(&self) -> &Option<$ty> {
+                    &self.wiring.get().$name
+                }
+
+                #[inline]
+                pub fn $name_mut(&mut self) -> Option<&mut $ty> {
+                    self.wiring.get_mut()?.$name.as_mut()
+                }
+
+                /// Sets the component (boxing the wiring parts when
+                /// needed).
+                pub fn $set(&mut self, value: Option<$ty>) {
+                    if value.is_some() || self.wiring.get_mut().is_some() {
+                        self.wiring.make_mut().$name = value;
+                    }
+                }
+            )*
+        }
+    };
+}
+
+macro_rules! wiring_copy_accessors {
+    ($($name:ident, $name_mut:ident, $set:ident: $ty:ty;)*) => {
+        impl Entity {
+            $(
+                #[inline]
+                pub fn $name(&self) -> Option<$ty> {
+                    self.wiring.get().$name
+                }
+
+                #[inline]
+                pub fn $name_mut(&mut self) -> Option<&mut $ty> {
+                    self.wiring.get_mut()?.$name.as_mut()
+                }
+
+                /// Sets the component (boxing the wiring parts when
+                /// needed).
+                pub fn $set(&mut self, value: Option<$ty>) {
+                    if value.is_some() || self.wiring.get_mut().is_some() {
+                        self.wiring.make_mut().$name = value;
+                    }
+                }
+            )*
+        }
+    };
+}
+
+wiring_copy_accessors! {
+    constant_signal, constant_signal_mut, set_constant_signal: Option<Item>;
+    lever, lever_mut, set_lever: bool;
+    logic_gate, logic_gate_mut, set_logic_gate: crate::wires::LogicGateType;
+}
+
+wiring_accessors! {
+    wired_pins, wired_pins_mut, set_wired_pins: crate::wires::WiredPins;
+    wire, wire_mut, set_wire: crate::wires::Wire;
+    wire_tunnel, wire_tunnel_mut, set_wire_tunnel: crate::wires::WireTunnel;
+    belt_reader, belt_reader_mut, set_belt_reader: Box<crate::wires::BeltReader>;
+    filter, filter_mut, set_filter: Box<crate::wires::Filter>;
+    goal_acceptor, goal_acceptor_mut, set_goal_acceptor: Box<crate::puzzle::GoalAcceptor>;
 }
 
 /// A whole building, as made and as taken apart: an [`Entity`] plus the
@@ -650,6 +769,8 @@ pub struct Building {
     pub item_ejector: Option<ItemEjector>,
     pub item_processor: Option<ItemProcessor>,
     pub storage: Option<Storage>,
+    pub underground_belt: Option<UndergroundBelt>,
+    pub miner: Option<Miner>,
 }
 
 impl Building {
@@ -659,6 +780,20 @@ impl Building {
             item_ejector: None,
             item_processor: None,
             storage: None,
+            underground_belt: None,
+            miner: None,
+        }
+    }
+
+    /// The building as a registered one is read.
+    pub fn as_parts(&self) -> BuildingRef<'_> {
+        BuildingRef {
+            entity: &self.entity,
+            item_ejector: self.item_ejector.as_ref(),
+            item_processor: self.item_processor.as_ref(),
+            storage: self.storage.as_ref(),
+            underground_belt: self.underground_belt.as_ref(),
+            miner: self.miner.as_ref(),
         }
     }
 
@@ -668,6 +803,8 @@ impl Building {
             Component::ItemEjector => self.item_ejector.is_some(),
             Component::Storage => self.storage.is_some(),
             Component::ItemProcessor => self.item_processor.is_some(),
+            Component::UndergroundBelt => self.underground_belt.is_some(),
+            Component::Miner => self.miner.is_some(),
             c => self.entity.has(c),
         }
     }
@@ -696,6 +833,8 @@ pub struct BuildingRef<'a> {
     pub item_ejector: Option<&'a ItemEjector>,
     pub item_processor: Option<&'a ItemProcessor>,
     pub storage: Option<&'a Storage>,
+    pub underground_belt: Option<&'a UndergroundBelt>,
+    pub miner: Option<&'a Miner>,
 }
 
 impl std::ops::Deref for BuildingRef<'_> {
@@ -713,6 +852,22 @@ pub struct PartsMut<'a> {
     pub item_ejector: Option<&'a mut ItemEjector>,
     pub item_processor: Option<&'a mut ItemProcessor>,
     pub storage: Option<&'a mut Storage>,
+    pub underground_belt: Option<&'a mut UndergroundBelt>,
+    pub miner: Option<&'a mut Miner>,
+}
+
+impl<'a> PartsMut<'a> {
+    /// An entity with no table components (belts, wires).
+    pub fn entity_only(entity: &'a mut Entity) -> PartsMut<'a> {
+        PartsMut {
+            entity,
+            item_ejector: None,
+            item_processor: None,
+            storage: None,
+            underground_belt: None,
+            miner: None,
+        }
+    }
 }
 
 /// The entity manager split into its entities and its tables, so a system
@@ -723,6 +878,8 @@ pub struct SplitMut<'a> {
     pub ejectors: &'a mut Table<ItemEjector>,
     pub processors: &'a mut Table<ItemProcessor>,
     pub storages: &'a mut Table<Storage>,
+    pub undergrounds: &'a mut Table<UndergroundBelt>,
+    pub miners: &'a mut Table<Miner>,
 }
 
 /// The entities alone, by uid.
@@ -852,6 +1009,25 @@ impl<T> Table<T> {
         Some(value)
     }
 
+    /// Makes room for `n` more rows.
+    fn reserve(&mut self, n: usize) {
+        self.uids.reserve_exact(n);
+        self.rows.reserve_exact(n);
+    }
+
+    /// Finds rows by uid for a walk over ascending uids beginning at
+    /// `first`, moving along the table with it.
+    fn walk_from<'a>(&'a self, first: Option<EntityId>) -> impl FnMut(EntityId) -> Option<&'a T> {
+        let mut at = first.map_or(0, |first| self.uids.partition_point(|&uid| uid < first));
+        move |uid| {
+            // (Every row is of an entity, so none is passed over.)
+            let found = self.uids.get(at) == Some(&uid);
+            let row = at;
+            at += usize::from(found);
+            found.then(|| &self.rows[row])
+        }
+    }
+
     fn renumber_from(&mut self, row: usize) {
         for (r, &uid) in self.uids.iter().enumerate().skip(row) {
             self.row_of.insert(uid, r as u32);
@@ -914,22 +1090,24 @@ impl Entity {
         match c {
             Component::Belt => self.belt.is_some(),
             Component::ItemAcceptor => self.item_acceptor.is_some(),
-            Component::ItemEjector | Component::Storage | Component::ItemProcessor => {
+            Component::ItemEjector
+            | Component::Storage
+            | Component::ItemProcessor
+            | Component::UndergroundBelt
+            | Component::Miner => {
                 unreachable!("kept in the entity manager's tables")
             }
-            Component::UndergroundBelt => self.underground_belt.is_some(),
-            Component::Miner => self.miner.is_some(),
             Component::Hub => self.hub,
-            Component::WiredPins => self.wired_pins.is_some(),
-            Component::Wire => self.wire.is_some(),
-            Component::WireTunnel => self.wire_tunnel.is_some(),
-            Component::ConstantSignal => self.constant_signal.is_some(),
-            Component::Lever => self.lever.is_some(),
-            Component::LogicGate => self.logic_gate.is_some(),
-            Component::BeltReader => self.belt_reader.is_some(),
-            Component::Filter => self.filter.is_some(),
+            Component::WiredPins => self.wired_pins().is_some(),
+            Component::Wire => self.wire().is_some(),
+            Component::WireTunnel => self.wire_tunnel().is_some(),
+            Component::ConstantSignal => self.constant_signal().is_some(),
+            Component::Lever => self.lever().is_some(),
+            Component::LogicGate => self.logic_gate().is_some(),
+            Component::BeltReader => self.belt_reader().is_some(),
+            Component::Filter => self.filter().is_some(),
             Component::Display => self.display,
-            Component::GoalAcceptor => self.goal_acceptor.is_some(),
+            Component::GoalAcceptor => self.goal_acceptor().is_some(),
             Component::ItemProducer => self.item_producer,
         }
     }
@@ -1064,6 +1242,8 @@ pub struct EntityManager {
     pub ejectors: Table<ItemEjector>,
     pub processors: Table<ItemProcessor>,
     pub storages: Table<Storage>,
+    pub undergrounds: Table<UndergroundBelt>,
+    pub miners: Table<Miner>,
     next_uid: u64,
 }
 
@@ -1077,6 +1257,8 @@ impl Default for EntityManager {
             ejectors: Table::default(),
             processors: Table::default(),
             storages: Table::default(),
+            undergrounds: Table::default(),
+            miners: Table::default(),
             next_uid: 10000,
         }
     }
@@ -1085,15 +1267,6 @@ impl Default for EntityManager {
 impl EntityManager {
     pub fn new() -> EntityManager {
         EntityManager::default()
-    }
-
-    /// Makes room for `n` more entities at once (a savegame's), with an
-    /// eighth on top for what is built next: growing one by one doubles the
-    /// array each time it fills, which copies it and can leave it half empty.
-    pub(crate) fn reserve(&mut self, n: usize) {
-        let n = n + n / 8;
-        self.slots.reserve_exact(n);
-        self.slot_uids.reserve_exact(n);
     }
 
     /// `nextUid` (persisted in saves).
@@ -1129,6 +1302,8 @@ impl EntityManager {
             item_ejector,
             item_processor,
             storage,
+            underground_belt,
+            miner,
         } = building;
         entity.uid = uid;
         for (i, c) in Component::ALL.into_iter().enumerate() {
@@ -1146,6 +1321,12 @@ impl EntityManager {
             // The new entity's pins hold whatever they were made with.
             s.pins_written = PinsWritten(None);
             self.storages.insert(uid, s);
+        }
+        if let Some(u) = underground_belt {
+            self.undergrounds.insert(uid, u);
+        }
+        if let Some(m) = miner {
+            self.miners.insert(uid, m);
         }
         if self.slot_uids.last().is_none_or(|&last| last < uid) {
             self.slot_of.insert(uid, self.slots.len() as u32);
@@ -1183,6 +1364,8 @@ impl EntityManager {
             item_ejector: self.ejectors.remove(uid),
             item_processor: self.processors.remove(uid),
             storage: self.storages.remove(uid),
+            underground_belt: self.undergrounds.remove(uid),
+            miner: self.miners.remove(uid),
         };
         let entity = &building.entity;
         for (i, c) in Component::ALL.into_iter().enumerate() {
@@ -1202,10 +1385,12 @@ impl EntityManager {
     }
 
     /// The components kept in tables rather than on the entity.
-    const IN_TABLES: [Component; 3] = [
+    const IN_TABLES: [Component; 5] = [
         Component::ItemEjector,
         Component::ItemProcessor,
         Component::Storage,
+        Component::UndergroundBelt,
+        Component::Miner,
     ];
 
     /// Whether the registered entity has component `c`.
@@ -1214,6 +1399,8 @@ impl EntityManager {
             Component::ItemEjector => self.ejectors.row(uid).is_some(),
             Component::ItemProcessor => self.processors.row(uid).is_some(),
             Component::Storage => self.storages.row(uid).is_some(),
+            Component::UndergroundBelt => self.undergrounds.row(uid).is_some(),
+            Component::Miner => self.miners.row(uid).is_some(),
             c => self.get(uid).is_some_and(|e| e.has(c)),
         }
     }
@@ -1225,6 +1412,8 @@ impl EntityManager {
             item_ejector: self.ejectors.get(uid).cloned(),
             item_processor: self.processors.get(uid).cloned(),
             storage: self.storages.get(uid).copied(),
+            underground_belt: self.undergrounds.get(uid).cloned(),
+            miner: self.miners.get(uid).cloned(),
         })
     }
 
@@ -1235,6 +1424,8 @@ impl EntityManager {
             item_ejector: self.ejectors.get(uid),
             item_processor: self.processors.get(uid),
             storage: self.storages.get(uid),
+            underground_belt: self.undergrounds.get(uid),
+            miner: self.miners.get(uid),
         })
     }
 
@@ -1246,6 +1437,8 @@ impl EntityManager {
             item_ejector: self.ejectors.get(entity.uid),
             item_processor: self.processors.get(entity.uid),
             storage: self.storages.get(entity.uid),
+            underground_belt: self.undergrounds.get(entity.uid),
+            miner: self.miners.get(entity.uid),
         })
     }
 
@@ -1279,6 +1472,26 @@ impl EntityManager {
         self.storages.get_mut(uid)
     }
 
+    #[inline]
+    pub fn underground(&self, uid: EntityId) -> Option<&UndergroundBelt> {
+        self.undergrounds.get(uid)
+    }
+
+    #[inline]
+    pub fn underground_mut(&mut self, uid: EntityId) -> Option<&mut UndergroundBelt> {
+        self.undergrounds.get_mut(uid)
+    }
+
+    #[inline]
+    pub fn miner(&self, uid: EntityId) -> Option<&Miner> {
+        self.miners.get(uid)
+    }
+
+    #[inline]
+    pub fn miner_mut(&mut self, uid: EntityId) -> Option<&mut Miner> {
+        self.miners.get_mut(uid)
+    }
+
     /// The entities and the tables, mutably and apart.
     pub fn split_mut(&mut self) -> SplitMut<'_> {
         SplitMut {
@@ -1289,6 +1502,8 @@ impl EntityManager {
             ejectors: &mut self.ejectors,
             processors: &mut self.processors,
             storages: &mut self.storages,
+            undergrounds: &mut self.undergrounds,
+            miners: &mut self.miners,
         }
     }
 
@@ -1300,6 +1515,8 @@ impl EntityManager {
             item_ejector: self.ejectors.get_mut(uid),
             item_processor: self.processors.get_mut(uid),
             storage: self.storages.get_mut(uid),
+            underground_belt: self.undergrounds.get_mut(uid),
+            miner: self.miners.get_mut(uid),
         })
     }
 
@@ -1341,6 +1558,55 @@ impl EntityManager {
         self.slots.iter().flatten()
     }
 
+    /// How many slots there are: the entities and the holes between them.
+    pub(crate) fn slot_count(&self) -> usize {
+        self.slots.len()
+    }
+
+    /// The buildings in some of the slots ([`EntityManager::slot_count`]),
+    /// for a walk over all of them split between threads.
+    pub(crate) fn buildings_in(
+        &self,
+        slots: std::ops::Range<usize>,
+    ) -> impl Iterator<Item = BuildingRef<'_>> {
+        // The slots and the tables are in uid order, so the tables are
+        // walked alongside.
+        let from = self.slot_uids.get(slots.start).copied();
+        let mut ejectors = self.ejectors.walk_from(from);
+        let mut processors = self.processors.walk_from(from);
+        let mut storages = self.storages.walk_from(from);
+        let mut undergrounds = self.undergrounds.walk_from(from);
+        let mut miners = self.miners.walk_from(from);
+        self.slots[slots]
+            .iter()
+            .flatten()
+            .map(move |entity| BuildingRef {
+                entity,
+                item_ejector: ejectors(entity.uid),
+                item_processor: processors(entity.uid),
+                storage: storages(entity.uid),
+                underground_belt: undergrounds(entity.uid),
+                miner: miners(entity.uid),
+            })
+    }
+
+    /// Makes room for `n` more entities, of which so many have an ejector, a
+    /// processor, a storage, a tunnel and a miner, with an eighth on top for
+    /// what is built next: one more than fits doubles an array, and copies it.
+    pub(crate) fn reserve(&mut self, n: usize, parts: [usize; 5]) {
+        let spare = |n: usize| n + n / 8;
+        let n = spare(n);
+        let [ejectors, processors, storages, undergrounds, miners] = parts.map(spare);
+        self.slots.reserve_exact(n);
+        self.slot_uids.reserve_exact(n);
+        self.slot_of.dense.reserve(n);
+        self.ejectors.reserve(ejectors);
+        self.processors.reserve(processors);
+        self.storages.reserve(storages);
+        self.undergrounds.reserve(undergrounds);
+        self.miners.reserve(miners);
+    }
+
     /// All entities in upstream iteration order, mutably.
     pub fn iter_mut(&mut self) -> impl Iterator<Item = &mut Entity> {
         self.slots.iter_mut().flatten()
@@ -1354,6 +1620,8 @@ impl EntityManager {
             Component::ItemEjector => self.ejectors.uids(),
             Component::ItemProcessor => self.processors.uids(),
             Component::Storage => self.storages.uids(),
+            Component::UndergroundBelt => self.undergrounds.uids(),
+            Component::Miner => self.miners.uids(),
             c => &self.by_component[c as usize],
         }
     }
@@ -1409,6 +1677,8 @@ impl EntityManager {
             self.ejectors.uids(),
             self.processors.uids(),
             self.storages.uids(),
+            self.undergrounds.uids(),
+            self.miners.uids(),
         ] {
             assert!(t.windows(2).all(|w| w[0] < w[1]));
             assert!(t.iter().all(|&uid| self.get(uid).is_some()));

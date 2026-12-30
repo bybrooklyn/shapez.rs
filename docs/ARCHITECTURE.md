@@ -128,6 +128,15 @@ originals are never overwritten without intent.
     World ──to_dump──▶ save::Value ──msgpack::encode──▶ bytes ──gzip──▶ savegame-<id>.bin
     World ◀─from_dump── save::Value ◀─msgpack::decode── bytes ◀─gunzip── (shapez-save)
 
+    World ──snapshot──▶ save::compact::Snapshot ──packed::Packer──▶ savegame-<id>.shapez
+    World ◀─from_snapshot── Snapshot ◀─packed::read── (or Snapshot::to_dump ──▶ save::Value)
+
+- shapez.rs's own files skip the dump: a `Snapshot` is the same game as
+  columns of bytes in blocks of a few thousand buildings, made in the frame
+  that saves; the writer thread (or, in a page, a little of each frame)
+  compresses the blocks. `World::from_snapshot` gives the game
+  `World::from_dump` would, and leaves anything `from_dump` refuses to it,
+  so there is one set of rules and one place that explains and repairs.
 - `save::Value` is a JavaScript value (an object keeps JavaScript's key
   order: integer keys first, then insertion order), so a dump and its
   msgpack bytes come out exactly as upstream's.

@@ -74,7 +74,7 @@ impl World {
                 let entity = entities
                     .get(receiver)
                     .expect("pass-over target is not registered");
-                self.wires.truthy_inputs(entity.wired_pins.as_ref())
+                self.wires.truthy_inputs(entity.wired_pins().as_ref())
             } else {
                 [false; 4]
             };
@@ -91,13 +91,13 @@ impl World {
             }
             return false;
         }
+        if let Some(underground) = entities.undergrounds.get_mut(receiver) {
+            return underground.try_accept_external_item(item);
+        }
         let entity = entities
             .get_mut(receiver)
             .expect("pass-over target is not registered");
-        if let Some(underground) = entity.underground_belt.as_mut() {
-            return underground.try_accept_external_item(item);
-        }
-        if entity.filter.is_some() {
+        if entity.filter().is_some() {
             return self.filter_try_accept(receiver, item);
         }
         false
@@ -108,9 +108,9 @@ impl World {
     pub(crate) fn has_pass_over(entities: &EntityManager, id: EntityId) -> bool {
         let entity = entities.get(id).expect("registered");
         entities.processors.row(id).is_some()
-            || entity.underground_belt.is_some()
+            || entities.undergrounds.row(id).is_some()
             || entities.storages.row(id).is_some()
-            || entity.filter.is_some()
+            || entity.filter().is_some()
     }
 
     /// `ItemEjectorSystem.recomputeArea(area)`.

@@ -325,7 +325,7 @@ pub fn is_truthy_item(item: Option<&Item>) -> bool {
 
 /// `isEntityRelevantForWires(entity)`.
 pub fn is_relevant_for_wires(entity: &Entity) -> bool {
-    entity.wire.is_some() || entity.wired_pins.is_some() || entity.wire_tunnel.is_some()
+    entity.wire().is_some() || entity.wired_pins().is_some() || entity.wire_tunnel().is_some()
 }
 
 /// `fastArrayDeleteValueIfContained`: swap-remove.
@@ -381,7 +381,7 @@ pub fn compute_wire_edge_status(
     let target = tile + edge.to_vector();
     for id in map.layers_contents_multiple_xy(target.x, target.y) {
         let entity = entities.get(id).expect("map entity");
-        let Some(pins) = &entity.wired_pins else {
+        let Some(pins) = entity.wired_pins() else {
             continue;
         };
         let sm = &entity.static_map;
@@ -397,10 +397,10 @@ pub fn compute_wire_edge_status(
         return false;
     };
     let entity = entities.get(id).expect("map entity");
-    if entity.wire_tunnel.is_some() {
+    if entity.wire_tunnel().is_some() {
         return true;
     }
-    match &entity.wire {
+    match entity.wire() {
         Some(wire) => wire.variant == wire_variant,
         None => false,
     }
@@ -433,7 +433,7 @@ impl World {
                 for y in rect.y..rect.bottom() {
                     for id in self.map.layers_contents_multiple_xy(x, y) {
                         let other = self.entities.get(id).expect("map entity");
-                        let Some(pins) = &other.wired_pins else {
+                        let Some(pins) = other.wired_pins() else {
                             continue;
                         };
                         let data = building_data(other.static_map.code);
@@ -457,7 +457,7 @@ impl World {
 
     /// `WiredPinsSystem.checkEntityPinsCollide(entity)`.
     fn entity_pins_collide(&self, entity: &Entity) -> bool {
-        let Some(pins) = &entity.wired_pins else {
+        let Some(pins) = entity.wired_pins() else {
             return false;
         };
         pins.slots.iter().any(|slot| {
@@ -477,7 +477,7 @@ impl World {
     /// `WiredPinsSystem.freeEntityAreaBeforeBuild(entity)`: removes the
     /// (replaceable) wires-layer buildings under the entity's pins.
     pub(crate) fn pins_free_area_before_build(&mut self, entity: &Entity) {
-        let Some(pins) = &entity.wired_pins else {
+        let Some(pins) = entity.wired_pins() else {
             return;
         };
         for slot in &pins.slots {
@@ -523,7 +523,7 @@ impl World {
             for y in area.y..area.bottom() {
                 for id in self.map.layers_contents_multiple_xy(x, y) {
                     let entity = self.entities.get(id).expect("map entity");
-                    let Some(wire) = entity.wire else {
+                    let Some(wire) = entity.wire() else {
                         continue;
                     };
                     let sm = entity.static_map;
@@ -539,9 +539,7 @@ impl World {
                         let entity = self.entities.get_mut(id).expect("map entity");
                         entity.static_map.rotation = rotation;
                         MetaBuilding::Wire.update_variants(
-                            entity,
-                            None,
-                            None,
+                            crate::entity::PartsMut::entity_only(entity),
                             rotation_variant,
                             variant,
                         );
@@ -562,13 +560,13 @@ impl World {
         // Clear all links. Upstream skips this on the first recompute (the
         // one after loading), when there are none yet.
         for entity in self.entities.iter_mut() {
-            if let Some(w) = entity.wire.as_mut() {
+            if let Some(w) = entity.wire_mut() {
                 w.linked_network = None;
             }
-            if let Some(t) = entity.wire_tunnel.as_mut() {
+            if let Some(t) = entity.wire_tunnel_mut() {
                 t.linked_networks.clear();
             }
-            if let Some(p) = entity.wired_pins.as_mut() {
+            if let Some(p) = entity.wired_pins_mut() {
                 for s in &mut p.slots {
                     s.linked_network = None;
                 }
@@ -583,7 +581,7 @@ impl World {
                 .entities
                 .get(id)
                 .expect("listed")
-                .wired_pins
+                .wired_pins()
                 .as_ref()
                 .expect("listed")
                 .slots
@@ -593,7 +591,7 @@ impl World {
                     .entities
                     .get(id)
                     .expect("listed")
-                    .wired_pins
+                    .wired_pins()
                     .as_ref()
                     .expect("listed")
                     .slots[k];
@@ -617,7 +615,7 @@ impl World {
             let mut search: Option<(TileVec, Vec<Direction>)> = None;
             let network = &mut self.wires.networks[net];
 
-            if let Some(wire) = entity.wire.as_mut() {
+            if let Some(wire) = entity.wire_mut() {
                 debug_assert!(wire.linked_network.is_none_or(|n| n == net));
                 if wire.linked_network.is_none() && variant_mask.is_none_or(|m| m == wire.variant) {
                     wire.linked_network = Some(net);
@@ -627,7 +625,7 @@ impl World {
                 }
             }
 
-            if let Some(pins) = entity.wired_pins.as_mut() {
+            if let Some(pins) = entity.wired_pins_mut() {
                 let k = slot.expect("No slot set for next entity");
                 let s = &mut pins.slots[k];
                 debug_assert!(s.linked_network.is_none_or(|n| n == net));
@@ -665,8 +663,7 @@ impl World {
             self.entities
                 .get_mut(id)
                 .expect("member")
-                .wire
-                .as_mut()
+                .wire_mut()
                 .expect("wire")
                 .linked_network = None;
         }
@@ -675,8 +672,7 @@ impl World {
                 .entities
                 .get_mut(id)
                 .expect("member")
-                .wire_tunnel
-                .as_mut()
+                .wire_tunnel_mut()
                 .expect("tunnel");
             fast_delete_value(&mut tunnel.linked_networks, net);
         }
@@ -684,8 +680,7 @@ impl World {
             self.entities
                 .get_mut(id)
                 .expect("member")
-                .wired_pins
-                .as_mut()
+                .wired_pins_mut()
                 .expect("pins")
                 .slots[k]
                 .linked_network = None;
@@ -716,13 +711,13 @@ impl World {
                 let (id, tile) = contents[k];
                 k += 1;
                 let entity = self.entities.get(id).expect("map entity");
-                if let Some(wire) = &entity.wire
+                if let Some(wire) = entity.wire()
                     && wire.linked_network.is_none()
                     && variant_mask.is_none_or(|m| m == wire.variant)
                 {
                     result.push((id, None));
                 }
-                if let Some(pins) = &entity.wired_pins {
+                if let Some(pins) = entity.wired_pins() {
                     let sm = &entity.static_map;
                     for (j, slot) in pins.slots.iter().enumerate() {
                         if sm.local_tile_to_world(slot.pos) != tile {
@@ -738,7 +733,7 @@ impl World {
                     // Pin slots mean it can be nothing else.
                     continue;
                 }
-                if entity.wire_tunnel.is_some() {
+                if entity.wire_tunnel().is_some() {
                     if visited_tunnels.contains(&id) {
                         continue;
                     }
@@ -753,8 +748,7 @@ impl World {
                         .entities
                         .get_mut(id)
                         .expect("map entity")
-                        .wire_tunnel
-                        .as_mut()
+                        .wire_tunnel_mut()
                         .expect("checked");
                     if !tunnel.linked_networks.contains(&net) {
                         tunnel.linked_networks.push(net);
@@ -787,7 +781,7 @@ impl World {
                     .entities
                     .get(id)
                     .expect("provider")
-                    .wired_pins
+                    .wired_pins()
                     .as_ref()
                     .expect("pins")
                     .slots[k]
@@ -817,10 +811,9 @@ impl World {
             .entities
             .iter_mut_with(crate::entity::Component::ConstantSignal)
         {
-            if let (Some(signal), Some(pins)) =
-                (&entity.constant_signal, entity.wired_pins.as_mut())
+            if let (Some(signal), Some(pins)) = (entity.constant_signal(), entity.wired_pins_mut())
             {
-                pins.slots[0].value = *signal;
+                pins.slots[0].value = signal;
             }
         }
     }
@@ -828,8 +821,8 @@ impl World {
     /// `LeverSystem.update()`.
     pub(crate) fn lever_update(&mut self) {
         for entity in self.entities.iter_mut_with(crate::entity::Component::Lever) {
-            if let Some(toggled) = entity.lever {
-                entity.wired_pins.as_mut().expect("lever has pins").slots[0].value =
+            if let Some(toggled) = entity.lever() {
+                entity.wired_pins_mut().expect("lever has pins").slots[0].value =
                     Some(Item::Boolean(toggled));
             }
         }
@@ -842,10 +835,10 @@ impl World {
             .entities
             .iter_mut_with(crate::entity::Component::LogicGate)
         {
-            let Some(gate) = entity.logic_gate else {
+            let Some(gate) = entity.logic_gate() else {
                 continue;
             };
-            let pins = entity.wired_pins.as_mut().expect("logic gate has pins");
+            let pins = entity.wired_pins_mut().expect("logic gate has pins");
             let mut values = Vec::new();
             let mut any_conflict = false;
             for slot in &pins.slots {
@@ -895,7 +888,10 @@ impl World {
             .entities
             .iter_mut_with(crate::entity::Component::BeltReader)
         {
-            let Some(reader) = entity.belt_reader.as_mut() else {
+            let Some(wiring) = entity.wiring.get_mut() else {
+                continue;
+            };
+            let Some(reader) = wiring.belt_reader.as_deref_mut() else {
                 continue;
             };
             while reader
@@ -905,7 +901,7 @@ impl World {
             {
                 reader.last_item_times.remove(0);
             }
-            if let Some(pins) = entity.wired_pins.as_mut() {
+            if let Some(pins) = wiring.wired_pins.as_mut() {
                 pins.slots[1].value = reader.last_item;
                 let last = reader.last_item_times.last().copied().unwrap_or(0.0);
                 pins.slots[0].value = Some(Item::Boolean(last > minimum_time_for_throughput));
@@ -944,7 +940,7 @@ impl World {
                 item_ejector,
                 ..
             } = self.entities.parts_mut(id).expect("listed");
-            let Some(filter) = entity.filter.as_mut() else {
+            let Some(filter) = entity.filter_mut() else {
                 continue;
             };
             let ejector = item_ejector.expect("filter has an ejector");
@@ -972,7 +968,7 @@ impl World {
     /// `FilterSystem.tryAcceptItem(entity, slot, item)`.
     pub(crate) fn filter_try_accept(&mut self, id: EntityId, item: Item) -> bool {
         let entity = self.entities.get_mut(id).expect("filter");
-        let pins = entity.wired_pins.as_ref().expect("filter has pins");
+        let pins = entity.wired_pins().as_ref().expect("filter has pins");
         let Some(network) = self.wires.slot_network(pins, 0) else {
             return false;
         };
@@ -980,7 +976,7 @@ impl World {
             return false;
         }
         let value = network.current_value.expect("has a value");
-        let filter = entity.filter.as_mut().expect("entity is no filter");
+        let filter = entity.filter_mut().expect("entity is no filter");
         let list = if value.equals(&Item::Boolean(true)) || value.equals(&item) {
             &mut filter.pending_items_to_leave_through
         } else {

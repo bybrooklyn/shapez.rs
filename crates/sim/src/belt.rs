@@ -846,9 +846,7 @@ impl World {
                             let e = self.entities.get_mut(target).expect("target vanished");
                             e.static_map.rotation = rotation;
                             MetaBuilding::Belt.update_variants(
-                                e,
-                                None,
-                                None,
+                                crate::entity::PartsMut::entity_only(e),
                                 rotation_variant,
                                 Variant::Default,
                             );

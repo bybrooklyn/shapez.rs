@@ -764,7 +764,7 @@ impl Placer {
                 continue;
             };
             let entity = world.entities.get(id).expect("map entity");
-            let Some(ub) = entity.underground_belt.as_ref() else {
+            let Some(ub) = world.entities.underground(id) else {
                 continue;
             };
             if ub.tier != tier {
@@ -876,7 +876,7 @@ impl Placer {
 
 /// `getBlueprintSprite(rotationVariant, variant)`.
 pub fn blueprint_sprite(entity: &Entity, rotation_variant: u8) -> String {
-    if let Some(wire) = &entity.wire {
+    if let Some(wire) = entity.wire() {
         // Wires show their regular sprite.
         return shapez_render::scene::wire_sprite(wire.variant.name(), wire.wire_type);
     }
@@ -976,7 +976,7 @@ fn draw_matching_acceptors_and_ejectors(canvas: &mut Canvas, world: &World, fake
                 .as_ref()
                 .is_some_and(|a| a.find_matching_slot(local_tile, local_dir).is_some())
                 || (dest.belt.is_some() && local_dir == Direction::Top)
-                || (fake_miner_chainable && dest.miner.as_ref().is_some_and(|m| m.chainable));
+                || (fake_miner_chainable && world.entities.miner(id).is_some_and(|m| m.chainable));
             blocked = !connected;
         }
         let (x, y) = center(ws_tile);
