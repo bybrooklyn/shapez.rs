@@ -181,7 +181,12 @@ fn component_order(entity: &Entity) -> &'static [&'static str] {
     } else if entity.filter().is_some() {
         &["StaticMapEntity", "WiredPins", "ItemEjector", "Filter"]
     } else if entity.constant_signal().is_some() {
-        &["StaticMapEntity", "WiredPins", "ConstantSignal"]
+        &[
+            "StaticMapEntity",
+            "ItemEjector",
+            "WiredPins",
+            "ConstantSignal",
+        ]
     } else if entity.lever().is_some() {
         &["StaticMapEntity", "WiredPins", "Lever"]
     } else {
