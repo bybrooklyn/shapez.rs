@@ -373,7 +373,7 @@ fn saved_components(e: BuildingRef<'_>) -> u64 {
     } else if all & FILTER != 0 {
         PINS | EJECTOR | FILTER
     } else if all & SIGNAL != 0 {
-        PINS | SIGNAL
+        EJECTOR | PINS | SIGNAL
     } else if all & LEVER != 0 {
         PINS | LEVER
     } else {
@@ -426,11 +426,13 @@ impl Kind {
             data.rotation_variant,
             data.variant,
         );
-        if Kind::of(entity.as_parts()) == *self {
-            Ok(entity)
-        } else {
-            Err(BAD)
+        let mut kind = Kind::of(entity.as_parts());
+        if kind.components & SIGNAL != 0 && self.components & EJECTOR == 0 {
+            // Older files have constant producers without their ejector.
+            kind.components &= !EJECTOR;
+            kind.ejector_slots = 0;
         }
+        if kind == *self { Ok(entity) } else { Err(BAD) }
     }
 }
 

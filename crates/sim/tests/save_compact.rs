@@ -215,6 +215,36 @@ fn messy_factories_load_the_same_either_way() {
     assert!(seen.len() > 45, "only {} kinds of buildings", seen.len());
 }
 
+/// A constant producer has a signal and an ejector; both are saved.
+#[test]
+fn a_constant_producer_keeps_its_item() {
+    let mut world = World::with_defaults(3);
+    let id = world
+        .place_building_like_player(
+            MetaBuilding::ConstantProducer,
+            TileVec::new(10, 10),
+            Rotation::R0,
+            Variant::Default,
+        )
+        .unwrap();
+    let entity = world.entities.get_mut(id).unwrap();
+    *entity.constant_signal_mut().unwrap() = Some(Item::Color(Color::Red));
+    for _ in 0..40 {
+        world.tick();
+    }
+    let ejector = |world: &World| {
+        let building = world.entities.buildings().find(|b| b.uid == id).unwrap();
+        let slot = &building.item_ejector.unwrap().slots[0];
+        (slot.item, slot.progress)
+    };
+    assert_eq!(ejector(&world).0, Some(Item::Color(Color::Red)));
+    let extras = SaveExtras::default();
+    let (from_dump, _) = World::from_dump(&world.to_dump(&extras), 60.0).unwrap();
+    let (from_snapshot, _) = World::from_snapshot(&world.snapshot(&extras), 60.0).unwrap();
+    assert_eq!(ejector(&from_dump), ejector(&world));
+    assert_eq!(ejector(&from_snapshot), ejector(&world));
+}
+
 /// A game with something wrong in it: both loaders take it or both refuse.
 #[test]
 fn both_loaders_refuse_the_same_games() {
