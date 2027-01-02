@@ -195,6 +195,7 @@ impl World {
         if let Some(area) = self.ejector_stale_area.take() {
             self.ejector_recompute_area(area);
         }
+        self.belts.forget_gone();
         let progress_growth = 2.0 * self.tickrate.delta_seconds;
         let belt_base_speed = self.improvements.belt_base_speed();
         let belt_progress_per_tick = self.belt_progress_per_tick();

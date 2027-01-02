@@ -1136,8 +1136,8 @@ impl Frame<'_, '_, '_> {
                 }
                 let mut progress = slot.progress;
                 if let Some(path) = slot.cached_belt_path {
-                    let path = self.world.belts.get(path);
-                    let max = (0.5 + path.spacing_to_first_item - ITEM_SPACING_ON_BELTS) * 2.0;
+                    let spacing = self.world.belts.spacing_at_ejector(path);
+                    let max = (0.5 + spacing - ITEM_SPACING_ON_BELTS) * 2.0;
                     progress = progress.min(max);
                 }
                 if progress < 0.05 {
