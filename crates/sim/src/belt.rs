@@ -441,6 +441,11 @@ pub struct BeltSystem {
     asleep: Vec<u64>,
     /// The number of the last sleep begun.
     last_sleep: u64,
+    /// The paths that went since the ejectors last looked up what is in
+    /// front of them, and the `spacing_to_first_item` they went with.
+    /// Until the next tick an ejector may still name such a path, and
+    /// drawing one reads it (upstream's ejectors hold on to the path object).
+    gone: Vec<(PathId, f64)>,
 }
 
 impl BeltSystem {
@@ -480,6 +485,22 @@ impl BeltSystem {
 
     pub fn get(&self, id: PathId) -> &BeltPath {
         self.slot(id).as_ref().expect("belt path is checked out")
+    }
+
+    /// `slot.cachedBeltPath.spacingToFirstItem`, which drawing an ejector
+    /// reads. After an edit and before the next tick that path may be gone:
+    /// then this is what it was last.
+    pub fn spacing_at_ejector(&self, cached: PathId) -> f64 {
+        if self.exists(cached) {
+            return self.get(cached).spacing_to_first_item;
+        }
+        let gone = self.gone.iter().rev().find(|(id, _)| *id == cached);
+        gone.expect("the ejectors looked since this path went").1
+    }
+
+    /// Every ejector beside an edit has looked up its belt path again.
+    pub(crate) fn forget_gone(&mut self) {
+        self.gone.clear();
     }
 
     pub fn get_mut(&mut self, id: PathId) -> &mut BeltPath {
@@ -561,6 +582,8 @@ impl BeltSystem {
             .position(|p| *p == id)
             .expect("path not in beltPaths");
         self.order.swap_remove(index);
+        let spacing = self.get(id).spacing_to_first_item;
+        self.gone.push((id, spacing));
         let entry = &mut self.slab[id.index as usize];
         entry.0 = entry.0.wrapping_add(1);
         entry.1 = None;
